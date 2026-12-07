@@ -72,6 +72,7 @@ impl Interpreter {
         env: &Env,
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
+        let _timer = crate::prof::Timer::tensor();
         match name {
             "zeros" | "ones" | "randn" => {
                 let Some(shape_expr) = arg_exprs.first() else {
@@ -251,9 +252,11 @@ impl Interpreter {
         args: Vec<(Option<String>, Value)>,
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
+        let _timer = crate::prof::Timer::tensor();
         let _ = &args;
         match name {
             "backward" => {
+                let _bw = crate::prof::Timer::backward();
                 tensor_backward(tensor).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::None))
             }

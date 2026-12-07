@@ -111,9 +111,17 @@ Progress so far:
 
 **Exit:** a small GPT trains on a small text corpus and generates text, all in Galva.
 
-## M5 — Native CPU compiler
+## M5 — Native CPU compiler 🔨
 
 - LLVM code generation, operation fusion, memory planning, `galva build` executables.
+
+Architecture and first facts in ADR 0002. The opening measurement (tiny-gpt,
+instrumented interpreter) found the honest targets: backward is 75% of runtime,
+forward kernels 18%, interpreter dispatch only 8% — so the compiler's value is
+fusion and memory planning, not removing interpretation. Work proceeds in slices:
+profiling infrastructure (done, `GALVA_PROFILE=1`) → `galva-tensor` kernel and
+accumulation costs → minimal tensor IR → first LLVM codegen for the static subset →
+fusion. Every slice validated by parity against the interpreter.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.

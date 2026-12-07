@@ -14,6 +14,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Parser: degenerate tokens from unterminated interpolated text panicked the
   span arithmetic. Found by the fuzzer as well.
 
+### Added — M5 begins: pipeline decision and the opening measurement
+
+- ADR 0002 fixes the native-compiler pipeline: minimal tensor IR → optimization
+  passes → LLVM through inkwell on the system LLVM 18, whole-program compilation
+  of the static subset, the interpreter as permanent oracle.
+- `GALVA_PROFILE=1` — a coarse profiler measuring where interpreter time goes.
+  The opening measurement it enabled (tiny-gpt): backward 75% of runtime, forward
+  kernels 18%, dispatch only 8%. The compiler's value is fusion and memory
+  planning, not removing interpretation — the measurement is in the ADR appendix.
+
 ### Added — losses and multi-axis reductions (M4)
 
 - `std/nn.gva` grows `mseLoss` — mean squared error for regression, written in

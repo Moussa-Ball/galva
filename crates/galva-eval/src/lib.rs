@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
+mod prof;
 mod tensors;
 
 use galva_diagnostics::{Diagnostic, Label, Span};
@@ -401,6 +402,13 @@ impl Interpreter {
 
     /// Run a parsed program in a fresh global scope.
     pub fn run(&mut self, program: &Program) -> Result<(), RuntimeError> {
+        let total = std::time::Instant::now();
+        let result = self.run_inner(program);
+        crate::prof::report(total.elapsed().as_nanos() as u64);
+        result
+    }
+
+    fn run_inner(&mut self, program: &Program) -> Result<(), RuntimeError> {
         let env = self.global_env();
         for stmt in &program.stmts {
             match self.stmt(stmt, &env)? {
