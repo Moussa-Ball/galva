@@ -13,4 +13,5 @@ path = "src/main.rs"
 
 [dependencies]
 galva-diagnostics = { path = "../galva-diagnostics" }
+galva-eval = { path = "../galva-eval" }
 galva-syntax = { path = "../galva-syntax" }

@@ -22,8 +22,13 @@ What exists today:
 - The complete specification of the language.
 - A lexer and parser that understand the full grammar — every example on this site parses.
 - `galva check`, which reports problems in a file with explanations written for humans.
+- `galva fmt`, which normalizes the layout of a file.
+- `galva run`, which executes the scalar subset of the language — numbers, text, booleans,
+  lists, objects, functions, closures, pipes and control flow. FizzBuzz, Fibonacci and
+  plain programs run today.
 
-What does not exist yet: running programs. That is what the next milestones build.
+What does not exist yet: tensors, layers, training — the machine learning itself. That is
+what the next milestones build.
 
 ## The shape of a Galva program
 

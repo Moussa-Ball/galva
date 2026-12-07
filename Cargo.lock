@@ -61,12 +61,21 @@ name = "galva-cli"
 version = "0.1.0"
 dependencies = [
  "galva-diagnostics",
+ "galva-eval",
  "galva-syntax",
 ]
 
 [[package]]
 name = "galva-diagnostics"
 version = "0.1.0"
+
+[[package]]
+name = "galva-eval"
+version = "0.1.0"
+dependencies = [
+ "galva-diagnostics",
+ "galva-syntax",
+]
 
 [[package]]
 name = "galva-syntax"

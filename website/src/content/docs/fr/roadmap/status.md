@@ -14,7 +14,7 @@ Galva est construit en douze étapes, chacune avec une ligne d’arrivée vérif
 | M0 | Fondations du projet, dépôt, site web | En construction |
 | M1 | Lexer et parser pour toute la grammaire | **Disponible** |
 | M2 | Résolution des noms et vérification des types | Planifié |
-| M3 | Interpréteur pour un premier sous-ensemble exécutable | Planifié |
+| M3 | Interpréteur pour un premier sous-ensemble exécutable | En construction |
 | M4 | Différentiation automatique | Planifié |
 | M5 | Backend CPU natif | Planifié |
 | M6 | Backend CUDA | Planifié |
@@ -31,8 +31,8 @@ Une version lisible par machine de cet état vit sur [`/status.json`](/status.js
 ```bash
 git clone https://github.com/Moussa-Ball/galva.git
 cd galva
-cargo test --workspace    # 36 tests : lexer, parser, diagnostics, exemples
-cargo run -- check examples/gpt-oss.gva
+cargo test --workspace    # toute la suite : lexer, parser, diagnostics, interpréteur, exemples
+cargo run -- run examples/fibonacci.gva   # oui, ça tourne vraiment
 ```
 
 Chaque exemple dans `examples/` — et chaque bloc Galva de la spécification — est contraint de parser proprement par la suite de tests.

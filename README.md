@@ -9,9 +9,11 @@ Reads like a thought. Checked before it runs. Native on every machine.
 
 </div>
 
-> **Status: design stage.** Galva is not usable yet. The language is specified in
-> [`SPEC.md`](SPEC.md) and the compiler is being built milestone by milestone
-> ([`ROADMAP.md`](ROADMAP.md)). Everything below describes the target design.
+> **Status: early development.** The language is specified in [`SPEC.md`](SPEC.md)
+> and the compiler is being built milestone by milestone ([`ROADMAP.md`](ROADMAP.md)).
+> Today the full grammar parses, and the scalar subset — numbers, text, lists, objects,
+> functions, pipes, control flow — runs with `galva run`. Tensors and training do not
+> exist yet; everything below describes the target design.
 
 ## Why Galva
 

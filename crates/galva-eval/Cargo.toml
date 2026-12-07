@@ -1,0 +1,12 @@
+[package]
+name = "galva-eval"
+description = "Tree-walking interpreter for the Galva scalar subset"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+galva-diagnostics = { path = "../galva-diagnostics" }
+galva-syntax = { path = "../galva-syntax" }

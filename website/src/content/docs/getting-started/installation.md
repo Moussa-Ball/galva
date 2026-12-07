@@ -22,8 +22,14 @@ The pinned toolchain in `rust-toolchain.toml` is installed automatically on the 
 What you can do with it today:
 
 ```bash
+# Run a program — the scalar subset executes today
+cargo run -- run examples/fibonacci.gva
+
 # Parse a file and report every problem, explained in plain sentences
 cargo run -- check examples/gpt-oss.gva
+
+# Normalize the layout of a file
+cargo run -- fmt examples/fizzbuzz.gva
 ```
 
 ## Planned: the real install

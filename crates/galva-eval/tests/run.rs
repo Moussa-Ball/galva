@@ -1,0 +1,204 @@
+//! End-to-end: parse a program, run it, check exactly what it prints.
+
+use galva_eval::Interpreter;
+use galva_syntax::parser::parse_str;
+
+fn run(source: &str) -> Result<Vec<String>, String> {
+    let parsed = parse_str(source);
+    if parsed.diagnostics.has_errors() {
+        return Err(format!(
+            "parse errors: {:?}",
+            parsed
+                .diagnostics
+                .items
+                .iter()
+                .map(|d| d.headline())
+                .collect::<Vec<_>>()
+        ));
+    }
+    let mut interp = Interpreter::new();
+    match interp.run(&parsed.program) {
+        Ok(()) => Ok(interp.output),
+        Err(err) => Err(err.message),
+    }
+}
+
+fn prints(source: &str, expected: &[&str]) {
+    match run(source) {
+        Ok(lines) => assert_eq!(lines, expected, "wrong output"),
+        Err(err) => panic!("program failed: {err}"),
+    }
+}
+
+fn fails(source: &str, fragment: &str) {
+    match run(source) {
+        Ok(lines) => panic!("expected failure containing `{fragment}`, but it printed {lines:?}"),
+        Err(err) => assert!(
+            err.contains(fragment),
+            "error `{err}` does not contain `{fragment}`"
+        ),
+    }
+}
+
+#[test]
+fn arithmetic_and_print() {
+    prints(
+        "print(1 + 2 * 3)\nprint(10 / 4)\nprint(2 ** 10)\n",
+        &["7", "2.5", "1024"],
+    );
+}
+
+#[test]
+fn variables_and_interpolation() {
+    prints(
+        "name = \"world\"\nanswer = 42\nprint(\"hello {name}, the answer is {answer}\")\n",
+        &["hello world, the answer is 42"],
+    );
+}
+
+#[test]
+fn control_flow() {
+    prints(
+        "total = 0\nfor i in 1..5 {\n  total += i\n}\nprint(total)\n",
+        &["10"],
+    );
+    prints("x = 0\nwhile x < 3 {\n  x += 1\n}\nprint(x)\n", &["3"]);
+    prints(
+        "for i in 1..=3 {\n  if i == 2 { continue }\n  print(i)\n}\n",
+        &["1", "3"],
+    );
+}
+
+#[test]
+fn functions_and_lambdas() {
+    prints("fn square(x) = x * x\nprint(square(9))\n", &["81"]);
+    prints(
+        "fn greet(name, punct = \"!\") {\n  return \"hi {name}{punct}\"\n}\nprint(greet(\"galva\"))\nprint(greet(\"you\", punct: \"?\"))\n",
+        &["hi galva!", "hi you?"],
+    );
+    prints(
+        "add = (a, b) => a + b\nprint(add(2, 3))\ndouble = x => x * 2\nprint(double(21))\n",
+        &["5", "42"],
+    );
+}
+
+#[test]
+fn closures_capture_scope() {
+    prints(
+        "fn counter() {\n  n = 0\n  step = () => n\n  return step\n}\nprint(type(counter))\n",
+        &["function"],
+    );
+}
+
+#[test]
+fn pipe_operator() {
+    prints(
+        "fn double(x) = x * 2\nfn inc(x) = x + 1\nprint(5 -> double -> inc)\n",
+        &["11"],
+    );
+    prints("fn add(a, b) = a + b\nprint(3 -> add(4))\n", &["7"]);
+}
+
+#[test]
+fn lists_and_objects() {
+    prints(
+        "xs = [1, 2, 3]\nxs.push(4)\nprint(len(xs))\nprint(xs[0] + xs[-1])\n",
+        &["4", "5"],
+    );
+    prints(
+        "config = { dim: 2880, heads: 64 }\nprint(config.heads)\nconfig.extra = 1\nprint(len(config))\n",
+        &["64", "3"],
+    );
+    prints(
+        "person = { name: \"ada\", tags: [\"math\"] }\nprint(person[\"name\"])\n",
+        &["ada"],
+    );
+}
+
+#[test]
+fn destructuring() {
+    prints("fn pair() = [3, 4]\na, b = pair()\nprint(a + b)\n", &["7"]);
+    prints("q, k = [1, 2]\nprint(\"{q}{k}\")\n", &["12"]);
+}
+
+#[test]
+fn repeat_loop() {
+    prints(
+        "total = 0\nrepeat 4 as i {\n  total += i\n}\nprint(total)\n",
+        &["6"],
+    );
+}
+
+#[test]
+fn comparisons_and_logic() {
+    prints(
+        "print(1 < 2 and 3 >= 3)\nprint(not false)\nprint(1 == 1.0)\n",
+        &["true", "true", "true"],
+    );
+    prints(
+        "print(\"ell\" in \"hello\")\nprint(2 in [1, 2, 3])\n",
+        &["true", "true"],
+    );
+}
+
+#[test]
+fn null_coalesce_and_none() {
+    prints(
+        "x = none\nprint(x ?? 5)\nprint(none == none)\n",
+        &["5", "true"],
+    );
+}
+
+#[test]
+fn percent_literals() {
+    // 25% + 25% is exact in binary floating point.
+    prints("print(25% + 25%)\n", &["0.5"]);
+    // 10% + 5% is not — Galva prints the honest IEEE 754 result.
+    prints("print(10% + 5%)\n", &["0.15000000000000002"]);
+}
+
+#[test]
+fn errors_are_human() {
+    fails("print(x)\n", "`x` is not defined");
+    fails("print(1 / 0)\n", "division by zero");
+    fails("xs = [1]\nprint(xs[5])\n", "outside the list of 1 items");
+    fails("print(\"a\" - \"b\")\n", "cannot use `-` on text and text");
+    fails("if 1 { print(1) }\n", "expected true or false");
+}
+
+#[test]
+fn units_are_honest_about_the_future() {
+    fails("print(20ms)\n", "unit system");
+}
+
+#[test]
+fn layers_are_honest_about_the_future() {
+    fails(
+        "layer Foo(dim) {\n  run(x) {\n    return x\n  }\n}\n",
+        "not part of the interpreter yet",
+    );
+}
+
+#[test]
+fn fibonacci_end_to_end() {
+    prints(
+        "fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nprint(fib(15))\n",
+        &["610"],
+    );
+}
+
+#[test]
+fn fizzbuzz_end_to_end() {
+    prints(
+        "for i in 1..=5 {\n  if i % 3 == 0 and i % 5 == 0 {\n    print(\"fizzbuzz\")\n  } else if i % 3 == 0 {\n    print(\"fizz\")\n  } else if i % 5 == 0 {\n    print(\"buzz\")\n  } else {\n    print(i)\n  }\n}\n",
+        &["1", "2", "fizz", "4", "buzz"],
+    );
+}
+
+#[test]
+fn value_display_formatting() {
+    prints(
+        "print([1, 2])\nprint({ a: 1 })\nprint(1..5)\nprint(none)\n",
+        &["[1, 2]", "{ a: 1 }", "1..5", "none"],
+    );
+}

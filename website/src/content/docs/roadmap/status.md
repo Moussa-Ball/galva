@@ -14,7 +14,7 @@ Galva is built in twelve milestones, each with a verifiable finish line. This pa
 | M0 | Project foundations, repository, website | Being built |
 | M1 | Lexer and parser for the full grammar | **Available** |
 | M2 | Name resolution and type checking | Planned |
-| M3 | Interpreter for a first runnable subset | Planned |
+| M3 | Interpreter for a first runnable subset | Being built |
 | M4 | Automatic differentiation | Planned |
 | M5 | Native CPU backend | Planned |
 | M6 | CUDA backend | Planned |
@@ -31,8 +31,8 @@ A machine-readable version of this status lives at [`/status.json`](/status.json
 ```bash
 git clone https://github.com/Moussa-Ball/galva.git
 cd galva
-cargo test --workspace    # 36 tests: lexer, parser, diagnostics, examples
-cargo run -- check examples/gpt-oss.gva
+cargo test --workspace    # the full suite: lexer, parser, diagnostics, interpreter, examples
+cargo run -- run examples/fibonacci.gva   # yes, it actually runs
 ```
 
 Every example in `examples/` — and every Galva block in the specification — is enforced to parse cleanly by the test suite.

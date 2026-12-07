@@ -7,7 +7,7 @@
     "M0": { "title": "Project foundations and website", "state": "building" },
     "M1": { "title": "Lexer and parser for the full grammar", "state": "done" },
     "M2": { "title": "Name resolution and type checking", "state": "planned" },
-    "M3": { "title": "Interpreter for a first runnable subset", "state": "planned" },
+    "M3": { "title": "Interpreter for a first runnable subset", "state": "building" },
     "M4": { "title": "Automatic differentiation", "state": "planned" },
     "M5": { "title": "Native CPU backend", "state": "planned" },
     "M6": { "title": "CUDA backend", "state": "planned" },

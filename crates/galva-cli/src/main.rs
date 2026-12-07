@@ -5,7 +5,10 @@
 
 use std::process::ExitCode;
 
+mod fmt;
+
 use galva_diagnostics::render::{self, ColorChoice};
+use galva_eval::Interpreter;
 use galva_syntax::parser::parse_str;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -18,10 +21,8 @@ fn main() -> ExitCode {
     };
     match command.as_str() {
         "check" => check(&args[1..]),
-        "fmt" => {
-            eprintln!("`galva fmt` arrives with the formatter milestone — not yet available.");
-            ExitCode::FAILURE
-        }
+        "run" => run(&args[1..]),
+        "fmt" => format_files(&args[1..]),
         "--version" | "-V" | "version" => {
             println!("galva {VERSION}");
             ExitCode::SUCCESS
@@ -46,13 +47,77 @@ USAGE:
     galva <COMMAND>
 
 COMMANDS:
+    run <file.gva>     Run a Galva program (scalar subset for now)
     check <file.gva>   Parse a file and report every problem found
-    fmt                Format Galva source (planned)
+    fmt <file.gva>…    Format files in place (layout normalization, v1)
 
 OPTIONS:
     -h, --help         Show this message
     -V, --version      Show the version"
     );
+}
+
+fn format_files(args: &[String]) -> ExitCode {
+    if args.is_empty() {
+        eprintln!("`galva fmt` needs at least one file, e.g. `galva fmt model.gva`");
+        return ExitCode::FAILURE;
+    }
+    let mut failed = false;
+    for path in args {
+        let Ok(source) = std::fs::read_to_string(path) else {
+            eprintln!("cannot read {path}");
+            failed = true;
+            continue;
+        };
+        let formatted = fmt::format(&source);
+        if formatted != source {
+            if let Err(err) = std::fs::write(path, &formatted) {
+                eprintln!("cannot write {path}: {err}");
+                failed = true;
+                continue;
+            }
+            println!("{path}: formatted");
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+fn run(args: &[String]) -> ExitCode {
+    let Some(path) = args.first() else {
+        eprintln!("`galva run` needs a file, e.g. `galva run hello.gva`");
+        return ExitCode::FAILURE;
+    };
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(err) => {
+            eprintln!("cannot read {path}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let parsed = parse_str(&source);
+    let color = ColorChoice::Auto;
+    if parsed.diagnostics.has_errors() {
+        for diagnostic in &parsed.diagnostics.items {
+            let out = render::render(diagnostic, &source, path, color);
+            eprintln!("{}", out.text);
+        }
+        return ExitCode::FAILURE;
+    }
+    let mut interpreter = Interpreter::new();
+    if let Err(err) = interpreter.run(&parsed.program) {
+        let diagnostic = err.diagnostic().with_code("E0300");
+        let out = render::render(&diagnostic, &source, path, color);
+        eprintln!("{}", out.text);
+        return ExitCode::FAILURE;
+    }
+    for line in &interpreter.output {
+        println!("{line}");
+    }
+    ExitCode::SUCCESS
 }
 
 fn check(args: &[String]) -> ExitCode {
