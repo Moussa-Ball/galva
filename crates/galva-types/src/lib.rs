@@ -53,6 +53,14 @@ struct Scope {
 pub struct Checker {
     scopes: Vec<Scope>,
     pub diagnostics: Diagnostics,
+    /// Top-level user functions, for checking calls through their bodies.
+    functions: HashMap<String, FnDecl>,
+    /// (function, argument fingerprint) pairs already instantiated — recursion
+    /// and repeated calls never re-check the same body the same way.
+    instantiated: std::collections::HashSet<String>,
+    /// Return types captured while checking the current function body.
+    returns: Vec<Ty>,
+    depth: usize,
 }
 
 impl Default for Checker {
@@ -66,6 +74,10 @@ impl Checker {
         let mut checker = Self {
             scopes: vec![Scope::default()],
             diagnostics: Diagnostics::new(),
+            functions: HashMap::new(),
+            instantiated: std::collections::HashSet::new(),
+            returns: Vec::new(),
+            depth: 0,
         };
         // Names every program can use without defining them.
         for name in [
@@ -153,6 +165,7 @@ impl Checker {
         // top-level functions resolve — matching the interpreter.
         for stmt in &program.stmts {
             if let StmtKind::Fn(f) = &stmt.kind {
+                self.functions.insert(f.name.name.clone(), f.clone());
                 self.define(
                     &f.name.name,
                     Binding {
@@ -265,7 +278,8 @@ impl Checker {
                 self.scopes.pop();
             }
             StmtKind::Return(Some(value)) => {
-                self.infer(value);
+                let t = self.infer(value);
+                self.returns.push(t);
             }
             _ => {}
         }
@@ -378,6 +392,9 @@ impl Checker {
                         }
                     }
                 }
+                if matches!(lt, Ty::Unknown) || matches!(rt, Ty::Unknown) {
+                    return Ty::Unknown;
+                }
                 if matches!(lt, Ty::Tensor(_)) {
                     return lt;
                 }
@@ -462,7 +479,18 @@ impl Checker {
             }
         }
 
-        self.apply_builtin(&fname, receiver, &positional, &named, args, span)
+        let builtin = self.apply_builtin(&fname, receiver.clone(), &positional, &named, args, span);
+        if !matches!(builtin, Ty::Unknown) {
+            return builtin;
+        }
+        // A user function: check the body with the arguments' real types, so
+        // shape knowledge flows through instead of dying at the boundary.
+        if receiver.is_none()
+            && let Some(ret) = self.instantiate(&fname, &positional)
+        {
+            return ret;
+        }
+        builtin
     }
 
     /// Semantics of the tensor builtins. Returns `Some(ty)` when the name is a
@@ -630,7 +658,40 @@ impl Checker {
             }
             "item" | "backward" => Ty::Unknown,
             "descend" => receiver.unwrap_or(Ty::Unknown),
-            "rename" | "flat" | "split" | "merge" => receiver.unwrap_or(Ty::Unknown),
+            "rename" => {
+                // rename(old, new) relabels axes — model it exactly.
+                let pairs: Vec<(String, String)> = args
+                    .iter()
+                    .filter(|a| a.name.is_none())
+                    .filter_map(|a| match &a.value.kind {
+                        ExprKind::Ident(n) => Some(n.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .chunks(2)
+                    .filter_map(|c| {
+                        if c.len() == 2 {
+                            Some((c[0].clone(), c[1].clone()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                match receiver {
+                    Some(Ty::Tensor(mut axes)) => {
+                        for (from, to) in &pairs {
+                            for axis in &mut axes {
+                                if axis.name.as_deref() == Some(from.as_str()) {
+                                    axis.name = Some(to.clone());
+                                }
+                            }
+                        }
+                        Ty::Tensor(axes)
+                    }
+                    _ => receiver.unwrap_or(Ty::Unknown),
+                }
+            }
+            "flat" | "split" | "merge" => Ty::Unknown,
             "crossEntropy" => Ty::Tensor(vec![]),
             "idxImages" | "idxLabels" | "charTokens" => Ty::Unknown,
             "detokenize" => Ty::Text,
@@ -639,6 +700,44 @@ impl Checker {
             "push" => receiver.unwrap_or(Ty::Unknown),
             _ => Ty::Unknown,
         }
+    }
+
+    /// Check a user function's body with parameters bound to the argument
+    /// types at this call site — simple monomorphizing inference. The return
+    /// type is whatever the body's `return` statements produce. Depth-capped;
+    /// unknown arguments keep their silence.
+    fn instantiate(&mut self, fname: &str, args: &[Ty]) -> Option<Ty> {
+        let f = self.functions.get(fname)?.clone();
+        if self.depth >= 8 {
+            return Some(Ty::Unknown);
+        }
+        let fingerprint = format!(
+            "{fname}({})",
+            args.iter().map(fingerprint).collect::<Vec<_>>().join(",")
+        );
+        if !self.instantiated.insert(fingerprint) {
+            return Some(Ty::Unknown);
+        }
+        self.depth += 1;
+        self.scopes.push(Scope::default());
+        for (i, param) in f.params.iter().enumerate() {
+            self.scopes.last_mut()?.names.insert(
+                param.name.name.clone(),
+                Binding {
+                    ty: args.get(i).cloned().unwrap_or(Ty::Unknown),
+                    const_int: None,
+                },
+            );
+        }
+        let outer_returns = std::mem::take(&mut self.returns);
+        if let FnBody::Block(block) = &f.body {
+            self.check_block(&block.stmts);
+        }
+        let ret = self.returns.first().cloned().unwrap_or(Ty::Unknown);
+        self.returns = outer_returns;
+        self.scopes.pop();
+        self.depth -= 1;
+        Some(ret)
     }
 
     /// Reject duplicate axis names statically — the name is the identity.
@@ -880,5 +979,49 @@ pub fn check_source(source: &str) -> Diagnostics {
     let parsed = parse_str(source);
     let mut checker = Checker::new();
     checker.check_program(&parsed.program);
-    checker.diagnostics
+    dedupe(checker.diagnostics)
+}
+
+/// The same line checked through several instantiations reports once.
+fn dedupe(diagnostics: Diagnostics) -> Diagnostics {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Diagnostics::new();
+    for d in diagnostics.items {
+        let key = format!(
+            "{}:{}",
+            d.message,
+            d.labels.first().map(|l| l.span.start).unwrap_or(0)
+        );
+        if seen.insert(key) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// A compact structural fingerprint of a type, for instantiation caching.
+fn fingerprint(ty: &Ty) -> String {
+    match ty {
+        Ty::Unknown => "?".into(),
+        Ty::None => "none".into(),
+        Ty::Bool => "bool".into(),
+        Ty::Int => "int".into(),
+        Ty::Float => "float".into(),
+        Ty::Text => "text".into(),
+        Ty::List(inner) => format!("list<{}>", fingerprint(inner)),
+        Ty::Range => "range".into(),
+        Ty::Object => "obj".into(),
+        Ty::Function => "fn".into(),
+        Ty::Tensor(axes) => format!(
+            "tensor[{}]",
+            axes.iter()
+                .map(|a| format!(
+                    "{}:{}",
+                    a.name.clone().unwrap_or_else(|| "_".into()),
+                    a.size.map(|s| s.to_string()).unwrap_or_else(|| "?".into())
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    }
 }

@@ -118,3 +118,49 @@ fn runnable_examples_check_clean() {
         assert!(msgs.is_empty(), "{file} must check clean: {msgs:?}");
     }
 }
+
+// ---- inference through user functions ----
+
+#[test]
+fn shape_errors_inside_functions_surface_at_the_call() {
+    // The mismatch lives inside `forward`, but the shapes come from the call.
+    let msgs = messages(
+        "fn forward(x, w) {\n  return x.dot(w, over: [dimIn])\n}\nx = randn([tokens: 2, dimIn: 5])\nw = randn([dimIn: 3, dim: 4])\ny = forward(x, w)\n",
+    );
+    assert_eq!(msgs.len(), 1, "exactly one error: {msgs:?}");
+    assert!(
+        msgs[0].contains("axis `dimIn` is 5 on one side and 3 on the other"),
+        "got: {}",
+        msgs[0]
+    );
+}
+
+#[test]
+fn sound_shapes_flow_through_functions() {
+    let msgs = messages(
+        "fn forward(x, w) {\n  return x.dot(w, over: [dimIn])\n}\nx = randn([tokens: 2, dimIn: 3])\nw = randn([dimIn: 3, dim: 4])\ny = forward(x, w)\n",
+    );
+    assert!(msgs.is_empty(), "no errors expected: {msgs:?}");
+}
+
+#[test]
+fn errors_compose_through_nested_calls() {
+    let msgs = messages(
+        "fn layer(x, w) {\n  return x.dot(w, over: [dimIn])\n}\nfn forward(x, w) {\n  return layer(x, w)\n}\nx = randn([tokens: 2, dimIn: 9])\nw = randn([dimIn: 3, dim: 4])\ny = forward(x, w)\n",
+    );
+    assert_eq!(msgs.len(), 1, "exactly one error: {msgs:?}");
+    assert!(
+        msgs[0].contains("dimIn` is 9 on one side and 3"),
+        "got: {}",
+        msgs[0]
+    );
+}
+
+#[test]
+fn recursive_functions_do_not_hang() {
+    let msgs = messages("fn f(x) {\n  return f(x)\n}\ny = f(randn([dim: 2]))\n");
+    assert!(
+        msgs.len() <= 1,
+        "recursion is capped, no explosion: {msgs:?}"
+    );
+}

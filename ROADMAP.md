@@ -53,8 +53,9 @@ Progress so far:
 - The checker's law is *never a false positive*: unknown shapes stay silent.
   Every runnable example checks clean in CI; wrong programs produce `E0101`/`E02xx`
   diagnostics with fixes.
-- Still missing: modules/`export`, `none` safety, units, and deeper inference
-  through user function signatures.
+- Inference flows through user function bodies with the arguments' real types:
+  a shape mistake deep inside `forward` is caught at the call that causes it.
+- Still missing: modules/`export`, `none` safety, and units.
 
 Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
 interpreter had to exist first as the correctness oracle, and the checker needs real
