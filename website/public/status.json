@@ -5,28 +5,30 @@
   "updated": "2026-12-22",
   "milestones": {
     "M0": {
-      "title": "Project foundations and website",
-      "state": "done"
+      "title": "Foundations",
+      "state": "done",
+      "note": "Workspace, CI, EN/FR website, diagnostics style"
     },
     "M1": {
-      "title": "Lexer and parser for the full grammar",
-      "state": "done"
+      "title": "Syntax",
+      "state": "done",
+      "note": "Full grammar parses, galva check and galva fmt work"
     },
     "M2": {
-      "title": "Name resolution and type checking",
+      "title": "Checking",
       "state": "planned"
     },
     "M3": {
-      "title": "Interpreter for a first runnable subset",
+      "title": "Reference interpreter",
       "state": "done",
       "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
     },
     "M4": {
-      "title": "Automatic differentiation",
-      "state": "planned"
+      "title": "Standard library",
+      "state": "building"
     },
     "M5": {
-      "title": "Native CPU backend",
+      "title": "Native CPU compiler",
       "state": "planned"
     },
     "M6": {
@@ -34,23 +36,23 @@
       "state": "planned"
     },
     "M7": {
-      "title": "Training loops and optimizers",
+      "title": "Learning debugger",
       "state": "planned"
     },
     "M8": {
-      "title": "Standard library: layers, data, text",
+      "title": "Editor tooling",
       "state": "planned"
     },
     "M9": {
-      "title": "The debugging experience",
+      "title": "Brain-inspired computation",
       "state": "planned"
     },
     "M10": {
-      "title": "Serving and deployment",
+      "title": "Modalities and deployment",
       "state": "planned"
     },
     "M11": {
-      "title": "GPT-OSS scale-up across GPUs",
+      "title": "Large models",
       "state": "planned"
     }
   }

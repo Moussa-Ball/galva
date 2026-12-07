@@ -434,9 +434,15 @@ impl Parser<'_> {
         self.expect(TokenKind::LParen, "`(` before the parameters");
         let mut params = Vec::new();
         while !self.at(TokenKind::RParen) && !self.at(TokenKind::Eof) {
+            let before = self.pos;
             if self.cur() != TokenKind::Ident {
                 self.expected("a parameter name");
                 self.recover_delimited();
+                if self.pos == before {
+                    // Recovery stopped at a delimiter that is not ours — continuing
+                    // would spin forever without consuming anything.
+                    break;
+                }
                 continue;
             }
             let name = self.ident();
@@ -1366,13 +1372,19 @@ enum TextPart {
 
 /// Extract and unescape the literal portion of a text token.
 fn strip_text_part(raw: &str, part: TextPart) -> String {
-    let inner = match part {
-        // `"content{` — strip the opening quote and the trailing brace.
-        TextPart::Start => &raw[1..raw.len().saturating_sub(1)],
-        // `}content{` — strip both braces.
-        TextPart::Middle => &raw[1..raw.len().saturating_sub(1)],
-        // `}content"` — strip the leading brace and the closing quote.
-        TextPart::End => &raw[1..raw.len().saturating_sub(1)],
+    // Tokens from unterminated text can be missing their closing delimiter, so
+    // strip defensively: a degenerate token has no content at all.
+    let inner = if raw.len() >= 2 {
+        match part {
+            // `"content{` — strip the opening quote and the trailing brace.
+            TextPart::Start => &raw[1..raw.len() - 1],
+            // `}content{` — strip both braces.
+            TextPart::Middle => &raw[1..raw.len() - 1],
+            // `}content"` — strip the leading brace and the closing quote.
+            TextPart::End => &raw[1..raw.len() - 1],
+        }
+    } else {
+        ""
     };
     unescape(inner)
 }

@@ -6,6 +6,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Parser: error recovery in parameter lists could spin forever without consuming
+  input on malformed code (`fn 42 }`), growing memory until the machine stalled.
+  Found by the new fuzzer; every parsing loop now makes progress or exits.
+- Parser: degenerate tokens from unterminated interpolated text panicked the
+  span arithmetic. Found by the fuzzer as well.
+
+### Added — correctness tooling
+
+- Parser fuzzer (`crates/galva-syntax/tests/fuzz.rs`): thousands of token soups,
+  random bytes and mutated valid programs per run — the parser must never panic
+  nor hang. Required by M1's exit criteria, now truly met.
+
 ### Added — tensors and autodiff (first slice of M3)
 
 - `galva-tensor`: named-axis tensors on CPU — broadcasting aligns by axis **name**,

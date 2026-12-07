@@ -18,7 +18,7 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 | M10 | Modalities and deployment: vision, audio, RL/agents, WASM/WebGPU, `serve` | planned |
 | M11 | Large models: GPT-OSS loads and generates, multi-GPU `spread` | planned |
 
-## M0 — Foundations
+## M0 — Foundations ✅
 
 - `AGENTS.md`, `SPEC.md` v0.1, `ROADMAP.md`, `README.md`, licenses, `CHANGELOG.md`.
 - Rust workspace with pinned toolchain, `cargo deny` configuration, CI (GitHub Actions:
@@ -28,7 +28,7 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 
 **Exit:** CI green on an empty workspace; website builds in both languages with Lighthouse ≥ 95.
 
-## M1 — Syntax
+## M1 — Syntax ✅
 
 - Lexer with spans, unit literals, interpolated text, newline rules (SPEC §3).
 - Parser for the whole SPEC grammar into a typed AST; error recovery (several errors per run).
@@ -54,7 +54,7 @@ diagnostics, each documented in EN and FR.
 
 **Exit:** an MLP learns MNIST to a documented accuracy, reproducibly, from a `.gva` file.
 
-## M4 — Standard library
+## M4 — Standard library 🔨
 
 - `Linear`, `Embedding`, norms, attention, RoPE, convolutions, optimizers, losses, data
   sources for text and images, tokenizers, `train`.

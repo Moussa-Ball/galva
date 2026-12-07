@@ -11,28 +11,40 @@ Galva is built in twelve milestones, each with a verifiable finish line. This pa
 
 | Milestone | What it delivers | State |
 |---|---|---|
-| M0 | Project foundations, repository, website | Being built |
-| M1 | Lexer and parser for the full grammar | **Available** |
-| M2 | Name resolution and type checking | Planned |
-| M3 | Interpreter for a first runnable subset | Being built |
-| M4 | Automatic differentiation | Planned |
-| M5 | Native CPU backend | Planned |
+| M0 | Foundations: repository, CI, this website | **Available** |
+| M1 | Syntax: lexer, parser, `galva check`, `galva fmt` | **Available** |
+| M2 | Checking: name resolution, types, named-axis shape checking | Planned |
+| M3 | Reference interpreter: tensors, autodiff, real training | **Available** |
+| M4 | Standard library: layers, attention, optimizers, `train` | Being built |
+| M5 | Native CPU compiler | Planned |
 | M6 | CUDA backend | Planned |
-| M7 | Training loops and optimizers | Planned |
-| M8 | Standard library: layers, data, text | Planned |
-| M9 | The debugging experience | Planned |
-| M10 | Serving and deployment | Planned |
-| M11 | GPT-OSS scale-up across GPUs | Planned |
+| M7 | Learning debugger | Planned |
+| M8 | Editor tooling | Planned |
+| M9 | Brain-inspired computation | Planned |
+| M10 | Modalities and deployment | Planned |
+| M11 | Large models across GPUs | Planned |
 
 A machine-readable version of this status lives at [`/status.json`](/status.json) and in `ROADMAP.md` in the repository.
 
-## M1 is real — verify it yourself
+## What is real today — verify it yourself
 
 ```bash
 git clone https://github.com/Moussa-Ball/galva.git
 cd galva
-cargo test --workspace    # the full suite: lexer, parser, diagnostics, interpreter, examples
-cargo run -- run examples/fibonacci.gva   # yes, it actually runs
+cargo test --workspace    # the full suite: lexer, parser, diagnostics, tensors, autodiff
+cargo run -- run examples/fibonacci.gva        # scalar programs run
+cargo run -- run examples/learn-xor.gva        # a network learns XOR, end to end
+sh scripts/download-mnist.sh                   # real handwritten digits
+cargo run --release -- run examples/learn-mnist.gva
+# step 0 loss 2.347 … test accuracy: 0.9588
 ```
+
+**M3 means training is real.** Tensors broadcast by axis *name*, never by position. Every backward rule is verified against finite differences in the test suite. The MNIST result — 95.88% on the full 10,000-digit test set — is produced by the exact command above on the reference interpreter (CPU, f32), and the number in `examples/learn-mnist.gva` is the number that command prints.
+
+**Honest limits, stated plainly:**
+
+- The interpreter is a tree-walking reference implementation. It is correct, not fast — native compilation is milestones M5 and M6.
+- Static checking (M2) does not exist yet: shape mistakes are caught at runtime, not before.
+- The `layer`, `model`, `neuron`, `agent` and `kernel` constructs parse but do not execute yet — everything in the examples is written with plain functions and values.
 
 Every example in `examples/` — and every Galva block in the specification — is enforced to parse cleanly by the test suite.
