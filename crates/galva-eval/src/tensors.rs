@@ -2,6 +2,8 @@
 //! builtins. Axis names come from the syntax itself — a shape written
 //! `[batch, dim]` names its axes after those variables.
 
+#![allow(clippy::needless_range_loop)]
+
 use std::rc::Rc;
 
 use galva_diagnostics::Span;
@@ -250,20 +252,20 @@ impl Interpreter {
                     }
                 }
                 // positional fallback: narrow("examples", 0, 32)
-                if over.is_none() {
-                    if let Some((_, Value::Text(t))) = args.first() {
-                        over = Some(t.to_string());
-                    }
+                if over.is_none()
+                    && let Some((_, Value::Text(t))) = args.first()
+                {
+                    over = Some(t.to_string());
                 }
-                if start.is_none() {
-                    if let Some((_, Value::Int(i))) = args.get(1) {
-                        start = Some(*i as usize);
-                    }
+                if start.is_none()
+                    && let Some((_, Value::Int(i))) = args.get(1)
+                {
+                    start = Some(*i as usize);
                 }
-                if len.is_none() {
-                    if let Some((_, Value::Int(i))) = args.get(2) {
-                        len = Some(*i as usize);
-                    }
+                if len.is_none()
+                    && let Some((_, Value::Int(i))) = args.get(2)
+                {
+                    len = Some(*i as usize);
                 }
                 let (Some(over), Some(start), Some(len)) = (over, start, len) else {
                     return Err(RuntimeError::new(
