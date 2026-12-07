@@ -1,0 +1,104 @@
+/*
+ * Galva design system — dark-first, electric.
+ * The spark: violet → cyan gradient on deep space black.
+ */
+
+:root {
+  /* Brand */
+  --gv-violet: #8b7cff;
+  --gv-cyan: #3fd9ff;
+  --gv-gradient: linear-gradient(120deg, var(--gv-violet), var(--gv-cyan));
+
+  /* Surfaces */
+  --gv-bg: #06060b;
+  --gv-bg-soft: #0b0b14;
+  --gv-bg-raise: #11111d;
+  --gv-line: rgba(255, 255, 255, 0.08);
+  --gv-line-soft: rgba(255, 255, 255, 0.05);
+
+  /* Text */
+  --gv-text: #f2f2f8;
+  --gv-text-dim: #a3a3b8;
+  --gv-text-faint: #6c6c80;
+
+  /* Code */
+  --gv-code-bg: #0d0d18;
+  --gv-code-keyword: #c792ea;
+  --gv-code-string: #a5e8a1;
+  --gv-code-number: #f78c6c;
+  --gv-code-comment: #565669;
+  --gv-code-fn: #82aaff;
+  --gv-code-type: #ffcb6b;
+  --gv-code-op: #89ddff;
+
+  /* Starlight theme mapping */
+  --sl-color-accent-low: #1e1b3a;
+  --sl-color-accent: #8b7cff;
+  --sl-color-accent-high: #c9c2ff;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #ececf4;
+  --sl-color-gray-2: #a3a3b8;
+  --sl-color-gray-3: #6c6c80;
+  --sl-color-gray-4: #454558;
+  --sl-color-gray-5: #2a2a3c;
+  --sl-color-gray-6: #1a1a28;
+  --sl-color-black: #0b0b14;
+  --sl-color-bg-nav: #0b0b14;
+  --sl-color-bg: #06060b;
+  --sl-color-bg-sidebar: #090911;
+  --sl-color-hairline: rgba(255, 255, 255, 0.08);
+  --sl-color-hairline-light: rgba(255, 255, 255, 0.05);
+  --sl-color-text-accent: #a79aff;
+  --sl-font: 'Inter Variable', system-ui, sans-serif;
+  --sl-font-mono: 'SFMono-Regular', 'Menlo', 'Consolas', monospace;
+}
+
+/* Dark-first: the site is designed dark. The light theme exists for
+   accessibility preference and stays simple. */
+:root[data-theme='light'] {
+  --gv-bg: #f7f7fb;
+  --gv-bg-soft: #ffffff;
+  --gv-bg-raise: #ffffff;
+  --gv-line: rgba(10, 10, 30, 0.1);
+  --gv-text: #14141f;
+  --gv-text-dim: #4a4a5e;
+  --gv-text-faint: #7a7a8e;
+  --gv-code-bg: #10101e;
+  --sl-color-accent-low: #dcd6ff;
+  --sl-color-accent: #6a54e8;
+  --sl-color-accent-high: #4530b8;
+  --sl-color-gray-1: #3a3a4c;
+  --sl-color-gray-2: #5a5a6e;
+  --sl-color-gray-3: #8a8a9c;
+  --sl-color-gray-5: #d8d8e4;
+  --sl-color-gray-6: #ececf4;
+  --sl-color-black: #ffffff;
+  --sl-color-bg: #fbfbfd;
+  --sl-color-bg-sidebar: #f4f4f9;
+  --sl-color-bg-nav: #fbfbfd;
+  --sl-color-hairline: rgba(10, 10, 30, 0.12);
+  --sl-color-hairline-light: rgba(10, 10, 30, 0.06);
+  --sl-color-text-accent: #5540d8;
+}
+
+/* ---- Shared landing typography ---- */
+.gv-display {
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+}
+.gv-gradient-text {
+  background: var(--gv-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Starlight polish */
+.sl-markdown-content a {
+  text-decoration-color: rgba(139, 124, 255, 0.4);
+}
+header.header {
+  backdrop-filter: blur(12px);
+  background: color-mix(in srgb, var(--sl-color-bg-nav) 80%, transparent);
+}
