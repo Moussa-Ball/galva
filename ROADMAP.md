@@ -7,7 +7,7 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 |---|---|---|
 | M0 | Foundations: spec, repository, CI, website skeleton | done |
 | M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | done |
-| M2 | Checking: names, types, named axes, units | planned |
+| M2 | Checking: names, types, named axes, units | in progress — next |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | in progress |
 | M5 | Native CPU compiler (LLVM), `galva build` | planned |
@@ -44,6 +44,11 @@ syntax errors; fuzzer runs without panic.
 - Name resolution, modules, `export`.
 - Type inference, optional types, `none` safety.
 - Named-axis shape checking (SPEC §6), units (SPEC §11).
+
+Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
+interpreter had to exist first as the correctness oracle, and the checker needs real
+programs to check. But M5 is impossible without M2: native code generation needs
+statically known types and shapes, so the checker lands before the compiler.
 
 **Exit:** the GPT-OSS example checks; a catalogue of wrong programs produces the expected
 diagnostics, each documented in EN and FR.
