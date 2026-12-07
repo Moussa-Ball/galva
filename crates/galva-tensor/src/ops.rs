@@ -78,15 +78,15 @@ fn binary(
     let mut a_step = vec![0usize; rank];
     let mut b_step = vec![0usize; rank];
     for (pos, axis) in axes.iter().enumerate() {
-        if let Some(p) = a.axis_index(&axis.name) {
-            if a.axes[p].size != 1 {
-                a_step[pos] = a_strides[p];
-            }
+        if let Some(p) = a.axis_index(&axis.name)
+            && a.axes[p].size != 1
+        {
+            a_step[pos] = a_strides[p];
         }
-        if let Some(p) = b.axis_index(&axis.name) {
-            if b.axes[p].size != 1 {
-                b_step[pos] = b_strides[p];
-            }
+        if let Some(p) = b.axis_index(&axis.name)
+            && b.axes[p].size != 1
+        {
+            b_step[pos] = b_strides[p];
         }
     }
     let len: usize = axes.iter().map(|x| x.size).product();

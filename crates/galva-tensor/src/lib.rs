@@ -398,10 +398,10 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
     let in_strides = tensor.strides();
     let mut step = vec![0usize; axes.len()];
     for (pos, axis) in axes.iter().enumerate() {
-        if let Some(in_pos) = tensor.axis_index(&axis.name) {
-            if tensor.axes[in_pos].size != 1 {
-                step[pos] = in_strides[in_pos];
-            }
+        if let Some(in_pos) = tensor.axis_index(&axis.name)
+            && tensor.axes[in_pos].size != 1
+        {
+            step[pos] = in_strides[in_pos];
         }
     }
     let mut data = vec![0.0f32; out_len];
