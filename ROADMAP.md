@@ -1,0 +1,102 @@
+# Galva Roadmap
+
+Status legend: `planned` · `in progress` · `done`. A milestone is `done` only when its exit
+criteria pass in CI. Website and documentation work runs alongside every milestone.
+
+| # | Milestone | Status |
+|---|---|---|
+| M0 | Foundations: spec, repository, CI, website skeleton | in progress |
+| M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | planned |
+| M2 | Checking: names, types, named axes, units | planned |
+| M3 | Reference interpreter: tensors, autodiff, CPU | planned |
+| M4 | Standard library for networks and training | planned |
+| M5 | Native CPU compiler (LLVM), `galva build` | planned |
+| M6 | CUDA backend | planned |
+| M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
+| M8 | Editor tooling: LSP, VS Code extension | planned |
+| M9 | Brain-inspired computation: neurons, networks, units in simulation | planned |
+| M10 | Modalities and deployment: vision, audio, RL/agents, WASM/WebGPU, `serve` | planned |
+| M11 | Large models: GPT-OSS loads and generates, multi-GPU `spread` | planned |
+
+## M0 — Foundations
+
+- `AGENTS.md`, `SPEC.md` v0.1, `ROADMAP.md`, `README.md`, licenses, `CHANGELOG.md`.
+- Rust workspace with pinned toolchain, `cargo deny` configuration, CI (GitHub Actions:
+  fmt, clippy, test, deny, website build).
+- Astro + Starlight website with EN/FR i18n, design tokens, landing page, docs skeleton,
+  roadmap page fed by `website/src/data/status.json`.
+
+**Exit:** CI green on an empty workspace; website builds in both languages with Lighthouse ≥ 95.
+
+## M1 — Syntax
+
+- Lexer with spans, unit literals, interpolated text, newline rules (SPEC §3).
+- Parser for the whole SPEC grammar into a typed AST; error recovery (several errors per run).
+- Diagnostics crate and rendering style (SPEC §16).
+- `galva check` reports syntax errors; `galva fmt` formats.
+- Parser fuzzing.
+
+**Exit:** every code block in `SPEC.md` and `examples/` parses; snapshot tests for AST and
+syntax errors; fuzzer runs without panic.
+
+## M2 — Checking
+
+- Name resolution, modules, `export`.
+- Type inference, optional types, `none` safety.
+- Named-axis shape checking (SPEC §6), units (SPEC §11).
+
+**Exit:** the GPT-OSS example checks; a catalogue of wrong programs produces the expected
+diagnostics, each documented in EN and FR.
+
+## M3 — Reference interpreter
+
+- Tensor IR, CPU interpreter, reverse-mode autodiff with finite-difference gradient checks.
+
+**Exit:** an MLP learns MNIST to a documented accuracy, reproducibly, from a `.gva` file.
+
+## M4 — Standard library
+
+- `Linear`, `Embedding`, norms, attention, RoPE, convolutions, optimizers, losses, data
+  sources for text and images, tokenizers, `train`.
+
+**Exit:** a small GPT trains on a small text corpus and generates text, all in Galva.
+
+## M5 — Native CPU compiler
+
+- LLVM code generation, operation fusion, memory planning, `galva build` executables.
+
+**Exit:** M4 programs run natively with results matching the interpreter; benchmarks
+published in `benches/` with hardware and commands.
+
+## M6 — CUDA backend
+
+- Device management, cuBLAS/cuDNN dispatch, generated PTX for fused ops, parity tests.
+
+**Exit:** the M4 GPT trains on the GTX 1650 dev machine; parity with the interpreter within
+documented tolerances.
+
+## M7 — Learning debugger
+
+- `galva explain`, `watch` sentinels, first-NaN localisation in forward and backward,
+  snapshots and `replay`, terminal and local web views.
+
+**Exit:** injected faults (exploding gradients, NaN, dead units, router collapse) are each
+detected and reported with the layer, step and source line.
+
+## M8 — Editor tooling
+
+- Language server: diagnostics, hover with shapes, go to definition, formatting.
+- VS Code extension with the shared TextMate grammar.
+
+## M9 — Brain-inspired computation
+
+- `neuron`, populations, `network`, `connect`, `simulate`, STDP, surrogate-gradient training.
+
+## M10 — Modalities and deployment
+
+- Vision, audio, video axes, RL environments and `agent`, WASM/WebGPU target, `serve`.
+
+## M11 — Large models
+
+- Checkpoint loading (safetensors, MXFP4), `spread` across GPUs, KV-cache derivation,
+  GPT-OSS generation.

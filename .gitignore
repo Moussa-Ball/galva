@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+node_modules/
+website/dist/
+website/.astro/
+.env
+.env.*
+.DS_Store
+*.log

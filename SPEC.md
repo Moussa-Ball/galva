@@ -1,0 +1,385 @@
+# The Galva Language Specification
+
+**Version:** 0.1 (draft) · **Status:** Design — nothing in this document is implemented yet.
+Sections move to "Implemented" in `ROADMAP.md` as the compiler catches up.
+
+This document is the source of truth for the language. Code, documentation and the website
+follow it. Changes to it require an Architecture Decision Record (`docs/adr/`).
+
+---
+
+## 1. Design principles
+
+1. **Simpler than JavaScript, familiar to JavaScript developers.** Braces, dot calls, `//`
+   comments and objects look familiar. Everything that traps people in JavaScript is gone:
+   no `this`, no `new`, no `var`/`let`/`const` choice for ordinary variables, no `undefined`,
+   no implicit coercion, no semicolons.
+2. **Words over symbols.** `and`, `or`, `not`, `run`, `every`, `when`, `repeat`.
+3. **Names over positions.** Tensor axes, arguments and options are named. Users never write
+   negative axis numbers, `view(-1, …)`, `permute` or `[..., ::2]`.
+4. **Check before running.** Types, tensor shapes, dtypes, units and devices are verified at
+   compile time. Runtime checks exist only where the information truly is dynamic.
+5. **Progressive power.** A beginner writes five lines. An expert writes kernels. Every
+   high-level construct is defined in terms of lower-level Galva that is readable in `std/`.
+6. **One obvious way** to do each thing.
+
+## 2. The three Galva rules
+
+Everything specific to Galva comes down to three rules. A user who knows them knows the core.
+
+1. **An axis is named after the value that gives its size.** With `heads = 64`, the shape
+   `[heads]` has one axis named `heads` of size 64. Axes are matched by name, never by
+   position.
+2. **`->` makes data flow.** `a -> f` means `f(a)`; `a -> f(b, c)` means `f(a, b, c)`.
+3. **An object fills parameters by name.** Passing an object to a function or a layer fills
+   every parameter whose name matches a field. `Attention(config)` is enough.
+
+## 3. Lexical structure
+
+- Source files are UTF-8, extension `.gva`.
+- Comments: `// line`, `/* block */`, `/// documentation` (attached to the next item).
+- **Statements end at the end of a line.** A statement continues on the next line when the
+  line ends inside an open `(`, `[` or `{`, ends with a binary operator or a comma, or when
+  the next line starts with `.` or `->`.
+- Identifiers: letters, digits and `_`, not starting with a digit. Convention: `camelCase`
+  for values and functions, `PascalCase` for layers, models, neurons and agents,
+  `UPPER_CASE` for constants.
+
+Reserved keywords:
+
+```
+fn layer model neuron network agent kernel use export const
+if else for in while repeat as break continue return
+run every when each parallel
+and or not true false none
+```
+
+### Literals
+
+| Kind | Examples |
+|---|---|
+| Integer | `42`, `1_000_000`, `0xff`, `0b1010` |
+| Float | `3.14`, `1e-5`, `3e-4` |
+| With unit | `20ms`, `-65mV`, `16kHz`, `10MOhm`, `5Nm`, `0.5rad` |
+| Percent | `10%` (equal to `0.1`, dimensionless) |
+| Text | `"hello"`, `"loss {loss}"` (interpolation), `"\{literal braces\}"` |
+| Boolean / absence | `true`, `false`, `none` |
+| Range | `0..10` (end excluded), `0..=10` (end included), `1e-4..1e-2` |
+| List | `[1, 2, 3]` |
+| Object | `{ vocab: 32000, dim: 512 }`, shorthand `{ dim }` for `{ dim: dim }` |
+
+## 4. Values and variables
+
+```galva
+count = 0               // declares count
+count = count + 1       // reassigns it
+count += 1              // compound assignment: += -= *= /=
+const MAX_STEPS = 1000  // cannot be reassigned
+a, b = pair()           // destructuring
+```
+
+- `name = value` declares `name` in the current block if it does not exist in an enclosing
+  block, and reassigns it otherwise.
+- The compiler warns when a variable is assigned and never read (this catches typos), and
+  errors when a `const` is reassigned.
+- `none` is the only absence of value. A value that may be absent has an optional type
+  (`text?`) and must be checked before use: `if name != none { … }` or `name ?? "default"`.
+
+## 5. Types
+
+Type annotations are optional. When omitted, they are inferred, and the program is checked
+exactly as strictly.
+
+| Type | Meaning |
+|---|---|
+| `bool`, `text` | booleans, UTF-8 text |
+| `i8 i16 i32 i64 u8 u32 u64` | integers |
+| `f16 bf16 f32 f64`, `fp8`, `int4` (storage) | floating point and quantized types |
+| `number` | default numeric literal type, resolved by inference (defaults: `i64`, `f32`) |
+| `[axes] dtype` | tensor, e.g. `[tokens, dim] bf16`; dtype defaults to the enclosing precision |
+| `list<T>`, `{ field: T }` | lists and objects |
+| `T?` | optional |
+| unit types | `ms`, `mV`, `Hz`, … see §11 |
+
+```galva
+fn norm(x: [tokens, dim] f32, eps: f32 = 1e-5) -> [tokens, dim] f32 { … }
+```
+
+## 6. Tensors and named axes
+
+### 6.1 Axis names
+
+- In a shape `[a, b]`, each entry is an **axis**. If `a` is a variable holding an integer,
+  the axis is named `a` and has that size (rule 1).
+- An axis computed from an expression must be labelled: `[kvHeads, group: heads / kvHeads]`.
+- Dynamic axes (sizes known only at runtime) get their names from data sources or
+  annotations: `text(…)` yields `[batch, tokens]`, `images(…)` yields
+  `[batch, height, width, channels]`. The checker reasons on them symbolically.
+- In **axis positions** — inside shape brackets, after `over:`, and in `rename`, `split`,
+  `merge` — a name always refers to an axis.
+- Two axes with the same name must have the same size. A mismatch is a compile error.
+
+### 6.2 Operations align by name
+
+- Element-wise operations (`+ - * / **`, comparisons, math functions) align axes **by name**.
+  An axis present in only one operand is broadcast. Axis order in memory is the compiler's
+  choice.
+- Reductions name the axes they remove: `sum(x, over: dim)`, `mean(x, over: tokens)`,
+  `softmax(x, over: keys)`.
+- `dot(a, b, over: k)` multiplies and sums over the shared axis `k`. All other shared axes
+  are batch axes; all others are kept.
+
+### 6.3 Reshaping by name
+
+| Operation | Meaning |
+|---|---|
+| `x.split(q: [a, b], k: [c])` | cut the last feature axis into named parts and shapes |
+| `x.merge(a, b) as c` / `x.flat()` | join axes; `flat()` joins all but the leading data axes |
+| `x.rename(tokens, keys)` | rename an axis |
+| `x.pick(index)` / `x[index]` | gather along the axis the index refers to |
+| `x.top(k)` | best `k` values along the last named axis, returns `{ scores, index }` |
+| `x.interleaved(2)` | split an axis into even and odd elements |
+
+The compiler checks every operation: `split` sizes must add up, `merge` must cover existing
+axes, indices must be within the axis range.
+
+## 7. Functions
+
+```galva
+fn add(a, b) {
+  return a + b
+}
+
+fn scale(x, by = 2) = x * by        // single-expression function
+
+double = x => x * 2                 // anonymous function
+```
+
+- Arguments can be passed by position, then by name: `softmax(x, over: keys)`.
+- Parameters may have defaults. Named arguments may appear in any order.
+- Rule 3: an object argument fills the parameters whose names match its fields; explicit
+  arguments win over object fields.
+- Functions are values. Closures capture by reference.
+
+## 8. Control flow
+
+```galva
+if loss < 0.1 { print("done") } else if loss < 1 { print("close") } else { print("far") }
+
+for batch in data { … }
+for i in 0..10 { … }
+while running { … }
+repeat 3 { … }
+
+ok = loss < 0.1 and not diverged
+```
+
+No parentheses around conditions. Braces are required. `break` and `continue` work in every
+loop. Conditions must be `bool` (no truthiness).
+
+## 9. Layers and models
+
+A **layer** is a reusable piece of a network: it owns sub-layers and weights, and a `run`
+block that computes its output.
+
+```galva
+layer Attention(dim, heads, kvHeads, headDim, window, sliding) {
+  norm    = RMSNorm(dim)
+  qkv     = Linear(dim, (heads + 2 * kvHeads) * headDim)
+  project = Linear(heads * headDim, dim)
+  rope    = Rope.yarn(theta: 150000, scale: 32)
+  sinks   = weights([heads])
+
+  run(x) {
+    q, k, v = qkv(norm(x)).split(
+      q: [kvHeads, group: heads / kvHeads, headDim],
+      k: [kvHeads, headDim],
+      v: [kvHeads, headDim],
+    )
+    q, k = rope(q, k)
+
+    mask = causal()
+    if sliding { mask = mask.limit(window) }
+
+    return x + project(attention(q, k, v, mask: mask, sinks: sinks))
+  }
+}
+```
+
+- Members are declared with `name = …` at the top of the body. Inside `run`, members and
+  parameters are used by name. There is no `this`.
+- `weights(shape, init: …)` declares trainable values. Default initialization is chosen per
+  use and documented in `std/`.
+- Calling a layer runs it: `norm(x)`.
+- `repeat n as i { A(…) B(…) }` in member position builds `n` blocks, each applying its lines
+  in order.
+- A **model** is a layer that is also a top-level unit: it can be saved, loaded, built into a
+  binary and served. `Model.load(path)` checks every stored tensor against the declared
+  shapes and reports mismatches by member name.
+
+### Precision, devices and distribution
+
+```galva
+@precision(bf16)
+model GptOss(config) { … }
+
+up = Linear(dim, hidden * 2, copies: experts, spread: gpus)
+```
+
+- `@precision(t)` sets the default dtype inside a layer or model. Numerically sensitive
+  standard operations (norms, softmax) compute internally in `f32` unless told otherwise.
+- `device: auto` is the default everywhere: the best available GPU, otherwise the CPU.
+- `spread: gpus` shards a member across devices; the compiler inserts the communication.
+
+## 10. Training
+
+High level:
+
+```galva
+train(model, data, epochs: 3, optimizer: AdamW(lr: 3e-4), loss: crossEntropy, device: auto)
+```
+
+Low level:
+
+```galva
+optimizer = AdamW(model, lr: 3e-4)
+for batch, step in data {
+  loss = crossEntropy(model(batch.input), batch.target)
+  loss.learn(optimizer)                 // gradients + optimizer step
+  every 100 steps { print("step {step}  loss {loss}") }
+}
+```
+
+- Differentiation is reverse-mode, performed by the compiler on the IR.
+- `grad(f, wrt: params)` exposes gradients directly for custom algorithms.
+- `every N steps { … }` is valid inside a loop that provides a step counter.
+
+## 11. Units of measure
+
+Numbers can carry physical units. Units are checked at compile time: `20ms + 5mV` is an error,
+`5mV / 20ms` has unit `V/s`.
+
+- Base units: `s`, `m`, `kg`, `A`, `K`, `V`, `Ohm`, `F`, `S`, `Hz`, `N`, `rad`, `deg`.
+- SI prefixes: `n u m k M G` (`us` for microseconds).
+- Tensors can carry a unit: `[6] Nm`.
+
+## 12. Brain-inspired computation
+
+```galva
+neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+
+brain = network(excitatory: LIF * 800, inhibitory: LIF(tau: 10ms) * 200)
+brain.connect(excitatory, inhibitory, chance: 10%, weight: 0.5mV, learning: stdp())
+brain.simulate(1s, step: 0.1ms, record: [spikes])
+```
+
+- A `neuron` declares state (members), dynamics (`each step dt { … }`) and events
+  (`when condition { … }`). `input` is the summed synaptic input at the current step.
+- `Name * n` creates a population of `n` neurons.
+- Populations are simulated in parallel on CPU or GPU. Spiking networks are trainable with
+  surrogate gradients: `train(brain, data, surrogate: fastSigmoid)`.
+
+## 13. Agents and real time
+
+```galva
+agent Arm {
+  sense joints: [6] rad, camera: [480, 640, 3]
+  act   torque: [6] Nm, between: -5Nm..5Nm
+  brain = Transformer(dim: 256, layers: 4)
+
+  every 10ms { act(brain(sense)) }
+}
+```
+
+`sense` declares inputs, `act` declares outputs with enforced limits, `every` declares a
+periodic loop. Agents can run in a simulator or against real devices through drivers.
+
+## 14. Kernels
+
+```galva
+kernel fastNorm(x: [tokens, dim], scale: [dim]) -> [tokens, dim] {
+  parallel t in tokens {
+    total = sum(d in dim) { x[t, d] ** 2 }
+    for d in dim { out[t, d] = x[t, d] / sqrt(total / dim + 1e-5) * scale[d] }
+  }
+}
+```
+
+- `parallel i in axis` iterations run concurrently; the compiler maps them to GPU threads or
+  CPU vector lanes. Writes from different iterations to the same element are a compile error.
+- `out` is the result tensor, with the declared return shape.
+- Kernels are differentiable when every operation inside them is.
+
+## 15. Modules
+
+```galva
+use galva.nn                 // standard library module
+use "./blocks.gva"           // local file
+export layer Block(…) { … }  // visible to importers
+```
+
+Everything is private to its file unless marked `export`.
+
+## 16. Diagnostics
+
+Every compile error follows this shape:
+
+```
+error[E0412]: these shapes don't fit together
+
+  12 |   q, k = rope(q, k)
+                 ^^^^^^^^^
+  rope expects headDim = 64, but k has headDim = 80
+
+  why: k comes from `qkv.split` on line 9
+  fix: check `headDim` in your config
+```
+
+Line one says what is wrong in plain English. Then: the code, the conflicting facts, where
+they came from (`why`), and a likely `fix`. Each code has a documentation page.
+
+## 17. Tooling
+
+| Command | Result |
+|---|---|
+| `galva new <name>` | create a project |
+| `galva run file.gva` | compile just in time and run |
+| `galva check file.gva` | type, shape and unit checking only |
+| `galva build file.gva` | native executable (CPU code + embedded GPU kernels + memory plan) |
+| `galva build --lib` | shared library with a C ABI |
+| `galva build --target wasm-webgpu` | browser build |
+| `galva explain file.gva` | readable step-by-step view of a model with shapes and sizes |
+| `galva debug` | learning debugger (watch, NaN trace, replay) |
+| `galva test`, `galva fmt` | tests and formatter |
+
+A built model executable exposes `generate`, `serve`, `train` and `inspect` subcommands.
+
+### Learning debugger levels
+
+| Level | Behaviour | Cost goal |
+|---|---|---|
+| `off` | debug code not generated | none |
+| `watch` (default for training) | NaN/Inf flags and norms fused into existing kernels | a few percent, to be measured |
+| `replay` | when a watch fires, rewind to the last snapshot and replay that step fully instrumented | paid only on failure |
+
+## 18. Open questions
+
+Tracked here until decided by an ADR:
+
+1. Exact dynamic-axis naming for all data sources.
+2. Semantics of `every` outside loops with a step counter.
+3. Generics syntax for user-defined layers polymorphic over dtype.
+4. Error handling for I/O (result values vs. exceptions).
+5. Package manager and registry design.
