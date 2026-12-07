@@ -340,6 +340,12 @@ export layer Block(…) { … }  // visible to importers
 
 Everything is private to its file unless marked `export`.
 
+Resolution: `use "./file.gva"` resolves relative to the importing file. `use galva.nn`
+resolves to `std/nn.gva` (or `std/nn/mod.gva`), walking up directories from the
+importing file. A module is evaluated once, in its own global scope — builtins are
+visible, the importer's names are not — and only its `export`ed declarations become
+visible to the importer. Circular imports are an error in plain words.
+
 ## 16. Diagnostics
 
 Every compile error follows this shape:

@@ -55,7 +55,9 @@ Progress so far:
   diagnostics with fixes.
 - Inference flows through user function bodies with the arguments' real types:
   a shape mistake deep inside `forward` is caught at the call that causes it.
-- Still missing: modules/`export`, `none` safety, and units.
+- Modules work end to end: `use`/`export`, privacy, cycle detection,
+  checked statically and enforced in CI.
+- Still missing: `none` safety and units.
 
 Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
 interpreter had to exist first as the correctness oracle, and the checker needs real

@@ -61,6 +61,10 @@ pub struct Checker {
     /// Return types captured while checking the current function body.
     returns: Vec<Ty>,
     depth: usize,
+    /// Directory of the file being checked — `use "./x.gva"` resolves from here.
+    pub base_dir: Option<std::path::PathBuf>,
+    /// Module files already checked — each one is checked once.
+    modules: std::collections::HashSet<std::path::PathBuf>,
 }
 
 impl Default for Checker {
@@ -78,6 +82,8 @@ impl Checker {
             instantiated: std::collections::HashSet::new(),
             returns: Vec::new(),
             depth: 0,
+            base_dir: None,
+            modules: std::collections::HashSet::new(),
         };
         // Names every program can use without defining them.
         for name in [
@@ -202,6 +208,9 @@ impl Checker {
 
     fn check_stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
+            StmtKind::Use(path) => {
+                self.check_use(path, stmt.span);
+            }
             StmtKind::Expr(expr) => {
                 self.infer(expr);
             }
@@ -290,7 +299,16 @@ impl Checker {
         match &expr.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
-            ExprKind::Text(_) | ExprKind::TextInterp(_) => Ty::Text,
+            ExprKind::Text(_) => Ty::Text,
+            ExprKind::TextInterp(parts) => {
+                // Interpolated expressions are real expressions — check them.
+                for part in parts {
+                    if let InterpPart::Expr(inner) = part {
+                        self.infer(inner);
+                    }
+                }
+                Ty::Text
+            }
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::NoneLit => Ty::None,
             ExprKind::Unit { .. } | ExprKind::Percent(_) => Ty::Float,
@@ -700,6 +718,94 @@ impl Checker {
             "push" => receiver.unwrap_or(Ty::Unknown),
             _ => Ty::Unknown,
         }
+    }
+
+    /// Resolve a `use` statically: check the target file once, then bring the
+    /// names it exports into scope. Files that cannot be read or parsed are
+    /// silent here — the interpreter reports them plainly at run time, and
+    /// guessing would only add noise.
+    fn check_use(&mut self, path: &UsePath, _span: Span) {
+        let resolved = match path {
+            UsePath::File(rel, _) => {
+                let base = self
+                    .base_dir
+                    .clone()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                base.join(rel)
+            }
+            UsePath::Module(parts) => {
+                let tail = parts
+                    .iter()
+                    .skip(1)
+                    .map(|p| p.name.clone())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let mut found = None;
+                let mut dir = self
+                    .base_dir
+                    .clone()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                loop {
+                    for candidate in [
+                        dir.join("std").join(format!("{tail}.gva")),
+                        dir.join("std").join(&tail).join("mod.gva"),
+                    ] {
+                        if candidate.is_file() {
+                            found = Some(candidate);
+                            break;
+                        }
+                    }
+                    if found.is_some() || !dir.pop() {
+                        break;
+                    }
+                }
+                match found {
+                    Some(f) => f,
+                    None => return,
+                }
+            }
+        };
+        let canonical = resolved.canonicalize().unwrap_or(resolved);
+        if !self.modules.insert(canonical.clone()) {
+            return;
+        }
+        let Ok(source) = std::fs::read_to_string(&canonical) else {
+            return;
+        };
+        let parsed = parse_str(&source);
+        // Names the module exports become visible to the importer.
+        let saved_base = self.base_dir.clone();
+        self.base_dir = canonical.parent().map(|p| p.to_path_buf());
+        // Collect exported declarations first so they resolve inside the module too.
+        for stmt in &parsed.program.stmts {
+            match &stmt.kind {
+                StmtKind::Fn(f) if f.exported => {
+                    self.define(
+                        &f.name.name,
+                        Binding {
+                            ty: Ty::Function,
+                            const_int: None,
+                        },
+                    );
+                }
+                StmtKind::Layer(l)
+                | StmtKind::Model(l)
+                | StmtKind::Neuron(l)
+                | StmtKind::Agent(l)
+                    if l.exported =>
+                {
+                    self.define(
+                        &l.name.name,
+                        Binding {
+                            ty: Ty::Function,
+                            const_int: None,
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.base_dir = saved_base;
     }
 
     /// Check a user function's body with parameters bound to the argument

@@ -81,6 +81,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Parser infinite loop** on inputs like `fn 42 }`: error recovery stopped at a delimiter it did not consume, looping forever and filling memory (found by the fuzzer). Fixed with progress guards.
 - **Parser panic** on degenerate unterminated strings produced by mutation: defensive slicing in `strip_text_part`.
 
+### Added — modules
+
+- **Modules work end to end** (SPEC §15): `use "./file.gva"` and `use galva.nn`, `export` controls visibility, everything private by default. Modules evaluate once in their own scope, circular imports are an error in plain words, errors inside modules render against the module's own source. The checker resolves imports statically — private names are simply not in scope, so `use` never produces false undefined-name noise.
+- Fixed a checker hole the modules work exposed: interpolated expressions inside strings were never checked — `print("{undefined}")` is now caught.
+
 ### Added — static checking (M2 begins)
 
 - **`galva check` now verifies, not just parses**: the new `galva-types` crate checks every program before it runs — name resolution with did-you-mean suggestions (`E0101`), broadcast shape mismatches by axis name (`E0201`), contraction validation (`E0201`/`E0202`), and static rejection of duplicate axis names (`E0203`).

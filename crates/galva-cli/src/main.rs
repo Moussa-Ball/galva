@@ -108,7 +108,7 @@ fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let mut interpreter = Interpreter::new();
-    if let Err(err) = interpreter.run(&parsed.program) {
+    if let Err(err) = interpreter.run_file(&parsed.program, std::path::Path::new(path)) {
         let diagnostic = err.diagnostic().with_code("E0300");
         let out = render::render(&diagnostic, &source, path, color);
         eprintln!("{}", out.text);
@@ -137,6 +137,7 @@ fn check(args: &[String]) -> ExitCode {
     let mut diagnostics = parsed.diagnostics.clone();
     if !parsed.diagnostics.has_errors() {
         let mut checker = galva_types::Checker::new();
+        checker.base_dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf());
         checker.check_program(&parsed.program);
         diagnostics = checker.diagnostics;
     }

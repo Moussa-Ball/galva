@@ -222,6 +222,12 @@ enum Flow {
 /// tests capture it.
 pub struct Interpreter {
     pub output: Vec<String>,
+    /// Directory of the file being run — `use "./x.gva"` resolves from here.
+    pub base_dir: Option<std::path::PathBuf>,
+    /// Modules already evaluated, by canonical path: each file runs once.
+    modules: std::collections::HashMap<std::path::PathBuf, Vec<(String, Value)>>,
+    /// Files currently being loaded — a cycle is an error in plain words.
+    loading: Vec<std::path::PathBuf>,
 }
 
 impl Default for Interpreter {
@@ -232,7 +238,165 @@ impl Default for Interpreter {
 
 impl Interpreter {
     pub fn new() -> Self {
-        Interpreter { output: Vec::new() }
+        Interpreter {
+            output: Vec::new(),
+            base_dir: None,
+            modules: std::collections::HashMap::new(),
+            loading: Vec::new(),
+        }
+    }
+
+    /// Run a program as the given file — `use` resolves relative to its directory.
+    pub fn run_file(
+        &mut self,
+        program: &Program,
+        path: &std::path::Path,
+    ) -> Result<(), RuntimeError> {
+        self.base_dir = path.parent().map(|p| p.to_path_buf());
+        self.run(program)
+    }
+
+    /// Load a module: resolve the path, evaluate the file once in its own
+    /// scope, and bring the names it marks `export` into the importer.
+    /// Everything else stays private to the file (SPEC §15).
+    fn use_module(
+        &mut self,
+        path: &galva_syntax::ast::UsePath,
+        env: &Env,
+        span: galva_diagnostics::Span,
+    ) -> Result<(), RuntimeError> {
+        use galva_syntax::ast::UsePath;
+        let resolved = match path {
+            UsePath::File(rel, _) => {
+                let base = self
+                    .base_dir
+                    .clone()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                base.join(rel)
+            }
+            UsePath::Module(parts) => {
+                // `use galva.nn` — walk up from the importing file looking for
+                // std/nn.gva or std/nn/mod.gva (documented resolution rule).
+                let tail = parts
+                    .iter()
+                    .skip(1)
+                    .map(|p| p.name.clone())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let mut found = None;
+                let mut dir = self
+                    .base_dir
+                    .clone()
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                loop {
+                    for candidate in [
+                        dir.join("std").join(format!("{tail}.gva")),
+                        dir.join("std").join(&tail).join("mod.gva"),
+                    ] {
+                        if candidate.is_file() {
+                            found = Some(candidate);
+                            break;
+                        }
+                    }
+                    if found.is_some() || !dir.pop() {
+                        break;
+                    }
+                }
+                match found {
+                    Some(f) => f,
+                    None => {
+                        return Err(RuntimeError::new(
+                            span,
+                            format!(
+                                "there is no module `{tail}` — looked for std/{tail}.gva walking up from the importing file"
+                            ),
+                        ));
+                    }
+                }
+            }
+        };
+        let canonical = resolved.canonicalize().unwrap_or(resolved.clone());
+        if self.loading.contains(&canonical) {
+            return Err(RuntimeError::new(
+                span,
+                format!(
+                    "circular import — `{}` is already being loaded",
+                    resolved.display()
+                ),
+            ));
+        }
+        if let Some(exports) = self.modules.get(&canonical).cloned() {
+            for (name, value) in exports {
+                declare(env, &name, value);
+            }
+            return Ok(());
+        }
+        let source = std::fs::read_to_string(&canonical).map_err(|e| {
+            RuntimeError::new(span, format!("cannot read `{}`: {e}", resolved.display()))
+        })?;
+        let parsed = galva_syntax::parser::parse_str(&source);
+        if parsed.diagnostics.has_errors() {
+            return Err(RuntimeError::new(
+                span,
+                format!(
+                    "`{}` does not parse — run galva check on it",
+                    resolved.display()
+                ),
+            ));
+        }
+        self.loading.push(canonical.clone());
+        // Evaluate in a fresh root scope: privacy falls out of scoping itself.
+        // A fresh global scope: builtins yes, the importer’s locals no.
+        let module_env = self.global_env();
+        let inner = (|| -> Result<(), RuntimeError> {
+            for stmt in &parsed.program.stmts {
+                match self.stmt(stmt, &module_env)? {
+                    Flow::Normal(_) | Flow::Return(_) => {}
+                    Flow::Break | Flow::Continue => {}
+                }
+            }
+            Ok(())
+        })();
+        self.loading.pop();
+        if let Err(err) = inner {
+            // The error's span indexes the module's source, not the importer's —
+            // render it here against the right file, then point at the use site.
+            eprintln!(
+                "{}",
+                galva_diagnostics::render::render(
+                    &err.diagnostic(),
+                    &source,
+                    &resolved.display().to_string(),
+                    galva_diagnostics::ColorChoice::Auto,
+                )
+                .text
+            );
+            return Err(RuntimeError::new(
+                span,
+                format!("error inside `{}`: {}", resolved.display(), err.message),
+            ));
+        }
+        // Collect the names the module exported.
+        let mut exports = Vec::new();
+        for stmt in &parsed.program.stmts {
+            let (exported, name) = match &stmt.kind {
+                StmtKind::Fn(f) => (f.exported, Some(f.name.name.clone())),
+                StmtKind::Layer(l)
+                | StmtKind::Model(l)
+                | StmtKind::Neuron(l)
+                | StmtKind::Agent(l) => (l.exported, Some(l.name.name.clone())),
+                _ => (false, None),
+            };
+            if exported
+                && let Some(name) = name
+                && let Some(value) = lookup(&module_env, &name)
+            {
+                exports.push((name.clone(), value.clone()));
+                declare(env, &name, value);
+            }
+        }
+        self.modules.insert(canonical, exports);
+        Ok(())
     }
 
     /// Run a parsed program in a fresh global scope.
@@ -315,9 +479,8 @@ impl Interpreter {
 
     fn stmt(&mut self, stmt: &Stmt, env: &Env) -> Result<Flow, RuntimeError> {
         match &stmt.kind {
-            StmtKind::Use(_) => {
-                // The standard library does not exist yet; `use` is accepted silently
-                // so example files stay runnable as it grows.
+            StmtKind::Use(path) => {
+                self.use_module(path, env, stmt.span)?;
                 Ok(Flow::Normal(Value::None))
             }
             StmtKind::Const { name, value, .. } => {
