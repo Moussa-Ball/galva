@@ -377,29 +377,47 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
             ));
         }
     }
-    // Map each output position back to the input.
-    let out_strides = strides_of(axes);
-    let in_strides = tensor.strides();
+    // Fast path — same axes in the same order: a plain copy, no index work.
     let out_len: usize = axes.iter().map(|a| a.size).product();
-    let mut data = vec![0.0f32; out_len];
-    // For each input axis, where does it sit in the output?
-    for flat_index in 0..out_len {
-        let mut remainder = flat_index;
-        let mut in_index = 0usize;
-        for (pos, axis) in axes.iter().enumerate() {
-            let coordinate = remainder / out_strides[pos];
-            remainder %= out_strides[pos];
-            if let Some(in_pos) = tensor.axis_index(&axis.name) {
-                let size = tensor.axes[in_pos].size;
-                let coordinate = if size == 1 {
-                    0
-                } else {
-                    coordinate % size.max(1)
-                };
-                in_index += coordinate * in_strides[in_pos];
+    if axes == tensor.axes.as_slice() {
+        return Ok(Rc::new(Tensor {
+            id: next_id(),
+            axes: axes.to_vec(),
+            data: tensor.data.clone(),
+            grad: RefCell::new(None),
+            node: Some(Node {
+                op: Op::Arrange {
+                    axes: axes.to_vec(),
+                },
+                inputs: vec![tensor.clone()],
+            }),
+        }));
+    }
+    // Map each output position back to the input. Every stride and position
+    // is resolved once; the walk itself is incremental carries, like binary.
+    let in_strides = tensor.strides();
+    let mut step = vec![0usize; axes.len()];
+    for (pos, axis) in axes.iter().enumerate() {
+        if let Some(in_pos) = tensor.axis_index(&axis.name) {
+            if tensor.axes[in_pos].size != 1 {
+                step[pos] = in_strides[in_pos];
             }
         }
+    }
+    let mut data = vec![0.0f32; out_len];
+    let mut in_index = 0usize;
+    let mut coords = vec![0usize; axes.len()];
+    for flat_index in 0..out_len {
         data[flat_index] = tensor.data[in_index];
+        for pos in (0..axes.len()).rev() {
+            coords[pos] += 1;
+            in_index += step[pos];
+            if coords[pos] < axes[pos].size {
+                break;
+            }
+            coords[pos] = 0;
+            in_index -= step[pos] * axes[pos].size;
+        }
     }
     Ok(Rc::new(Tensor {
         id: next_id(),

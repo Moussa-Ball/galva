@@ -46,27 +46,69 @@ fn binary(
     f: impl Fn(f32, f32) -> f32,
 ) -> Result<Rc<Tensor>> {
     let axes = broadcast_axes(a, b)?;
-    let out_strides = strides_of(&axes);
+
+    // Fast path — same axes in the same order (the common case: residuals,
+    // gradient accumulation, weight arithmetic). Element i means the same
+    // coordinates on both sides, so no index arithmetic at all.
+    if a.axes == b.axes {
+        let data: Vec<f32> = a
+            .data
+            .iter()
+            .zip(b.data.iter())
+            .map(|(x, y)| f(*x, *y))
+            .collect();
+        return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
+    }
+    // Fast path — a plain scalar on either side.
+    if b.len() == 1 {
+        let data: Vec<f32> = a.data.iter().map(|x| f(*x, b.data[0])).collect();
+        return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
+    }
+    if a.len() == 1 {
+        let data: Vec<f32> = b.data.iter().map(|y| f(a.data[0], *y)).collect();
+        return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
+    }
+
+    // General path: resolve every axis position and stride once, then walk
+    // the output incrementally — carries instead of per-element division,
+    // and no name lookups in the loop.
+    let rank = axes.len();
     let a_strides = a.strides();
     let b_strides = b.strides();
-    let len: usize = axes.iter().map(|x| x.size).product();
-    let mut data = vec![0.0f32; len];
-    for flat in 0..len {
-        let mut remainder = flat;
-        let (mut ai, mut bi) = (0usize, 0usize);
-        for (pos, axis) in axes.iter().enumerate() {
-            let coordinate = remainder / out_strides[pos];
-            remainder %= out_strides[pos];
-            if let Some(p) = a.axis_index(&axis.name) {
-                let size = a.axes[p].size;
-                ai += (if size == 1 { 0 } else { coordinate % size }) * a_strides[p];
-            }
-            if let Some(p) = b.axis_index(&axis.name) {
-                let size = b.axes[p].size;
-                bi += (if size == 1 { 0 } else { coordinate % size }) * b_strides[p];
+    let mut a_step = vec![0usize; rank];
+    let mut b_step = vec![0usize; rank];
+    for (pos, axis) in axes.iter().enumerate() {
+        if let Some(p) = a.axis_index(&axis.name) {
+            if a.axes[p].size != 1 {
+                a_step[pos] = a_strides[p];
             }
         }
+        if let Some(p) = b.axis_index(&axis.name) {
+            if b.axes[p].size != 1 {
+                b_step[pos] = b_strides[p];
+            }
+        }
+    }
+    let len: usize = axes.iter().map(|x| x.size).product();
+    let mut data = vec![0.0f32; len];
+    let (mut ai, mut bi) = (0usize, 0usize);
+    let mut coords = vec![0usize; rank];
+    for flat in 0..len {
         data[flat] = f(a.data[ai], b.data[bi]);
+        // Increment coordinates, last axis fastest (row-major). A wrapped
+        // axis returns to zero, so its accumulated stride contribution is
+        // subtracted back — no division, no modulo, no lookups.
+        for pos in (0..rank).rev() {
+            coords[pos] += 1;
+            ai += a_step[pos];
+            bi += b_step[pos];
+            if coords[pos] < axes[pos].size {
+                break;
+            }
+            coords[pos] = 0;
+            ai -= a_step[pos] * axes[pos].size;
+            bi -= b_step[pos] * axes[pos].size;
+        }
     }
     Ok(produced(op, vec![a.clone(), b.clone()], axes, data))
 }
@@ -148,26 +190,35 @@ fn reduce(x: &Rc<Tensor>, over: &[String], divide_by_count: bool, op: Op) -> Res
         .cloned()
         .collect();
     let out_strides = strides_of(&out_axes);
-    let in_strides = x.strides();
     let out_len: usize = out_axes.iter().map(|a| a.size).product();
     let mut data = vec![0.0f32; out_len.max(1)];
     let mut count = 1usize;
     for name in over {
         count *= x.axis(name).map_or(1, |a| a.size);
     }
-    // Walk every input cell once, adding into its output cell — simple and correct.
-    for (flat, &value) in x.data.iter().enumerate() {
-        let mut remainder = flat;
-        let mut out_index = 0usize;
-        for (pos, axis) in x.axes.iter().enumerate() {
-            let coordinate = remainder / in_strides[pos];
-            remainder %= in_strides[pos];
-            if !over.contains(&axis.name) {
-                let out_pos = out_axes.iter().position(|a| a.name == axis.name).unwrap();
-                out_index += coordinate * out_strides[out_pos];
-            }
+    // Walk every input cell once, adding into its output cell. The output
+    // stride of every input axis is resolved once; the walk is incremental
+    // carries — no division, no lookups in the loop.
+    let mut step = vec![0usize; x.axes.len()];
+    for (pos, axis) in x.axes.iter().enumerate() {
+        if !over.contains(&axis.name) {
+            let out_pos = out_axes.iter().position(|a| a.name == axis.name).unwrap();
+            step[pos] = out_strides[out_pos];
         }
+    }
+    let mut out_index = 0usize;
+    let mut coords = vec![0usize; x.axes.len()];
+    for &value in &x.data {
         data[out_index] += value;
+        for pos in (0..x.axes.len()).rev() {
+            coords[pos] += 1;
+            out_index += step[pos];
+            if coords[pos] < x.axes[pos].size {
+                break;
+            }
+            coords[pos] = 0;
+            out_index -= step[pos] * x.axes[pos].size;
+        }
     }
     if divide_by_count && count > 0 {
         for value in &mut data {
@@ -250,142 +301,102 @@ pub fn contract(a: &Rc<Tensor>, b: &Rc<Tensor>, over: &[String]) -> Result<Rc<Te
         }
     }
 
-    // Fast path: no batch axes, single contraction axis — the classic matmul,
-    // rearranged into a tight cache-friendly loop.
-    if batch.is_empty() && over.len() == 1 {
-        return contract_matmul(a, b, &over[0], out_axes);
-    }
-
-    // General path: enumerate output cells, then sum over the contraction space.
-    contract_general(a, b, over, &out_axes)
+    // Every contraction — batched or not — is rearranged into contiguous
+    // canonical form once, then computed as tight matmul loops.
+    contract_general(a, b, over, &out_axes, &batch)
 }
 
-/// Classic matmul fast path: a[.., K] × b[K, ..] with no shared batch axes.
-fn contract_matmul(
-    a: &Rc<Tensor>,
-    b: &Rc<Tensor>,
-    over: &str,
-    out_axes: Vec<Axis>,
-) -> Result<Rc<Tensor>> {
-    let k = a.axis(over).unwrap().size;
-    // Rearrange a to [a_rest…, K] and b to [K, b_rest…].
-    let a_rest: Vec<Axis> = a.axes.iter().filter(|x| x.name != over).cloned().collect();
-    let b_rest: Vec<Axis> = b.axes.iter().filter(|x| x.name != over).cloned().collect();
-    let mut a_order = a_rest.clone();
-    a_order.push(Axis::new(over, k));
-    let mut b_order = vec![Axis::new(over, k)];
-    b_order.extend(b_rest.iter().cloned());
-    // Arrange is metadata-only rearrangement; do it on copies without graph nodes
-    // to keep the fast path numerically identical but graphs small.
-    let a_flat = arrange(a, &a_order)?;
-    let b_flat = arrange(b, &b_order)?;
-
-    let m: usize = a_rest.iter().map(|x| x.size).product();
-    let n: usize = b_rest.iter().map(|x| x.size).product();
-    let mut data = vec![0.0f32; m * n];
-    for mi in 0..m {
-        let a_row = &a_flat.data[mi * k..(mi + 1) * k];
-        let out_row = &mut data[mi * n..(mi + 1) * n];
-        for ni in 0..n {
-            let mut acc = 0.0f32;
-            for ki in 0..k {
-                acc += a_row[ki] * b_flat.data[ki * n + ni];
-            }
-            out_row[ni] = acc;
-        }
-    }
-    // The flat arrangement is row-major [a_rest…, b_rest…], which matches out_axes
-    // order minus over — verify ordering matches; otherwise rearrange.
-    let flat_axes: Vec<Axis> = a_rest.into_iter().chain(b_rest).collect();
-    if flat_axes.iter().map(|x| &x.name).collect::<Vec<_>>()
-        == out_axes.iter().map(|x| &x.name).collect::<Vec<_>>()
-    {
-        Ok(produced(
-            Op::Contract {
-                over: vec![over.to_string()],
-            },
-            vec![a.clone(), b.clone()],
-            out_axes,
-            data,
-        ))
-    } else {
-        let flat_tensor = Tensor::from_data(flat_axes, data)?;
-        let arranged = arrange(&flat_tensor, &out_axes)?;
-        Ok(produced(
-            Op::Contract {
-                over: vec![over.to_string()],
-            },
-            vec![a.clone(), b.clone()],
-            out_axes,
-            arranged.data.clone(),
-        ))
-    }
-}
-
-/// Fully general contraction: correct for any batch/overlap structure.
+/// Every contraction as batched matmul: both operands are rearranged once into
+/// contiguous canonical form — a as [batch, a-only, over], b as [batch, over,
+/// b-only] — and the computation itself is a tight loop with contiguous inner
+/// access. The rearrangements are temporary copies; they never enter the graph,
+/// which only ever sees one `Contract` node.
 fn contract_general(
     a: &Rc<Tensor>,
     b: &Rc<Tensor>,
     over: &[String],
     out_axes: &[Axis],
+    batch: &[String],
 ) -> Result<Rc<Tensor>> {
-    let out_strides = strides_of(out_axes);
-    let a_strides = a.strides();
-    let b_strides = b.strides();
-    let over_axes: Vec<Axis> = over
-        .iter()
-        .map(|name| a.axis(name).unwrap().clone())
-        .collect();
-    let over_strides = strides_of(&over_axes);
-    let over_len: usize = over_axes.iter().map(|x| x.size).product();
-    let out_len: usize = out_axes.iter().map(|x| x.size).product();
-    let mut data = vec![0.0f32; out_len];
+    let in_batch = |name: &str| batch.iter().any(|x| x == name);
+    let in_over = |name: &str| over.iter().any(|x| x == name);
 
-    for flat in 0..out_len {
-        // Coordinates of the output cell in each tensor.
-        let mut remainder = flat;
-        let mut coords = Vec::with_capacity(out_axes.len());
-        for (pos, axis) in out_axes.iter().enumerate() {
-            let c = remainder / out_strides[pos];
-            remainder %= out_strides[pos];
-            coords.push((axis.name.clone(), c));
+    // Canonical orders: batch first (in a's order), then the unshared axes,
+    // contraction axes last for a and just after batch for b.
+    let mut a_canon: Vec<Axis> = Vec::new();
+    let mut b_canon: Vec<Axis> = Vec::new();
+    for axis in &a.axes {
+        if in_batch(&axis.name) {
+            a_canon.push(axis.clone());
+            b_canon.push(b.axis(&axis.name).unwrap().clone());
         }
-        let base_index = |t: &Tensor, strides: &[usize]| -> usize {
-            let mut index = 0usize;
-            for (pos, axis) in t.axes.iter().enumerate() {
-                if over.contains(&axis.name) {
+    }
+    let a_only: Vec<Axis> = a
+        .axes
+        .iter()
+        .filter(|x| !in_batch(&x.name) && !in_over(&x.name))
+        .cloned()
+        .collect();
+    let over_axes: Vec<Axis> = over.iter().map(|n| a.axis(n).unwrap().clone()).collect();
+    let b_only: Vec<Axis> = b
+        .axes
+        .iter()
+        .filter(|x| !in_batch(&x.name) && !in_over(&x.name))
+        .cloned()
+        .collect();
+    a_canon.extend(a_only.iter().cloned());
+    a_canon.extend(over_axes.iter().cloned());
+    b_canon.extend(over.iter().map(|n| b.axis(n).unwrap().clone()));
+    b_canon.extend(b_only.iter().cloned());
+
+    let a_flat = arrange(a, &a_canon)?;
+    let b_flat = arrange(b, &b_canon)?;
+
+    let size_of = |axes: &[Axis]| axes.iter().map(|x| x.size).product::<usize>().max(1);
+    let batch_axes: Vec<Axis> = batch.iter().map(|n| a.axis(n).unwrap().clone()).collect();
+    let bn = size_of(&batch_axes);
+    let m = size_of(&a_only);
+    let k = size_of(&over_axes);
+    let n = size_of(&b_only);
+
+    // Canonical output layout [batch, a-only, b-only]: the inner loop is a
+    // rank-1 update — contiguous in the b-only dimension for both the b reads
+    // and the output writes, so the compiler can vectorize it.
+    let mut canon_data = vec![0.0f32; bn * m * n];
+    for bi in 0..bn {
+        for mi in 0..m {
+            let a_row = (bi * m + mi) * k;
+            let out_row = (bi * m + mi) * n;
+            for ki in 0..k {
+                let av = a_flat.data[a_row + ki];
+                if av == 0.0 {
                     continue;
                 }
-                if let Some((_, c)) = coords.iter().find(|(n, _)| n == &axis.name) {
-                    index += c * strides[pos];
+                let b_row = (bi * k + ki) * n;
+                for ni in 0..n {
+                    canon_data[out_row + ni] += av * b_flat.data[b_row + ni];
                 }
             }
-            index
-        };
-        let a_base = base_index(a, &a_strides);
-        let b_base = base_index(b, &b_strides);
-
-        let mut acc = 0.0f32;
-        for over_flat in 0..over_len {
-            let mut remainder = over_flat;
-            let (mut ai, mut bi) = (a_base, b_base);
-            for (pos, axis) in over_axes.iter().enumerate() {
-                let c = remainder / over_strides[pos];
-                remainder %= over_strides[pos];
-                ai += c * a_strides[a.axis_index(&axis.name).unwrap()];
-                bi += c * b_strides[b.axis_index(&axis.name).unwrap()];
-            }
-            acc += a.data[ai] * b.data[bi];
         }
-        data[flat] = acc;
     }
+
+    // Rearrange the canonical result into the contracted axis order — one more
+    // temporary copy, then the single node the graph is supposed to see.
+    let canon_axes: Vec<Axis> = batch_axes
+        .iter()
+        .chain(a_only.iter())
+        .chain(b_only.iter())
+        .cloned()
+        .collect();
+    let canon_tensor = Tensor::raw(canon_axes, canon_data);
+    let ordered = arrange(&canon_tensor, out_axes)?;
     Ok(produced(
         Op::Contract {
             over: over.to_vec(),
         },
         vec![a.clone(), b.clone()],
         out_axes.to_vec(),
-        data,
+        ordered.data.clone(),
     ))
 }
 

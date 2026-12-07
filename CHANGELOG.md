@@ -14,6 +14,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Parser: degenerate tokens from unterminated interpolated text panicked the
   span arithmetic. Found by the fuzzer as well.
 
+### Performance — tensor kernels: 72 s → 4.4 s (16.4×) on the standing workload
+
+Measured with `benches/kernel-times.sh` (200 training steps + 20 generation
+steps of tiny-gpt, wall clock, `--release`, dev machine — method and history in
+`benches/README.md`), each step verified by the full test suite including every
+finite-difference gradcheck:
+
+- Binary ops: same-shape and scalar fast paths plus an incremental coordinate
+  walk — the inner loop no longer does an integer division, a modulo and a
+  string lookup per axis per element (72 s → 56 s).
+- Contraction rewritten as batched contiguous matmul: both operands rearranged
+  once into canonical form, then rank-1-update loops the compiler can vectorize
+  (56 s → 19.6 s).
+- `arrange` same medicine — it is everywhere in backward (19.6 s → 6.96 s).
+- `reduce` same medicine (6.96 s → 4.37 s).
+
+No semantics changed: the autodiff graph, the op set and every numerical result
+are identical — only the index arithmetic changed.
+
 ### Added — M5 begins: pipeline decision and the opening measurement
 
 - ADR 0002 fixes the native-compiler pipeline: minimal tensor IR → optimization
