@@ -45,6 +45,17 @@ syntax errors; fuzzer runs without panic.
 - Type inference, optional types, `none` safety.
 - Named-axis shape checking (SPEC §6), units (SPEC §11).
 
+Progress so far:
+
+- `galva-types` exists: name resolution with suggestions, type inference with
+  constant folding, and named-axis shape checking — broadcast mismatches,
+  contraction validity, duplicate-axis rejection, all before running.
+- The checker's law is *never a false positive*: unknown shapes stay silent.
+  Every runnable example checks clean in CI; wrong programs produce `E0101`/`E02xx`
+  diagnostics with fixes.
+- Still missing: modules/`export`, `none` safety, units, and deeper inference
+  through user function signatures.
+
 Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
 interpreter had to exist first as the correctness oracle, and the checker needs real
 programs to check. But M5 is impossible without M2: native code generation needs

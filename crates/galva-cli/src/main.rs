@@ -133,22 +133,28 @@ fn check(args: &[String]) -> ExitCode {
         }
     };
     let parsed = parse_str(&source);
-    if parsed.diagnostics.is_empty() {
+    // Static checking follows parsing: names, types, named-axis shapes.
+    let mut diagnostics = parsed.diagnostics.clone();
+    if !parsed.diagnostics.has_errors() {
+        let mut checker = galva_types::Checker::new();
+        checker.check_program(&parsed.program);
+        diagnostics = checker.diagnostics;
+    }
+    if diagnostics.is_empty() {
         println!("{path}: no problems found");
         return ExitCode::SUCCESS;
     }
     let color = ColorChoice::Auto;
-    for diagnostic in &parsed.diagnostics.items {
+    for diagnostic in &diagnostics.items {
         let out = render::render(diagnostic, &source, path, color);
         eprintln!("{}", out.text);
     }
-    let errors = parsed
-        .diagnostics
+    let errors = diagnostics
         .items
         .iter()
         .filter(|d| d.severity == galva_diagnostics::Severity::Error)
         .count();
-    let warnings = parsed.diagnostics.items.len() - errors;
+    let warnings = diagnostics.items.len() - errors;
     eprintln!(
         "{path}: {errors} error{}, {warnings} warning{}",
         if errors == 1 { "" } else { "s" },

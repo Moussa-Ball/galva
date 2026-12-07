@@ -1,0 +1,12 @@
+[package]
+name = "galva-types"
+description = "Static checking for Galva: name resolution, type inference, named-axis shape checking"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+galva-syntax = { path = "../galva-syntax" }
+galva-diagnostics = { path = "../galva-diagnostics" }

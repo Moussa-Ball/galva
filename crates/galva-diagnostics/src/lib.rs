@@ -137,7 +137,7 @@ impl Diagnostic {
 }
 
 /// A collection of diagnostics for one compilation unit.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Diagnostics {
     pub items: Vec<Diagnostic>,
 }

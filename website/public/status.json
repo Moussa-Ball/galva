@@ -16,7 +16,8 @@
     },
     "M2": {
       "title": "Checking",
-      "state": "planned"
+      "state": "building",
+      "note": "galva check verifies names, types and named-axis shapes before running \u2014 zero false positives on every runnable example"
     },
     "M3": {
       "title": "Reference interpreter",

@@ -80,3 +80,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Gradient corruption through `rename`** (critical): the backward pass computed the inverse-renamed axes but never applied them, silently dropping gradient contributions through every renamed tensor — the entire attention pathway. Found by the finite-difference composite gradcheck; verified correct after the fix.
 - **Parser infinite loop** on inputs like `fn 42 }`: error recovery stopped at a delimiter it did not consume, looping forever and filling memory (found by the fuzzer). Fixed with progress guards.
 - **Parser panic** on degenerate unterminated strings produced by mutation: defensive slicing in `strip_text_part`.
+
+### Added — static checking (M2 begins)
+
+- **`galva check` now verifies, not just parses**: the new `galva-types` crate checks every program before it runs — name resolution with did-you-mean suggestions (`E0101`), broadcast shape mismatches by axis name (`E0201`), contraction validation (`E0201`/`E0202`), and static rejection of duplicate axis names (`E0203`).
+- The checker's first law is *never a false positive*: shapes that are not statically knowable stay silent. Every runnable example — fibonacci, fizzbuzz, learn-xor, learn-mnist, tiny-gpt, kernel-norm — checks clean, enforced in CI.
+- Constant folding of integer bindings, so axis sizes written as variables (`pixels = 784`) are checked with real numbers.

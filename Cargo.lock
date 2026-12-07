@@ -63,6 +63,7 @@ dependencies = [
  "galva-diagnostics",
  "galva-eval",
  "galva-syntax",
+ "galva-types",
 ]
 
 [[package]]
@@ -89,6 +90,14 @@ dependencies = [
 [[package]]
 name = "galva-tensor"
 version = "0.1.0"
+
+[[package]]
+name = "galva-types"
+version = "0.1.0"
+dependencies = [
+ "galva-diagnostics",
+ "galva-syntax",
+]
 
 [[package]]
 name = "getrandom"

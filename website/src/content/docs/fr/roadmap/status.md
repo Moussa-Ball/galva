@@ -13,7 +13,7 @@ Galva est construit en douze étapes, chacune avec une ligne d’arrivée vérif
 |---|---|---|
 | M0 | Fondations : dépôt, CI, ce site | **Disponible** |
 | M1 | Syntaxe : lexer, parser, `galva check`, `galva fmt` | **Disponible** |
-| M2 | Vérification : résolution des noms, types, axes nommés | Planifié |
+| M2 | Vérification : résolution des noms, types, axes nommés | En cours |
 | M3 | Interpréteur de référence : tenseurs, autodiff, entraînement réel | **Disponible** |
 | M4 | Bibliothèque standard : couches, attention, optimiseurs, `train` | En construction |
 | M5 | Compilateur CPU natif | Planifié |
@@ -49,7 +49,7 @@ cargo run --release -- run examples/tiny-gpt.gva
 **Les limites honnêtes, dites clairement :**
 
 - L’interpréteur est une implémentation de référence. Il est correct, pas rapide — la compilation native est l’objet des étapes M5 et M6.
-- La vérification statique (M2) n’existe pas encore : les erreurs de formes sont détectées à l’exécution, pas avant.
+- La vérification statique (M2) est en cours : `galva check` détecte déjà les noms indéfinis, les incompatibilités de diffusion, les contractions invalides et les axes dupliqués — mais l’inférence à travers les signatures de fonctions utilisateur, les modules, la sécurité de `none` et les unités manquent encore, donc certaines erreurs de formes ne sont détectées qu’à l’exécution.
 - Les constructions `layer`, `model`, `neuron`, `agent` et `kernel` parsent mais ne s’exécutent pas encore — les exemples sont écrits avec de simples fonctions et valeurs.
 
 Chaque exemple dans `examples/` — et chaque bloc Galva de la spécification — est contraint de parser proprement par la suite de tests.
