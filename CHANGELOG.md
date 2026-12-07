@@ -14,6 +14,27 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Parser: degenerate tokens from unterminated interpolated text panicked the
   span arithmetic. Found by the fuzzer as well.
 
+### Added — the transformer moves into the library (M4)
+
+- `std/nn.gva` grows `rmsNorm`, `causalAttention` and `feedForward` — the real
+  transformer blocks, in plain Galva. `examples/tiny-gpt.gva` is rewritten on
+  the library: attention, normalization and Adam come from `std/`, the file
+  keeps only the architecture, the data and the training loop. Same seeds,
+  same loss trajectory — the refactor preserves exact semantics.
+- There is deliberately no `embed` wrapper: `gather(table, ids, over: vocab)`
+  already says everything and the axis name is the caller's meaning.
+
+### Fixed — checker and module semantics
+
+- Axis positions in the checker refined to match the interpreter exactly:
+  `rename`/`split`/`merge` positional arguments are pure axis names, while
+  `into:` entries and `causalMask` arguments are real expressions — they draw
+  sizes from same-named variables. Module isolation means library functions
+  receive the sizes they need as explicit parameters (`causalAttention` takes
+  the head geometry and context length); documented in `std/nn.gva`.
+- Checker tests now resolve modules against real paths, like the CLI —
+  examples using `use galva.nn` check clean in CI.
+
 ### Added — the standard library begins (M4)
 
 - `std/nn.gva` — `linear`, weight initializers — and `std/optim.gva` — Adam written

@@ -112,9 +112,32 @@ fn runnable_examples_check_clean() {
         "../../examples/learn-mnist.gva",
         "../../examples/tiny-gpt.gva",
         "../../examples/kernel-norm.gva",
+        "../../examples/mlp-std.gva",
+        "../../std/nn.gva",
+        "../../std/optim.gva",
     ] {
+        // File-based checking, like the CLI: `use` resolves against real paths.
         let source = std::fs::read_to_string(file).expect("example exists");
-        let msgs = messages(&source);
+        let parsed = galva_syntax::parser::parse_str(&source);
+        assert!(
+            !parsed.diagnostics.has_errors(),
+            "{file} must parse: {:?}",
+            parsed
+                .diagnostics
+                .items
+                .iter()
+                .map(|d| d.headline())
+                .collect::<Vec<_>>()
+        );
+        let mut checker = galva_types::Checker::new();
+        checker.base_dir = std::path::Path::new(file).parent().map(|p| p.to_path_buf());
+        checker.check_program(&parsed.program);
+        let msgs: Vec<String> = checker
+            .diagnostics
+            .items
+            .iter()
+            .map(|d| d.headline())
+            .collect();
         assert!(msgs.is_empty(), "{file} must check clean: {msgs:?}");
     }
 }

@@ -480,18 +480,27 @@ impl Checker {
             }
         }
 
+        // Axis positions are never evaluated as expressions (SPEC §6.1):
+        // the positional arguments of `rename`, `split`, `merge` name axes.
+        // (`causalMask` takes a size value, and `into:` entries draw their
+        // sizes from same-named variables — those are real expressions.)
+        let axis_positions = matches!(fname.as_str(), "rename" | "split" | "merge");
         let positional: Vec<Ty> = args
             .iter()
             .filter(|a| a.name.is_none())
-            .map(|a| self.infer(&a.value))
+            .map(|a| {
+                if axis_positions {
+                    Ty::Unknown
+                } else {
+                    self.infer(&a.value)
+                }
+            })
             .collect();
         let named: Vec<(&str, &Expr)> = args
             .iter()
             .filter_map(|a| a.name.as_ref().map(|n| (n.name.as_str(), &a.value)))
             .collect();
         for (n, v) in &named {
-            // `over:` names axes, not variables (SPEC §6.1) — axis positions
-            // are never evaluated as expressions.
             if *n != "over" {
                 self.infer(v);
             }

@@ -23,3 +23,43 @@ export fn weights(dimIn, dim, seed) {
   scale = (2.0 / (fanIn + dim)) ** 0.5
   return randn([dimIn, dim], seed: seed) * scale
 }
+
+// There is deliberately no `embed` here: `gather(table, ids, over: vocab)`
+// already says everything, and the axis name is the caller's meaning — tokens
+// for a positional table, vocab for a vocabulary one. A library wrapper would
+// only hide a name that matters.
+
+// Root-mean-square normalization over the feature axis dim.
+export fn rmsNorm(x, eps = 1e-5) {
+  return x / sqrt(mean(x * x, over: dim) + eps)
+}
+
+// Causal multi-head attention — one attention layer, in the open.
+// x: [.., tokens, dim];  wq/wk/wv: [dimIn, dim];  wo: [heads, headDim, dim].
+// The head geometry and the context length are passed explicitly — axis sizes
+// live in variables, and a library cannot read the caller's variables (module
+// isolation is real). When Galva gains axis-size queries this signature shrinks.
+// Names are meaning: the square projections consume a renamed copy (dimIn)
+// because a tensor can never carry two axes both called dim.
+// Add the result to the input yourself — the residual stays visible.
+export fn causalAttention(x, wq, wk, wv, wo, heads, headDim, tokens) {
+  h = rmsNorm(x)
+  hIn = h.rename(dim, dimIn)
+  q = hIn.dot(wq, over: [dimIn]).split(dim, into: [heads, headDim])
+  k = hIn.dot(wk, over: [dimIn]).split(dim, into: [heads, headDim])
+  v = hIn.dot(wv, over: [dimIn]).split(dim, into: [heads, headDim])
+  k = k.rename(tokens, keys)
+  v = v.rename(tokens, keys)
+  scores = q.dot(k, over: [headDim]) / (headDim ** 0.5)
+  scores = scores + causalMask(tokens)
+  attn = softmax(scores, over: keys)
+  out = attn.dot(v, over: [keys])
+  return out.dot(wo, over: [heads, headDim])
+}
+
+// Feed-forward expansion: relu up-projection then back down.
+// wA: [dim, hidden], wB: [hidden, dim]. Add the residual yourself.
+export fn feedForward(x, wA, bA, wB, bB) {
+  f = relu(rmsNorm(x).dot(wA, over: [dim]) + bA)
+  return f.dot(wB, over: [hidden]) + bB
+}

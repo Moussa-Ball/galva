@@ -1,14 +1,17 @@
 // A small GPT — multi-head causal attention, positional embeddings, Adam —
-// written in plain Galva, training on real Shakespeare. Everything below runs
-// in the reference interpreter today; nothing is hidden in a library yet.
+// written in plain Galva on the standard library, training on real Shakespeare.
+// Compare with the first version: the attention mechanism now lives in
+// std/nn.gva where you can read it, and Adam in std/optim.gva.
 //
 // Run with: cargo run --release -p galva-cli -- run examples/tiny-gpt.gva
 // Corpus:   data/tinyshakespeare.txt (download once, see scripts/)
+use galva.nn
+use galva.optim
 
 tokens = 32          // context length
 batch = 8
 dim = 32
-dimIn = 32           // same size as dim, different meaning — see note in block()
+dimIn = 32           // same size as dim, different meaning — see std/nn.gva
 heads = 4
 headDim = 8          // heads × headDim = dim
 hidden = 64
@@ -25,74 +28,48 @@ tokEmbed = randn([vocab, dim], seed: 1) * 0.02
 posEmbed = randn([tokens, dim], seed: 2) * 0.02
 wout = randn([dim, vocab], seed: 3) * 0.02
 
-wq1 = randn([dimIn, dim], seed: 11) * 0.02
-wk1 = randn([dimIn, dim], seed: 12) * 0.02
-wv1 = randn([dimIn, dim], seed: 13) * 0.02
-wo1 = randn([heads, headDim, dim], seed: 14) * 0.02
-wf1 = randn([dim, hidden], seed: 15) * 0.02
-bf1 = zeros([hidden])
-wf2 = randn([hidden, dim], seed: 16) * 0.02
-bf2 = zeros([dim])
-
-wq2 = randn([dimIn, dim], seed: 21) * 0.02
-wk2 = randn([dimIn, dim], seed: 22) * 0.02
-wv2 = randn([dimIn, dim], seed: 23) * 0.02
-wo2 = randn([heads, headDim, dim], seed: 24) * 0.02
-wf3 = randn([dim, hidden], seed: 25) * 0.02
-bf3 = zeros([hidden])
-wf4 = randn([hidden, dim], seed: 26) * 0.02
-bf4 = zeros([dim])
-
-eps = 1e-5
-
-fn rms(x) {
-  return x / sqrt(mean(x * x, over: dim) + eps)
+// One transformer block's weights, initialized in plain sight.
+// (When Galva has records, this becomes a small struct literal.)
+fn blockParams(seed) {
+  wq = randn([dimIn, dim], seed: seed) * 0.02
+  wk = randn([dimIn, dim], seed: seed + 1) * 0.02
+  wv = randn([dimIn, dim], seed: seed + 2) * 0.02
+  wo = randn([heads, headDim, dim], seed: seed + 3) * 0.02
+  wA = randn([dim, hidden], seed: seed + 4) * 0.02
+  bA = zeros([hidden])
+  wB = randn([hidden, dim], seed: seed + 5) * 0.02
+  bB = zeros([dim])
+  return [wq, wk, wv, wo, wA, bA, wB, bB]
 }
 
-// One transformer block: causal multi-head attention, then a feed-forward,
-// each wrapped in a residual. Written out in full — nothing hidden.
-fn block(x, wq, wk, wv, wo, wfA, bfA, wfB, bfB) {
-  h = rms(x)
-  // Names are meaning: a tensor cannot hold two axes both called dim, so the
-  // square projections consume a renamed copy and produce fresh dim axes.
-  hIn = h.rename(dim, dimIn)
-  q = dot(hIn, wq, over: dimIn).split(dim, into: [heads, headDim])
-  k = dot(hIn, wk, over: dimIn).split(dim, into: [heads, headDim])
-  v = dot(hIn, wv, over: dimIn).split(dim, into: [heads, headDim])
-  k = k.rename(tokens, keys)
-  v = v.rename(tokens, keys)
-  scores = dot(q, k, over: headDim) / 2.8284
-  scores = scores + causalMask(tokens)
-  attn = softmax(scores, over: keys)
-  out = dot(attn, v, over: keys)
-  x = x + dot(out, wo, over: [heads, headDim])
-
-  f = relu(dot(rms(x), wfA, over: dim) + bfA)
-  x = x + (dot(f, wfB, over: hidden) + bfB)
+// One transformer block: attention then feed-forward, residuals visible.
+fn block(x, ps) {
+  wq, wk, wv, wo, wA, bA, wB, bB = ps
+  x = x + causalAttention(x, wq, wk, wv, wo, heads, headDim, tokens)
+  x = x + feedForward(x, wA, bA, wB, bB)
   return x
 }
+
+ps1 = blockParams(11)
+ps2 = blockParams(21)
 
 fn forward(inputIds) {
   posIds = iota([tokens])
   x = gather(tokEmbed, inputIds, over: vocab) + gather(posEmbed, posIds, over: tokens)
-  x = block(x, wq1, wk1, wv1, wo1, wf1, bf1, wf2, bf2)
-  x = block(x, wq2, wk2, wv2, wo2, wf3, bf3, wf4, bf4)
-  return dot(rms(x), wout, over: dim)
+  x = block(x, ps1)
+  x = block(x, ps2)
+  return rmsNorm(x).dot(wout, over: [dim])
 }
 
-// ---- Adam, written in the language itself ----
-fn adam(w, m, v, stepLr) {
-  g = w.grad
-  mNext = (0.9 * m + 0.1 * g).detach()
-  vNext = (0.999 * v + 0.001 * g * g).detach()
-  wNext = (w - stepLr * mNext / (sqrt(vNext) + 1e-8)).detach()
-  return [wNext, mNext, vNext]
-}
+// optimizer state — one momentum and one velocity per parameter tensor
+allParams = []
+for p in [tokEmbed, posEmbed, wout] { allParams.push(p) }
+for p in ps1 { allParams.push(p) }
+for p in ps2 { allParams.push(p) }
 
-// optimizer state — one momentum and one velocity per parameter
 ms = []
 vs = []
-for p in [tokEmbed, posEmbed, wout, wq1, wk1, wv1, wo1, wf1, bf1, wf2, bf2, wq2, wk2, wv2, wo2, wf3, bf3, wf4, bf4] {
+for p in allParams {
   ms.push(p.zerosLike())
   vs.push(p.zerosLike())
 }
@@ -109,20 +86,25 @@ for step in 1..=steps {
   loss = crossEntropy(logits, targets)
   loss.backward()
 
-  lrT = lr * sqrt(1.0 - 0.999 ** step) / (1.0 - 0.9 ** step)
-  params = [tokEmbed, posEmbed, wout, wq1, wk1, wv1, wo1, wf1, bf1, wf2, bf2, wq2, wk2, wv2, wo2, wf3, bf3, wf4, bf4]
+  lrT = adamLr(lr, step)
   updated = []
   msNext = []
   vsNext = []
-  for i in 0..len(params) {
-    wNext, mNext, vNext = adam(params[i], ms[i], vs[i], lrT)
+  for i in 0..len(allParams) {
+    wNext, mNext, vNext = adam(allParams[i], ms[i], vs[i], lrT)
     updated.push(wNext)
     msNext.push(mNext)
     vsNext.push(vNext)
   }
-  tokEmbed, posEmbed, wout, wq1, wk1, wv1, wo1, wf1, bf1, wf2, bf2, wq2, wk2, wv2, wo2, wf3, bf3, wf4, bf4 = updated
+  allParams = updated
   ms = msNext
   vs = vsNext
+  // the library blocks close over the module-level weights — rebind them
+  tokEmbed = allParams[0]
+  posEmbed = allParams[1]
+  wout = allParams[2]
+  ps1 = [allParams[3], allParams[4], allParams[5], allParams[6], allParams[7], allParams[8], allParams[9], allParams[10]]
+  ps2 = [allParams[11], allParams[12], allParams[13], allParams[14], allParams[15], allParams[16], allParams[17], allParams[18]]
 
   if step % 100 == 0 { print("step {step}  loss {loss}") }
 }
