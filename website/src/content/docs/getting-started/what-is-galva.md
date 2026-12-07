@@ -23,7 +23,7 @@ What exists today:
 - A lexer and parser that understand the full grammar — every example on this site parses.
 - `galva check`, which reports problems in a file with explanations written for humans.
 - `galva fmt`, which normalizes the layout of a file.
-- `galva run`, which executes the scalar subset of the language — numbers, text, booleans,
+- `galva run`, which executes the scalar subset of the language — numbers, text, booleans — plus named-axis tensors with autodiff,
   lists, objects, functions, closures, pipes and control flow. FizzBuzz, Fibonacci and
   plain programs run today.
 

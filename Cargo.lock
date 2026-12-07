@@ -75,6 +75,7 @@ version = "0.1.0"
 dependencies = [
  "galva-diagnostics",
  "galva-syntax",
+ "galva-tensor",
 ]
 
 [[package]]
@@ -84,6 +85,10 @@ dependencies = [
  "galva-diagnostics",
  "insta",
 ]
+
+[[package]]
+name = "galva-tensor"
+version = "0.1.0"
 
 [[package]]
 name = "getrandom"

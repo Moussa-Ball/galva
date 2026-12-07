@@ -11,9 +11,12 @@ Reads like a thought. Checked before it runs. Native on every machine.
 
 > **Status: early development.** The language is specified in [`SPEC.md`](SPEC.md)
 > and the compiler is being built milestone by milestone ([`ROADMAP.md`](ROADMAP.md)).
-> Today the full grammar parses, and the scalar subset — numbers, text, lists, objects,
-> functions, pipes, control flow — runs with `galva run`. Tensors and training do not
-> exist yet; everything below describes the target design.
+> Today the full grammar parses and programs really run with `galva run`: the scalar
+> subset — numbers, text, lists, objects, functions, pipes, control flow — plus
+> **named-axis tensors with automatic differentiation**. A small network learns XOR
+> end to end in [`examples/learn-xor.gva`](examples/learn-xor.gva), replayed and
+> verified in CI. The pieces not yet built (kernels, the standard library, native
+> compilation) are documented as the target design, not as existing features.
 
 ## Why Galva
 

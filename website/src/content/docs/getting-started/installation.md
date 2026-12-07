@@ -22,7 +22,7 @@ The pinned toolchain in `rust-toolchain.toml` is installed automatically on the 
 What you can do with it today:
 
 ```bash
-# Run a program — the scalar subset executes today
+# Run a program — scalars and tensors execute today
 cargo run -- run examples/fibonacci.gva
 
 # Parse a file and report every problem, explained in plain sentences

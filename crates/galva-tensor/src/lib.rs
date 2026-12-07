@@ -1,0 +1,427 @@
+//! Named-axis tensors and reverse-mode automatic differentiation.
+//!
+//! The design is the heart of Galva: every axis carries the name of the variable
+//! that decides its size. Operations match axes **by name, never by position** —
+//! so a whole class of shape bugs cannot exist, and the rest are caught by name
+//! comparison with messages a human understands.
+//!
+//! Layout is row-major in axis order. Implementations are straightforward CPU loops:
+//! correctness first, honest speed later — the whole point of the milestones ahead.
+
+// Index arithmetic here is inherently strided; explicit indices read truer.
+#![allow(clippy::needless_range_loop)]
+
+pub mod backward;
+pub mod ops;
+
+pub use ops::*;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub use backward::backward;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One dimension of a tensor: a name and a size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Axis {
+    pub name: String,
+    pub size: usize,
+}
+
+impl Axis {
+    pub fn new(name: impl Into<String>, size: usize) -> Self {
+        Axis {
+            name: name.into(),
+            size,
+        }
+    }
+}
+
+/// Error type for tensor operations — the interpreter renders these as diagnostics.
+#[derive(Debug, Clone)]
+pub struct TensorError(pub String);
+
+impl std::fmt::Display for TensorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+pub(crate) type Result<T> = std::result::Result<T, TensorError>;
+
+pub(crate) fn err<T>(message: impl Into<String>) -> Result<T> {
+    Err(TensorError(message.into()))
+}
+
+/// How a tensor was produced — the node of the autodiff graph.
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub op: Op,
+    pub inputs: Vec<Rc<Tensor>>,
+}
+
+/// Operations that record backward rules. Constructors and data movement
+/// (`flat`, `rename`) are operations too — backward must undo them.
+#[derive(Debug, Clone)]
+pub enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Neg,
+    PowConst(f32),
+    Exp,
+    Log,
+    Sqrt,
+    Tanh,
+    Relu,
+    Sigmoid,
+    /// Contraction over the named axes (one or several).
+    Contract {
+        over: Vec<String>,
+    },
+    Sum {
+        over: Vec<String>,
+    },
+    Mean {
+        over: Vec<String>,
+    },
+    Softmax {
+        over: String,
+    },
+    /// Fused softmax + cross-entropy against integer targets; axes: [.., classes].
+    CrossEntropy {
+        classes: String,
+    },
+    /// Merge consecutive-in-spirit axes into one (`flat`).
+    Flat {
+        from: Vec<String>,
+        into: String,
+    },
+    Rename {
+        renames: Vec<(String, String)>,
+    },
+    /// Reorder/expand to a target axis list (`arrange`) — the transposition primitive.
+    Arrange {
+        axes: Vec<Axis>,
+    },
+    Gather,
+    Scalar,
+}
+
+/// A dense f32 tensor with named axes.
+#[derive(Debug)]
+pub struct Tensor {
+    pub id: u64,
+    pub axes: Vec<Axis>,
+    pub data: Vec<f32>,
+    /// Gradient written by [`backward`] for leaf tensors. Interior mutability is
+    /// contained here: it is written exactly once per backward pass.
+    pub grad: RefCell<Option<Box<Tensor>>>,
+    /// How this tensor was produced; `None` for leaves (parameters, data).
+    pub node: Option<Node>,
+}
+
+impl Tensor {
+    // ---- constructors ----
+
+    pub(crate) fn raw(axes: Vec<Axis>, data: Vec<f32>) -> Rc<Tensor> {
+        debug_assert_eq!(
+            data.len(),
+            axes.iter().map(|a| a.size).product::<usize>(),
+            "data length must match the axes"
+        );
+        Rc::new(Tensor {
+            id: next_id(),
+            axes,
+            data,
+            grad: RefCell::new(None),
+            node: None,
+        })
+    }
+
+    /// A leaf tensor of zeros.
+    pub fn zeros(axes: Vec<Axis>) -> Rc<Tensor> {
+        let len: usize = axes.iter().map(|a| a.size).product();
+        Tensor::raw(axes, vec![0.0; len])
+    }
+
+    /// A leaf tensor of ones.
+    pub fn ones(axes: Vec<Axis>) -> Rc<Tensor> {
+        let len: usize = axes.iter().map(|a| a.size).product();
+        Tensor::raw(axes, vec![1.0; len])
+    }
+
+    /// A leaf tensor filled with a constant.
+    pub fn full(axes: Vec<Axis>, value: f32) -> Rc<Tensor> {
+        let len: usize = axes.iter().map(|a| a.size).product();
+        Tensor::raw(axes, vec![value; len])
+    }
+
+    /// A leaf tensor of normally distributed random values (mean 0, variance 1),
+    /// from a reproducible seed — reproducibility is a design promise.
+    pub fn randn(axes: Vec<Axis>, seed: u64) -> Rc<Tensor> {
+        let len: usize = axes.iter().map(|a| a.size).product();
+        let mut rng = SmallRng::new(seed);
+        let data = (0..len).map(|_| rng.normal()).collect();
+        Tensor::raw(axes, data)
+    }
+
+    /// A rank-0 tensor holding one number — how scalars meet tensors.
+    pub fn scalar(value: f32) -> Rc<Tensor> {
+        Tensor::raw(Vec::new(), vec![value])
+    }
+
+    /// A leaf tensor from explicit data (row-major in axis order).
+    pub fn from_data(axes: Vec<Axis>, data: Vec<f32>) -> Result<Rc<Tensor>> {
+        let expect: usize = axes.iter().map(|a| a.size).product();
+        if data.len() != expect {
+            return err(format!(
+                "the axes describe {} values but {} were given",
+                expect,
+                data.len()
+            ));
+        }
+        Ok(Tensor::raw(axes, data))
+    }
+
+    // ---- inspection ----
+
+    pub fn rank(&self) -> usize {
+        self.axes.len()
+    }
+
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    pub fn axis(&self, name: &str) -> Option<&Axis> {
+        self.axes.iter().find(|a| a.name == name)
+    }
+
+    pub fn axis_index(&self, name: &str) -> Option<usize> {
+        self.axes.iter().position(|a| a.name == name)
+    }
+
+    pub fn shape_words(&self) -> String {
+        if self.axes.is_empty() {
+            return "scalar".to_string();
+        }
+        self.axes
+            .iter()
+            .map(|a| format!("{} {}", a.name, a.size))
+            .collect::<Vec<_>>()
+            .join(" × ")
+    }
+
+    /// Row-major strides: stride[i] is the linear distance of one step in axis i.
+    pub fn strides(&self) -> Vec<usize> {
+        let mut strides = vec![1usize; self.axes.len()];
+        for i in (0..self.axes.len().saturating_sub(1)).rev() {
+            strides[i] = strides[i + 1] * self.axes[i + 1].size;
+        }
+        strides
+    }
+
+    // ---- metadata operations ----
+
+    /// Rename axes. Names are meaning: renaming is how you say the meaning changed.
+    pub fn rename(self: &Rc<Tensor>, renames: &[(String, String)]) -> Result<Rc<Tensor>> {
+        let mut axes = self.axes.clone();
+        for (from, to) in renames {
+            let Some(index) = self.axis_index(from) else {
+                return err(format!(
+                    "cannot rename `{from}` — this tensor has axes: {}",
+                    self.names()
+                ));
+            };
+            axes[index].name = to.clone();
+        }
+        Ok(Rc::new(Tensor {
+            id: next_id(),
+            axes,
+            data: self.data.clone(),
+            grad: RefCell::new(None),
+            node: Some(Node {
+                op: Op::Rename {
+                    renames: renames.to_vec(),
+                },
+                inputs: vec![self.clone()],
+            }),
+        }))
+    }
+
+    /// Merge several axes into one, in row-major order (`[batch, rows, cols]`
+    /// flattened `rows,cols → pixels` keeps batch and collapses the image).
+    pub fn flat(self: &Rc<Tensor>, from: &[String], into: &str) -> Result<Rc<Tensor>> {
+        for name in from {
+            if self.axis(name).is_none() {
+                return err(format!(
+                    "cannot flatten `{name}` — this tensor has axes: {}",
+                    self.names()
+                ));
+            }
+        }
+        if from.len() < 2 {
+            return err("flat merges several axes into one — give at least two");
+        }
+        // Reorder so the flattened axes are adjacent at the end, preserving the
+        // relative order of everything.
+        let rest: Vec<Axis> = self
+            .axes
+            .iter()
+            .filter(|a| !from.contains(&a.name))
+            .cloned()
+            .collect();
+        let picked: Vec<Axis> = self
+            .axes
+            .iter()
+            .filter(|a| from.contains(&a.name))
+            .cloned()
+            .collect();
+        let mut arranged = rest.clone();
+        arranged.extend(picked.iter().cloned());
+        let moved = arrange(self, &arranged)?;
+        let size: usize = picked.iter().map(|a| a.size).product();
+        let mut axes = rest;
+        axes.push(Axis::new(into, size));
+        Ok(Rc::new(Tensor {
+            id: next_id(),
+            axes,
+            data: moved.data.clone(),
+            grad: RefCell::new(None),
+            node: Some(Node {
+                op: Op::Flat {
+                    from: from.to_vec(),
+                    into: into.to_string(),
+                },
+                inputs: vec![self.clone()],
+            }),
+        }))
+    }
+
+    fn names(&self) -> String {
+        self.axes
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// Build a tensor produced by an operation: data, axes, and the graph node.
+pub(crate) fn produced(
+    op: Op,
+    inputs: Vec<Rc<Tensor>>,
+    axes: Vec<Axis>,
+    data: Vec<f32>,
+) -> Rc<Tensor> {
+    Rc::new(Tensor {
+        id: next_id(),
+        axes,
+        data,
+        grad: RefCell::new(None),
+        node: Some(Node { op, inputs }),
+    })
+}
+
+/// Reorder axes (and expand new ones of size 1) to the requested arrangement —
+/// the transposition primitive every other movement op is built on.
+pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
+    for axis in axes {
+        if let Some(existing) = tensor.axis(&axis.name)
+            && existing.size != axis.size
+            && axis.size != 1
+            && existing.size != 1
+        {
+            return err(format!(
+                "axis `{}` has size {}, not {}",
+                axis.name, existing.size, axis.size
+            ));
+        }
+    }
+    // Map each output position back to the input.
+    let out_strides = strides_of(axes);
+    let in_strides = tensor.strides();
+    let out_len: usize = axes.iter().map(|a| a.size).product();
+    let mut data = vec![0.0f32; out_len];
+    // For each input axis, where does it sit in the output?
+    for flat_index in 0..out_len {
+        let mut remainder = flat_index;
+        let mut in_index = 0usize;
+        for (pos, axis) in axes.iter().enumerate() {
+            let coordinate = remainder / out_strides[pos];
+            remainder %= out_strides[pos];
+            if let Some(in_pos) = tensor.axis_index(&axis.name) {
+                let size = tensor.axes[in_pos].size;
+                let coordinate = if size == 1 {
+                    0
+                } else {
+                    coordinate % size.max(1)
+                };
+                in_index += coordinate * in_strides[in_pos];
+            }
+        }
+        data[flat_index] = tensor.data[in_index];
+    }
+    Ok(Rc::new(Tensor {
+        id: next_id(),
+        axes: axes.to_vec(),
+        data,
+        grad: RefCell::new(None),
+        node: Some(Node {
+            op: Op::Arrange {
+                axes: axes.to_vec(),
+            },
+            inputs: vec![tensor.clone()],
+        }),
+    }))
+}
+
+pub(crate) fn strides_of(axes: &[Axis]) -> Vec<usize> {
+    let mut strides = vec![1usize; axes.len()];
+    for i in (0..axes.len().saturating_sub(1)).rev() {
+        strides[i] = strides[i + 1] * axes[i + 1].size;
+    }
+    strides
+}
+
+/// A tiny deterministic RNG (xorshift + Box–Muller). Reproducible by seed —
+/// training runs must be replayable, that is a design promise of Galva.
+pub struct SmallRng(u64);
+
+impl SmallRng {
+    pub fn new(seed: u64) -> Self {
+        SmallRng(seed.max(1))
+    }
+
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    pub fn uniform(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    pub fn normal(&mut self) -> f32 {
+        let u1 = self.uniform().max(1e-7);
+        let u2 = self.uniform();
+        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+    }
+}

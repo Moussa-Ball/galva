@@ -2,19 +2,56 @@
   "project": "galva",
   "version": "0.0.0",
   "phase": "early-development",
-  "updated": "2026-12-21",
+  "updated": "2026-12-22",
   "milestones": {
-    "M0": { "title": "Project foundations and website", "state": "building" },
-    "M1": { "title": "Lexer and parser for the full grammar", "state": "done" },
-    "M2": { "title": "Name resolution and type checking", "state": "planned" },
-    "M3": { "title": "Interpreter for a first runnable subset", "state": "building" },
-    "M4": { "title": "Automatic differentiation", "state": "planned" },
-    "M5": { "title": "Native CPU backend", "state": "planned" },
-    "M6": { "title": "CUDA backend", "state": "planned" },
-    "M7": { "title": "Training loops and optimizers", "state": "planned" },
-    "M8": { "title": "Standard library: layers, data, text", "state": "planned" },
-    "M9": { "title": "The debugging experience", "state": "planned" },
-    "M10": { "title": "Serving and deployment", "state": "planned" },
-    "M11": { "title": "GPT-OSS scale-up across GPUs", "state": "planned" }
+    "M0": {
+      "title": "Project foundations and website",
+      "state": "done"
+    },
+    "M1": {
+      "title": "Lexer and parser for the full grammar",
+      "state": "done"
+    },
+    "M2": {
+      "title": "Name resolution and type checking",
+      "state": "planned"
+    },
+    "M3": {
+      "title": "Interpreter for a first runnable subset",
+      "state": "building",
+      "note": "Named-axis tensors, autodiff verified by finite differences, end-to-end training in the interpreter \u2014 MNIST in progress"
+    },
+    "M4": {
+      "title": "Automatic differentiation",
+      "state": "planned"
+    },
+    "M5": {
+      "title": "Native CPU backend",
+      "state": "planned"
+    },
+    "M6": {
+      "title": "CUDA backend",
+      "state": "planned"
+    },
+    "M7": {
+      "title": "Training loops and optimizers",
+      "state": "planned"
+    },
+    "M8": {
+      "title": "Standard library: layers, data, text",
+      "state": "planned"
+    },
+    "M9": {
+      "title": "The debugging experience",
+      "state": "planned"
+    },
+    "M10": {
+      "title": "Serving and deployment",
+      "state": "planned"
+    },
+    "M11": {
+      "title": "GPT-OSS scale-up across GPUs",
+      "state": "planned"
+    }
   }
 }

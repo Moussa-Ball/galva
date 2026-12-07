@@ -1,0 +1,10 @@
+[package]
+name = "galva-tensor"
+description = "Named-axis tensors and reverse-mode automatic differentiation"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

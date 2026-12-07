@@ -23,7 +23,7 @@ Ce qui existe aujourd’hui :
 - Un lexer et un parser qui comprennent toute la grammaire — chaque exemple de ce site parse.
 - `galva check`, qui signale les problèmes d’un fichier avec des explications écrites pour les humains.
 - `galva fmt`, qui normalise la présentation d’un fichier.
-- `galva run`, qui exécute le sous-ensemble scalaire du langage — nombres, texte, booléens,
+- `galva run`, qui exécute le sous-ensemble scalaire du langage — nombres, texte, booléens — ainsi que les tenseurs à axes nommés avec différentiation automatique,
   listes, objets, fonctions, fermetures, pipes et structures de contrôle. FizzBuzz, Fibonacci
   et les programmes simples tournent aujourd’hui.
 

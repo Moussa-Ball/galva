@@ -22,7 +22,7 @@ La toolchain épinglée dans `rust-toolchain.toml` s’installe automatiquement 
 Ce que vous pouvez en faire aujourd’hui :
 
 ```bash
-# Exécuter un programme — le sous-ensemble scalaire tourne aujourd’hui
+# Exécuter un programme — scalaires et tenseurs tournent aujourd’hui
 cargo run -- run examples/fibonacci.gva
 
 # Parser un fichier et signaler chaque problème, expliqué en phrases simples

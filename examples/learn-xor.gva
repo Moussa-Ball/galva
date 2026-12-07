@@ -1,0 +1,37 @@
+// A small network learns the XOR pattern — the classic proof that a
+// language can actually train. Small enough to verify by hand.
+batch = 4
+pixels = 2
+hidden = 8
+classes = 2
+
+w1 = randn([pixels, hidden], seed: 1) * 0.5
+w2 = randn([hidden, classes], seed: 2) * 0.5
+b1 = zeros([hidden])
+b2 = zeros([classes])
+
+inputs = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], axes: [batch, pixels])
+targets = tensor([0, 1, 1, 0], axes: [batch])
+
+lr = 0.3
+lossBefore = none
+for step in 0..2000 {
+  h = relu(dot(inputs, w1, over: pixels) + b1)
+  logits = dot(h, w2, over: hidden) + b2
+  loss = crossEntropy(logits, targets)
+  loss.backward()
+  w1 = w1.descend(lr)
+  w2 = w2.descend(lr)
+  b1 = b1.descend(lr)
+  b2 = b2.descend(lr)
+  if step == 0 { lossBefore = loss }
+}
+
+// After training, every input should land on the right class.
+h = relu(dot(inputs, w1, over: pixels) + b1)
+logits = dot(h, w2, over: hidden) + b2
+lossAfter = crossEntropy(logits, targets)
+print("loss at start: {lossBefore}")
+print("loss at end: {lossAfter}")
+print("logits after training:")
+print(logits)

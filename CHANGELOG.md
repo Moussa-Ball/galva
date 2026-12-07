@@ -6,6 +6,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — tensors and autodiff (first slice of M3)
+
+- `galva-tensor`: named-axis tensors on CPU — broadcasting aligns by axis **name**,
+  never by position. Contraction `dot(a, b, over: dim)`, reductions `sum`/`mean`,
+  `softmax`, `crossEntropy` with class indices, elementwise `relu/exp/log/sqrt/tanh/sigmoid`.
+- Reverse-mode autodiff: `loss.backward()` writes `.grad` on every tensor of the graph,
+  and `w = w.descend(lr)` performs a gradient step as a fresh leaf.
+- Every backward rule is verified against finite differences (10 gradient checks,
+  including a full matmul → relu → matmul → cross-entropy MLP).
+- The interpreter now speaks tensors: `zeros`/`ones`/`randn` constructors with shapes
+  written as `[batch, dim]` — axes take the variables' names, per rule 1 — tensor
+  arithmetic with `+ - * / **` mixing scalars freely, and the training builtins above.
+- `examples/learn-xor.gva`: a small network learns XOR end to end, in plain Galva
+  (loss 2.10 → 0.002). A CI test replays it and asserts the loss drops.
+
+
 ### Added
 
 - `galva run` — the reference interpreter executes the scalar subset of the language:

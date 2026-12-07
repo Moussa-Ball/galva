@@ -1,0 +1,406 @@
+//! Reverse-mode automatic differentiation.
+//!
+//! `backward(loss)` walks the graph in decreasing id order — construction order is
+//! a valid topological order, so no explicit sort is needed — and writes gradients
+//! into every reachable leaf tensor's `grad` cell.
+//!
+//! Every rule is checked against finite differences in the test suite; a gradient
+//! that disagrees with reality is worse than no gradient at all.
+
+// Index arithmetic here is inherently strided; explicit indices read truer.
+#![allow(clippy::needless_range_loop)]
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::ops::*;
+use crate::{Axis, Op, Result, Tensor, arrange, err};
+
+/// Compute the gradients of `loss` (a scalar) with respect to every leaf tensor
+/// it was built from. Gradients land in each leaf's `grad` cell.
+pub fn backward(loss: &Rc<Tensor>) -> Result<()> {
+    if loss.len() != 1 {
+        return err(format!(
+            "backward needs a single number — this tensor has shape {}",
+            loss.shape_words()
+        ));
+    }
+    // Collect every tensor in the graph, indexed by id.
+    let mut nodes: HashMap<u64, Rc<Tensor>> = HashMap::new();
+    let mut stack = vec![loss.clone()];
+    while let Some(t) = stack.pop() {
+        if nodes.contains_key(&t.id) {
+            continue;
+        }
+        if let Some(node) = &t.node {
+            for input in &node.inputs {
+                stack.push(input.clone());
+            }
+        }
+        nodes.insert(t.id, t);
+    }
+
+    // Adjoints: accumulated gradient per tensor id. Seed with dLoss/dLoss = 1.
+    let mut adjoints: HashMap<u64, Rc<Tensor>> = HashMap::new();
+    adjoints.insert(loss.id, Tensor::ones(loss.axes.clone()));
+
+    // Decreasing id order is reverse topological order.
+    let mut ordered: Vec<_> = nodes.values().cloned().collect();
+    ordered.sort_by_key(|t| std::cmp::Reverse(t.id));
+
+    for tensor in ordered {
+        let Some(grad_out) = adjoints.get(&tensor.id).cloned() else {
+            continue;
+        };
+        let Some(node) = &tensor.node else {
+            continue; // leaf: nothing to propagate
+        };
+        let grads = backward_node(&tensor, node, &grad_out)?;
+        for (input, grad) in node.inputs.iter().zip(grads) {
+            let Some(grad) = grad else { continue };
+            match adjoints.get(&input.id) {
+                Some(existing) => {
+                    adjoints.insert(input.id, add(existing, &grad)?);
+                }
+                None => {
+                    adjoints.insert(input.id, grad);
+                }
+            }
+        }
+    }
+
+    // Write gradients into every tensor of the graph. In Galva, `.grad` means
+    // the gradient of the loss with respect to this tensor's value — whether it
+    // is a leaf parameter or an intermediate (users often scale initialization,
+    // as in `w = randn(shape) * 0.5`, and still expect `w.grad` to exist).
+    for tensor in nodes.values() {
+        if let Some(grad) = adjoints.get(&tensor.id) {
+            *tensor.grad.borrow_mut() = Some(Box::new((**grad).clone_leaf()));
+        }
+    }
+    Ok(())
+}
+
+impl Tensor {
+    /// A leaf copy of this tensor (no graph node), used for stored gradients.
+    fn clone_leaf(&self) -> Tensor {
+        Tensor {
+            id: self.id,
+            axes: self.axes.clone(),
+            data: self.data.clone(),
+            grad: std::cell::RefCell::new(None),
+            node: None,
+        }
+    }
+}
+
+/// Gradient of each input of one operation, given the output gradient.
+fn backward_node(
+    output: &Rc<Tensor>,
+    node: &crate::Node,
+    grad_out: &Rc<Tensor>,
+) -> Result<Vec<Option<Rc<Tensor>>>> {
+    let inputs = &node.inputs;
+    match &node.op {
+        Op::Add => Ok(vec![
+            Some(unbroadcast(grad_out, &inputs[0].axes)?),
+            Some(unbroadcast(grad_out, &inputs[1].axes)?),
+        ]),
+        Op::Sub => {
+            let neg = neg(grad_out)?;
+            Ok(vec![
+                Some(unbroadcast(grad_out, &inputs[0].axes)?),
+                Some(unbroadcast(&neg, &inputs[1].axes)?),
+            ])
+        }
+        Op::Mul => {
+            let ga = mul(grad_out, &inputs[1])?;
+            let gb = mul(grad_out, &inputs[0])?;
+            Ok(vec![
+                Some(unbroadcast(&ga, &inputs[0].axes)?),
+                Some(unbroadcast(&gb, &inputs[1].axes)?),
+            ])
+        }
+        Op::Div => {
+            let ga = div(grad_out, &inputs[1])?;
+            // d(a/b)/db = -a / b²
+            let b2 = mul(&inputs[1], &inputs[1])?;
+            let num = mul(grad_out, &inputs[0])?;
+            let gb = neg(&div(&num, &b2)?)?;
+            Ok(vec![
+                Some(unbroadcast(&ga, &inputs[0].axes)?),
+                Some(unbroadcast(&gb, &inputs[1].axes)?),
+            ])
+        }
+        Op::Neg => Ok(vec![Some(neg(grad_out)?)]),
+        Op::PowConst(exponent) => {
+            // d x^e = e * x^(e-1) * dx
+            let coef = pow_const(&inputs[0], exponent - 1.0)?;
+            let scale = mul(&coef, &Tensor::scalar(*exponent))?;
+            Ok(vec![Some(mul(grad_out, &scale)?)])
+        }
+        Op::Exp => Ok(vec![Some(mul(grad_out, output)?)]),
+        Op::Log => Ok(vec![Some(div(grad_out, &inputs[0])?)]),
+        Op::Sqrt => {
+            // d sqrt(x) = dx / (2 sqrt(x))
+            let two = mul(output, &Tensor::scalar(2.0))?;
+            Ok(vec![Some(div(grad_out, &two)?)])
+        }
+        Op::Tanh => {
+            // d tanh = (1 - tanh²) dx
+            let squared = mul(output, output)?;
+            let one_minus = sub(&Tensor::ones(output.axes.clone()), &squared)?;
+            Ok(vec![Some(mul(grad_out, &one_minus)?)])
+        }
+        Op::Relu => {
+            let mut data = vec![0.0f32; inputs[0].data.len()];
+            for (i, &v) in inputs[0].data.iter().enumerate() {
+                data[i] = if v > 0.0 { grad_out.data[i] } else { 0.0 };
+            }
+            Ok(vec![Some(Tensor::from_data(inputs[0].axes.clone(), data)?)])
+        }
+        Op::Sigmoid => {
+            let one_minus = sub(&Tensor::ones(output.axes.clone()), output)?;
+            let deriv = mul(output, &one_minus)?;
+            Ok(vec![Some(mul(grad_out, &deriv)?)])
+        }
+        Op::Sum { over } => Ok(vec![Some(spread(grad_out, &inputs[0].axes, over, 1.0)?)]),
+        Op::Mean { over } => {
+            let mut count = 1usize;
+            for name in over {
+                count *= inputs[0].axis(name).map_or(1, |a| a.size);
+            }
+            Ok(vec![Some(spread(
+                grad_out,
+                &inputs[0].axes,
+                over,
+                1.0 / count as f32,
+            )?)])
+        }
+        Op::Contract { over } => backward_contract(output, inputs, over, grad_out),
+        Op::Softmax { over } => {
+            // dx = y * (dy - sum(dy * y, over)) — the classic softmax jacobian.
+            let prod = mul(grad_out, output)?;
+            let summed = sum(&prod, std::slice::from_ref(over))?;
+            let spread_back = spread(&summed, &output.axes, std::slice::from_ref(over), 1.0)?;
+            let shifted = sub(grad_out, &spread_back)?;
+            Ok(vec![Some(mul(output, &shifted)?)])
+        }
+        Op::CrossEntropy { classes } => backward_cross_entropy(output, inputs, classes, grad_out),
+        Op::Flat { .. } | Op::Rename { .. } | Op::Arrange { .. } => {
+            backward_movement(output, node, inputs, grad_out)
+        }
+        Op::Gather => err("backward for gather is not implemented yet"),
+        Op::Scalar => Ok(vec![None]),
+    }
+}
+
+/// The opposite of broadcasting: sum the gradient over every axis the input did
+/// not have, and over axes where the input had size 1.
+fn unbroadcast(grad: &Rc<Tensor>, target_axes: &[Axis]) -> Result<Rc<Tensor>> {
+    // Sum away axes that do not exist in the target at all.
+    let extra: Vec<String> = grad
+        .axes
+        .iter()
+        .filter(|a| !target_axes.iter().any(|t| t.name == a.name))
+        .map(|a| a.name.clone())
+        .collect();
+    let mut g = if extra.is_empty() {
+        grad.clone()
+    } else {
+        sum(grad, &extra)?
+    };
+    // Sum (keeping the axis, size 1) where the target had size 1 but grad is larger.
+    for target in target_axes {
+        if target.size == 1
+            && let Some(axis) = g.axis(&target.name)
+            && axis.size != 1
+        {
+            g = sum_keepdim(&g, &target.name)?;
+        }
+    }
+    arrange_shapeless(&g, target_axes)
+}
+
+/// Sum over one axis but keep it as size 1 — internal helper for unbroadcast.
+fn sum_keepdim(x: &Rc<Tensor>, name: &str) -> Result<Rc<Tensor>> {
+    let summed = sum(x, &[name.to_string()])?;
+    let mut axes = summed.axes.clone();
+    let insert_at = x.axis_index(name).unwrap().min(axes.len());
+    axes.insert(insert_at, Axis::new(name, 1));
+    arrange(&summed, &axes)
+}
+
+/// Rearrange to the exact target axis order, inserting missing size-1 axes.
+fn arrange_shapeless(x: &Rc<Tensor>, target_axes: &[Axis]) -> Result<Rc<Tensor>> {
+    if x.axes == target_axes {
+        return Ok(x.clone());
+    }
+    // Expand missing axes as size 1, then arrange to order.
+    let mut expanded = x.axes.clone();
+    for target in target_axes {
+        if x.axis(&target.name).is_none() {
+            expanded.push(Axis::new(&target.name, 1));
+        }
+    }
+    let arranged_input = if expanded == x.axes {
+        x.clone()
+    } else {
+        arrange(x, &expanded)?
+    };
+    arrange(&arranged_input, target_axes)
+}
+
+/// The opposite of a reduction: broadcast the gradient back over reduced axes.
+fn spread(
+    grad: &Rc<Tensor>,
+    target_axes: &[Axis],
+    over: &[String],
+    scale: f32,
+) -> Result<Rc<Tensor>> {
+    let mut axes = Vec::new();
+    for axis in target_axes {
+        if over.contains(&axis.name) {
+            axes.push(Axis::new(&axis.name, 1));
+        } else {
+            axes.push(axis.clone());
+        }
+    }
+    // Expand reduced axes as size 1 in grad, then broadcast-arrange to target sizes.
+    let arranged_grad = arrange_shapeless(grad, &axes)?;
+    arrange(&arranged_grad, target_axes).map(|t| {
+        if (scale - 1.0).abs() < f32::EPSILON {
+            t
+        } else {
+            mul(&t, &Tensor::scalar(scale)).unwrap_or(t)
+        }
+    })
+}
+
+/// Gradients of a contraction: grad_a = grad_out ⋅ b over b's pass-through axes,
+/// grad_b = a ⋅ grad_out over a's pass-through axes.
+fn backward_contract(
+    output: &Rc<Tensor>,
+    inputs: &[Rc<Tensor>],
+    over: &[String],
+    grad_out: &Rc<Tensor>,
+) -> Result<Vec<Option<Rc<Tensor>>>> {
+    let (a, b) = (&inputs[0], &inputs[1]);
+    // Axes of b that are not contracted and not batch-shared with a.
+    let b_free: Vec<String> = b
+        .axes
+        .iter()
+        .filter(|x| !over.contains(&x.name) && a.axis(&x.name).is_none())
+        .map(|x| x.name.clone())
+        .collect();
+    let a_free: Vec<String> = a
+        .axes
+        .iter()
+        .filter(|x| !over.contains(&x.name) && b.axis(&x.name).is_none())
+        .map(|x| x.name.clone())
+        .collect();
+    let grad_a = if b_free.is_empty() {
+        // b contributes no free axes: full contraction with b directly.
+        contract_full(grad_out, b, output, a)?
+    } else {
+        contract(grad_out, b, &b_free)?
+    };
+    let grad_b = if a_free.is_empty() {
+        contract_full(a, grad_out, output, b)?
+    } else {
+        contract(a, grad_out, &a_free)?
+    };
+    Ok(vec![
+        Some(arrange_shapeless(&grad_a, &a.axes)?),
+        Some(arrange_shapeless(&grad_b, &b.axes)?),
+    ])
+}
+
+/// Helper for the degenerate contraction case: contract over every shared axis.
+fn contract_full(
+    x: &Rc<Tensor>,
+    y: &Rc<Tensor>,
+    _output: &Rc<Tensor>,
+    like: &Rc<Tensor>,
+) -> Result<Rc<Tensor>> {
+    let shared: Vec<String> = x
+        .axes
+        .iter()
+        .filter(|ax| y.axis(&ax.name).is_some() && like.axis(&ax.name).is_none())
+        .map(|ax| ax.name.clone())
+        .collect();
+    if shared.is_empty() {
+        // Broadcast-multiply elementwise — the reduction of contraction.
+        return mul(x, y);
+    }
+    contract(x, y, &shared)
+}
+
+/// Backward of the fused softmax cross-entropy: grad = (softmax - one-hot) / cells.
+fn backward_cross_entropy(
+    output: &Rc<Tensor>,
+    inputs: &[Rc<Tensor>],
+    classes: &str,
+    grad_out: &Rc<Tensor>,
+) -> Result<Vec<Option<Rc<Tensor>>>> {
+    let (logits, targets) = (&inputs[0], &inputs[1]);
+    let probs = softmax(logits, classes)?;
+    let pos = logits.axis_index(classes).unwrap();
+    let size = logits.axis(classes).unwrap().size;
+    let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
+    let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
+    let cells = outer * inner;
+    let mut data = probs.data.clone();
+    for cell in 0..cells {
+        let o = cell / inner;
+        let i = cell % inner;
+        let target = targets.data[cell] as usize;
+        let base = o * size * inner + i;
+        data[base + target * inner] -= 1.0;
+    }
+    // Mean reduction divides by the number of cells; scale by the loss gradient.
+    let scale = grad_out.data[0] / cells as f32;
+    for v in &mut data {
+        *v *= scale;
+    }
+    let _ = output;
+    Ok(vec![
+        Some(Tensor::from_data(logits.axes.clone(), data)?),
+        None, // no gradient for integer targets
+    ])
+}
+
+/// Movement operations (flat, rename, arrange): backward moves the gradient back
+/// the other way. Movement never changes values, only their arrangement.
+fn backward_movement(
+    output: &Rc<Tensor>,
+    node: &crate::Node,
+    inputs: &[Rc<Tensor>],
+    grad_out: &Rc<Tensor>,
+) -> Result<Vec<Option<Rc<Tensor>>>> {
+    let input = &inputs[0];
+    match &node.op {
+        Op::Rename { renames } => {
+            let inverse: Vec<(String, String)> = renames
+                .iter()
+                .map(|(a, b)| (b.clone(), a.clone()))
+                .collect();
+            let mut axes = grad_out.axes.clone();
+            for (from, to) in &inverse {
+                if let Some(pos) = axes.iter().position(|a| &a.name == from) {
+                    axes[pos].name = to.clone();
+                }
+            }
+            arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)])
+        }
+        Op::Arrange { .. } => arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)]),
+        Op::Flat { from, into } => {
+            // The input axes in original order are exactly the target: arrange back.
+            // Sizes come from the input, so this is a reshape, not just a rearrangement:
+            // arrange handles it because flat kept row-major order over the merged axes.
+            let _ = (from, into, output);
+            arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)])
+        }
+        _ => unreachable!(),
+    }
+}

@@ -10,8 +10,11 @@ use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
+mod tensors;
+
 use galva_diagnostics::{Diagnostic, Label, Span};
 use galva_syntax::ast::*;
+use galva_tensor::Tensor;
 
 // Values
 // ---------------------------------------------------------------------------
@@ -32,6 +35,7 @@ pub enum Value {
     },
     Function(Rc<Closure>),
     Builtin(&'static str),
+    Tensor(Rc<Tensor>),
 }
 
 pub struct Closure {
@@ -58,6 +62,7 @@ impl Value {
             Value::Range { .. } => "range",
             Value::Function(_) => "function",
             Value::Builtin(_) => "function",
+            Value::Tensor(_) => "tensor",
         }
     }
 
@@ -118,6 +123,11 @@ impl Value {
             }
             Value::Function(_) => "<function>".to_string(),
             Value::Builtin(name) => format!("<builtin {name}>"),
+            Value::Tensor(t) => {
+                let preview: Vec<String> =
+                    t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
+                format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
+            }
         }
     }
 }
@@ -247,7 +257,31 @@ impl Interpreter {
     fn global_env(&self) -> Env {
         let env = new_env(None);
         for name in [
-            "print", "len", "str", "int", "float", "abs", "sqrt", "min", "max", "type",
+            "print",
+            "len",
+            "str",
+            "int",
+            "float",
+            "abs",
+            "sqrt",
+            "min",
+            "max",
+            "type",
+            // tensor constructors and operations
+            "zeros",
+            "ones",
+            "randn",
+            "tensor",
+            "dot",
+            "sum",
+            "mean",
+            "softmax",
+            "crossEntropy",
+            "relu",
+            "exp",
+            "log",
+            "tanh",
+            "sigmoid",
         ] {
             declare(&env, name, Value::Builtin(name));
         }
@@ -677,6 +711,11 @@ impl Interpreter {
                     UnOp::Neg => match value {
                         Value::Int(i) => Ok(Value::Int(-i)),
                         Value::Float(f) => Ok(Value::Float(-f)),
+                        Value::Tensor(t) => {
+                            let out = galva_tensor::ops::neg(&t)
+                                .map_err(|e| RuntimeError::new(expr.span, e.0))?;
+                            Ok(Value::Tensor(out))
+                        }
                         other => Err(RuntimeError::new(
                             expr.span,
                             format!("cannot negate {} — only numbers", other.type_name()),
@@ -794,6 +833,11 @@ impl Interpreter {
     }
 
     fn member(&mut self, target: &Value, name: &Ident, span: Span) -> Result<Value, RuntimeError> {
+        if let Value::Tensor(tensor) = target
+            && let Some(result) = self.tensor_member(tensor, &name.name, span)?
+        {
+            return Ok(result);
+        }
         match target {
             Value::Object(entries) => {
                 let entries = entries.borrow();
@@ -876,6 +920,10 @@ impl Interpreter {
 
     fn binary(&mut self, op: BinOp, l: Value, r: Value, span: Span) -> Result<Value, RuntimeError> {
         use BinOp::*;
+        // Tensor arithmetic: either operand a tensor lifts the other to a scalar.
+        if matches!(l, Value::Tensor(_)) || matches!(r, Value::Tensor(_)) {
+            return self.binary_tensor(op, l, r, span);
+        }
         match op {
             Add => {
                 if let Some(joined) = self.concat(&l, &r) {
@@ -1067,6 +1115,31 @@ impl Interpreter {
             }
             return self.invoke(&function, evaluated, block, span);
         }
+        // Constructors and axis-carrying operations read names from the syntax
+        // itself (`[batch, dim]`, `over: hidden`) — they hook in before evaluation.
+        if let ExprKind::Ident(name) = &callee.kind
+            && matches!(
+                name.as_str(),
+                "zeros" | "ones" | "randn" | "tensor" | "dot" | "sum" | "mean" | "softmax"
+            )
+        {
+            let mut evaluated = Vec::new();
+            let mut failed = false;
+            for arg in args {
+                match self.expr(&arg.value, env) {
+                    Ok(value) => evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value)),
+                    Err(_) => {
+                        // `over: dim` may not evaluate — dim is a name, not a variable.
+                        evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
+                        failed = true;
+                    }
+                }
+            }
+            let _ = failed;
+            if let Some(result) = self.tensor_builtin(name, &evaluated, args, env, span)? {
+                return Ok(result);
+            }
+        }
         let function = self.expr(callee, env)?;
         let mut evaluated = Vec::new();
         for arg in args {
@@ -1257,6 +1330,11 @@ impl Interpreter {
             }
             "sqrt" => {
                 arity(1)?;
+                if let Value::Tensor(t) = &values[0] {
+                    let out =
+                        galva_tensor::ops::sqrt(t).map_err(|e| RuntimeError::new(span, e.0))?;
+                    return Ok(Value::Tensor(out));
+                }
                 as_float(&values[0])
                     .map(|f| Value::Float(f.sqrt()))
                     .ok_or_else(|| RuntimeError::new(span, "`sqrt` needs a number".to_string()))
@@ -1287,6 +1365,48 @@ impl Interpreter {
                 arity(1)?;
                 Ok(Value::Text(Rc::new(values[0].type_name().to_string())))
             }
+            "relu" | "exp" | "log" | "tanh" | "sigmoid"
+                if matches!(values.first(), Some(Value::Tensor(_))) =>
+            {
+                let Value::Tensor(t) = &values[0] else {
+                    unreachable!()
+                };
+                let out = match name {
+                    "relu" => galva_tensor::ops::relu(t),
+                    "exp" => galva_tensor::ops::exp(t),
+                    "log" => galva_tensor::ops::log(t),
+                    "tanh" => galva_tensor::ops::tanh(t),
+                    "sqrt" => galva_tensor::ops::sqrt(t),
+                    _ => galva_tensor::ops::sigmoid(t),
+                }
+                .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Value::Tensor(out))
+            }
+            "crossEntropy" => {
+                arity(2)?;
+                let (Value::Tensor(logits), Value::Tensor(targets)) = (&values[0], &values[1])
+                else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`crossEntropy` needs two tensors: logits and targets",
+                    ));
+                };
+                let missing: Vec<_> = logits
+                    .axes
+                    .iter()
+                    .filter(|a| targets.axis(&a.name).is_none())
+                    .collect();
+                if missing.len() != 1 {
+                    return Err(RuntimeError::new(
+                        span,
+                        "cannot tell which axis holds the class scores — the logits should have exactly one axis the targets lack",
+                    ));
+                }
+                let classes = missing[0].name.clone();
+                let out = galva_tensor::ops::cross_entropy(logits, targets, &classes)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Value::Tensor(out))
+            }
             other => Err(RuntimeError::new(
                 span,
                 format!("unknown builtin `{other}`"),
@@ -1312,6 +1432,20 @@ impl Interpreter {
         env: &Env,
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
+        if let Value::Tensor(tensor) = target {
+            let mut evaluated = Vec::new();
+            for arg in args {
+                let value = self.expr(&arg.value, env)?;
+                evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
+            }
+            if let Some(result) = self.tensor_method(tensor, name, evaluated, span)? {
+                return Ok(Some(result));
+            }
+            return Err(RuntimeError::new(
+                span,
+                format!("tensors have no method `{name}` — try backward, descend or shape"),
+            ));
+        }
         match (target, name) {
             (Value::List(items), "push") => {
                 let values = self.eval_args(args, env)?;
