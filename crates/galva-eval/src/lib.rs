@@ -282,6 +282,9 @@ impl Interpreter {
             "log",
             "tanh",
             "sigmoid",
+            "idxImages",
+            "idxLabels",
+            "accuracy",
         ] {
             declare(&env, name, Value::Builtin(name));
         }
@@ -1253,6 +1256,9 @@ impl Interpreter {
         args: Vec<(Option<String>, Value)>,
         span: Span,
     ) -> Result<Value, RuntimeError> {
+        if let Some(result) = self.data_builtin(name, &args, span)? {
+            return Ok(result);
+        }
         let values: Vec<Value> = args.into_iter().map(|(_, v)| v).collect();
         let arity = |expected: usize| -> Result<(), RuntimeError> {
             if values.len() == expected {

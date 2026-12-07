@@ -191,6 +191,24 @@ fn backward_node(
             backward_movement(output, node, inputs, grad_out)
         }
         Op::Gather => err("backward for gather is not implemented yet"),
+        Op::Narrow { over, start, len } => {
+            // The gradient of the input is the output gradient scattered back
+            // into its slice, zeros elsewhere.
+            let input = &inputs[0];
+            let pos = input.axis_index(over).unwrap();
+            let size = input.axes[pos].size;
+            let inner: usize = input.axes[pos + 1..].iter().map(|a| a.size).product();
+            let outer: usize = input.axes[..pos].iter().map(|a| a.size).product();
+            let mut data = vec![0.0f32; input.data.len()];
+            for o in 0..outer {
+                let dst = o * size * inner + start * inner;
+                let src = o * len * inner;
+                data[dst..dst + len * inner]
+                    .copy_from_slice(&grad_out.data[src..src + len * inner]);
+            }
+            let leaf = Tensor::from_data(input.axes.clone(), data)?;
+            Ok(vec![Some(leaf)])
+        }
         Op::Scalar => Ok(vec![None]),
     }
 }

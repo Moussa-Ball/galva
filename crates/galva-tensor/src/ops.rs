@@ -506,3 +506,40 @@ pub fn cross_entropy(
         vec![mean],
     ))
 }
+
+/// Take `len` consecutive entries along one axis, starting at `start` —
+/// how training loops carve batches out of a dataset.
+pub fn narrow(x: &Rc<Tensor>, over: &str, start: usize, len: usize) -> Result<Rc<Tensor>> {
+    let Some(pos) = x.axis_index(over) else {
+        return err(format!(
+            "no axis named `{over}` — shape is {}",
+            x.shape_words()
+        ));
+    };
+    let size = x.axes[pos].size;
+    if start + len > size {
+        return err(format!(
+            "narrow({over}: {start}..{}) is outside the axis of size {size}",
+            start + len
+        ));
+    }
+    let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
+    let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
+    let mut data = Vec::with_capacity(outer * len * inner);
+    for o in 0..outer {
+        let base = o * size * inner + start * inner;
+        data.extend_from_slice(&x.data[base..base + len * inner]);
+    }
+    let mut axes = x.axes.clone();
+    axes[pos] = Axis::new(over, len);
+    Ok(produced(
+        Op::Narrow {
+            over: over.to_string(),
+            start,
+            len,
+        },
+        vec![x.clone()],
+        axes,
+        data,
+    ))
+}

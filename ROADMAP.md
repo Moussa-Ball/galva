@@ -48,7 +48,7 @@ syntax errors; fuzzer runs without panic.
 **Exit:** the GPT-OSS example checks; a catalogue of wrong programs produces the expected
 diagnostics, each documented in EN and FR.
 
-## M3 — Reference interpreter
+## M3 — Reference interpreter ✅
 
 - Tensor IR, CPU interpreter, reverse-mode autodiff with finite-difference gradient checks.
 

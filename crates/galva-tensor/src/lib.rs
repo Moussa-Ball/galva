@@ -113,6 +113,12 @@ pub enum Op {
         axes: Vec<Axis>,
     },
     Gather,
+    /// A contiguous slice along one axis (`narrow`).
+    Narrow {
+        over: String,
+        start: usize,
+        len: usize,
+    },
     Scalar,
 }
 

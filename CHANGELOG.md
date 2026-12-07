@@ -20,6 +20,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   arithmetic with `+ - * / **` mixing scalars freely, and the training builtins above.
 - `examples/learn-xor.gva`: a small network learns XOR end to end, in plain Galva
   (loss 2.10 → 0.002). A CI test replays it and asserts the loss drops.
+- `narrow` slicing along a named axis (with its backward rule) — how training loops
+  carve batches out of a dataset.
+- IDX dataset loaders `idxImages`/`idxLabels` and a stopgap `accuracy` builtin.
+- `examples/learn-mnist.gva` + `scripts/download-mnist.sh`: a two-layer network trains
+  on the real MNIST dataset. Accuracy is measured on the full 10000-digit test set
+  and documented only with the exact command and hardware used.
 
 
 ### Added

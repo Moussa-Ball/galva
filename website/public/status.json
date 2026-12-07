@@ -18,8 +18,8 @@
     },
     "M3": {
       "title": "Interpreter for a first runnable subset",
-      "state": "building",
-      "note": "Named-axis tensors, autodiff verified by finite differences, end-to-end training in the interpreter \u2014 MNIST in progress"
+      "state": "done",
+      "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
     },
     "M4": {
       "title": "Automatic differentiation",

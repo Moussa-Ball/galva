@@ -236,6 +236,45 @@ impl Interpreter {
                 *tensor.grad.borrow_mut() = None;
                 Ok(Some(Value::None))
             }
+            "narrow" => {
+                // x.narrow(over: examples, start: 0, len: 32) — carve a batch.
+                let mut over = None;
+                let mut start = None;
+                let mut len = None;
+                for (name, value) in &args {
+                    match (name.as_deref(), value) {
+                        (Some("over"), Value::Text(t)) => over = Some(t.to_string()),
+                        (Some("start"), Value::Int(i)) => start = Some(*i as usize),
+                        (Some("len"), Value::Int(i)) => len = Some(*i as usize),
+                        _ => {}
+                    }
+                }
+                // positional fallback: narrow("examples", 0, 32)
+                if over.is_none() {
+                    if let Some((_, Value::Text(t))) = args.first() {
+                        over = Some(t.to_string());
+                    }
+                }
+                if start.is_none() {
+                    if let Some((_, Value::Int(i))) = args.get(1) {
+                        start = Some(*i as usize);
+                    }
+                }
+                if len.is_none() {
+                    if let Some((_, Value::Int(i))) = args.get(2) {
+                        len = Some(*i as usize);
+                    }
+                }
+                let (Some(over), Some(start), Some(len)) = (over, start, len) else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`narrow` needs an axis, a start and a length: `x.narrow(\"examples\", 0, 32)`",
+                    ));
+                };
+                let out = t_ops::narrow(tensor, &over, start, len)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
             _ => Ok(None),
         }
     }
@@ -394,4 +433,128 @@ impl Interpreter {
         // with a tensor involved the result stays a tensor (zero axes is fine).
         Ok(Value::Tensor(out))
     }
+}
+
+impl Interpreter {
+    /// IDX dataset loaders (the MNIST format) and a stopgap accuracy measure.
+    /// `idxImages`/`idxLabels` read uncompressed IDX files; `accuracy` compares
+    /// argmax over the classes axis with integer targets.
+    pub(crate) fn data_builtin(
+        &mut self,
+        name: &str,
+        args: &[(Option<String>, Value)],
+        span: Span,
+    ) -> Result<Option<Value>, RuntimeError> {
+        match name {
+            "idxImages" | "idxLabels" => {
+                let Some((_, Value::Text(path))) = args.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!("`{name}` needs a file path"),
+                    ));
+                };
+                let bytes = std::fs::read(path.as_str()).map_err(|_| {
+                    RuntimeError::new(
+                        span,
+                        format!("cannot read `{path}` — run scripts/download-mnist.sh first"),
+                    )
+                })?;
+                if name == "idxLabels" {
+                    let t = parse_idx_labels(&bytes).map_err(|e| RuntimeError::new(span, e))?;
+                    return Ok(Some(Value::Tensor(t)));
+                }
+                let t = parse_idx_images(&bytes).map_err(|e| RuntimeError::new(span, e))?;
+                Ok(Some(Value::Tensor(t)))
+            }
+            "accuracy" => {
+                if args.len() != 2 {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`accuracy` needs logits and targets",
+                    ));
+                }
+                let (Value::Tensor(logits), Value::Tensor(targets)) = (&args[0].1, &args[1].1)
+                else {
+                    return Err(RuntimeError::new(span, "`accuracy` needs two tensors"));
+                };
+                let missing: Vec<_> = logits
+                    .axes
+                    .iter()
+                    .filter(|a| targets.axis(&a.name).is_none())
+                    .collect();
+                if missing.len() != 1 {
+                    return Err(RuntimeError::new(
+                        span,
+                        "cannot tell which axis holds the class scores",
+                    ));
+                }
+                let classes = missing[0].name.clone();
+                let pos = logits.axis_index(&classes).unwrap();
+                let size = missing[0].size;
+                let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
+                let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
+                let cells = outer * inner;
+                if targets.len() != cells {
+                    return Err(RuntimeError::new(
+                        span,
+                        "targets and logits disagree on the number of examples",
+                    ));
+                }
+                let mut correct = 0usize;
+                for cell in 0..cells {
+                    let o = cell / inner;
+                    let i = cell % inner;
+                    let base = (o * size) * inner + i;
+                    let mut best = 0usize;
+                    let mut bestv = f32::NEG_INFINITY;
+                    for c in 0..size {
+                        let v = logits.data[base + c * inner];
+                        if v > bestv {
+                            bestv = v;
+                            best = c;
+                        }
+                    }
+                    if targets.data[cell] as usize == best {
+                        correct += 1;
+                    }
+                }
+                Ok(Some(Value::Float(correct as f64 / cells as f64)))
+            }
+            _ => Ok(None),
+        }
+    }
+}
+
+fn parse_idx_images(bytes: &[u8]) -> Result<Rc<Tensor>, String> {
+    if bytes.len() < 16 || bytes[0..4] != [0, 0, 0x08, 0x03] {
+        return Err("not an IDX image file (bad magic number)".to_string());
+    }
+    let count = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let rows = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    let cols = u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let pixels = rows * cols;
+    if bytes.len() < 16 + count * pixels {
+        return Err("IDX image file is truncated".to_string());
+    }
+    let data: Vec<f32> = bytes[16..16 + count * pixels]
+        .iter()
+        .map(|b| *b as f32 / 255.0)
+        .collect();
+    Tensor::from_data(
+        vec![Axis::new("examples", count), Axis::new("pixels", pixels)],
+        data,
+    )
+    .map_err(|e| e.0)
+}
+
+fn parse_idx_labels(bytes: &[u8]) -> Result<Rc<Tensor>, String> {
+    if bytes.len() < 8 || bytes[0..4] != [0, 0, 0x08, 0x01] {
+        return Err("not an IDX label file (bad magic number)".to_string());
+    }
+    let count = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if bytes.len() < 8 + count {
+        return Err("IDX label file is truncated".to_string());
+    }
+    let data: Vec<f32> = bytes[8..8 + count].iter().map(|b| *b as f32).collect();
+    Tensor::from_data(vec![Axis::new("examples", count)], data).map_err(|e| e.0)
 }
