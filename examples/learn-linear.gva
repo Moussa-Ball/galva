@@ -1,0 +1,42 @@
+// The simplest proof that Galva learns: linear regression recovering
+// y = 2x + 1 from four noisy-free points — through the standard library.
+// Run with: cargo run --release -p galva-cli -- run examples/learn-linear.gva
+use galva.nn
+use galva.optim
+
+// Linear regression in the open: y = 2x + 1, learned from 4 points.
+batch = 4
+dimIn = 1
+dim = 1
+inputs = tensor([[0], [1], [2], [3]], axes: [batch, dimIn])
+targets = tensor([[1], [3], [5], [7]], axes: [batch, dim])
+w = randn([dimIn, dim], seed: 1) * 0.5
+b = zeros([dim])
+ms = [w.zerosLike(), b.zerosLike()]
+vs = [w.zerosLike(), b.zerosLike()]
+params = [w, b]
+firstLoss = mseLoss(linear(inputs, w) + b, targets)
+for step in 1..400 {
+  pred = linear(inputs, w) + b
+  loss = mseLoss(pred, targets)
+  loss.backward()
+  lrT = adamLr(0.05, step)
+  updated = []
+  msNext = []
+  vsNext = []
+  for i in 0..len(params) {
+    pNext, mNext, vNext = adam(params[i], ms[i], vs[i], lrT)
+    updated.push(pNext)
+    msNext.push(mNext)
+    vsNext.push(vNext)
+  }
+  w, b = updated
+  params = updated
+  ms = msNext
+  vs = vsNext
+}
+pred = linear(inputs, w) + b
+finalLoss = mseLoss(pred, targets)
+print("loss at start: {firstLoss}")
+print("loss at end: {finalLoss}")
+print("w: {w.item()}  b: {b.item()}")

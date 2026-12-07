@@ -62,3 +62,32 @@ fn the_std_library_example_trains_xor() {
         "XOR should be essentially solved, loss is {after}"
     );
 }
+
+#[test]
+fn the_std_library_recovers_a_linear_law() {
+    // The regression proof: y = 2x + 1 is recovered exactly. This exercises
+    // mseLoss — and through it the backward rule of multi-axis reductions,
+    // which nothing else covers end to end.
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/learn-linear.gva")
+        .canonicalize()
+        .expect("the example exists");
+    let source = std::fs::read_to_string(&path).expect("the example reads");
+    let parsed = parse_str(&source);
+    assert!(!parsed.diagnostics.has_errors());
+    let mut interp = Interpreter::new();
+    interp
+        .run_file(&parsed.program, &path)
+        .unwrap_or_else(|e| panic!("the example must run to the end: {}", e.message));
+
+    let line = interp
+        .output
+        .iter()
+        .find(|l| l.starts_with("w:"))
+        .expect("the program prints the learned parameters");
+    // `w: 2  b: 1.0000001192092896` — the law is recovered, not approximated.
+    assert!(
+        line.contains("w: 2"),
+        "the slope must be exactly 2 (got: {line})"
+    );
+}

@@ -232,3 +232,12 @@ fn detach_cuts_the_gradient_flow() {
         "no gradient",
     );
 }
+
+#[test]
+fn reductions_remove_several_axes() {
+    // SPEC 6.2: reductions name the axes they remove — one or several.
+    prints(
+        "x = tensor([[1, 2], [3, 4]], axes: [batch: 2, dim: 2])\nprint(sum(x, over: [batch, dim]))\nprint(mean(x, over: [batch, dim]))\n",
+        &["10.0000", "2.5000"],
+    );
+}

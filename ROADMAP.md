@@ -101,8 +101,13 @@ Progress so far:
   graph through every step — quadratic cost — and module isolation means library
   functions receive axis sizes as explicit parameters. `detach` is now specified
   in SPEC §10 and the library detaches for you.
-- Still missing: the rest of the library — convolutions, losses beyond
-  cross-entropy, data sources, `train`.
+- `mseLoss` joins the losses, and reductions remove several axes as the spec
+  always said — `examples/learn-linear.gva` recovers y = 2x + 1 exactly through
+  the library.
+- Still missing: the rest of the library — convolutions, data sources,
+  `train`. Note the exit criterion itself is met: a small GPT trains on a real
+  corpus and generates text, all in Galva. The remaining pieces broaden the
+  library but do not block M5.
 
 **Exit:** a small GPT trains on a small text corpus and generates text, all in Galva.
 

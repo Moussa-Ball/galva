@@ -113,6 +113,7 @@ fn runnable_examples_check_clean() {
         "../../examples/tiny-gpt.gva",
         "../../examples/kernel-norm.gva",
         "../../examples/mlp-std.gva",
+        "../../examples/learn-linear.gva",
         "../../std/nn.gva",
         "../../std/optim.gva",
     ] {

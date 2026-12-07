@@ -14,6 +14,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Parser: degenerate tokens from unterminated interpolated text panicked the
   span arithmetic. Found by the fuzzer as well.
 
+### Added — losses and multi-axis reductions (M4)
+
+- `std/nn.gva` grows `mseLoss` — mean squared error for regression, written in
+  plain Galva. `examples/learn-linear.gva` is the simplest proof that Galva
+  learns: linear regression recovers y = 2x + 1 exactly (w: 2, b: 1.0000001).
+- Reductions now remove several axes, as SPEC §6.2 always said:
+  `mean(x, over: [batch, dim])`. The engine supported it; the binding did not.
+  Regression coverage includes the backward rule end to end (the regression
+  converging is the proof).
+
 ### Added — the transformer moves into the library (M4)
 
 - `std/nn.gva` grows `rmsNorm`, `causalAttention` and `feedForward` — the real

@@ -63,3 +63,11 @@ export fn feedForward(x, wA, bA, wB, bB) {
   f = relu(rmsNorm(x).dot(wA, over: [dim]) + bA)
   return f.dot(wB, over: [hidden]) + bB
 }
+
+// Mean squared error — the regression loss. Follows the same axis
+// conventions: pred and target share shape [batch, dim] and the loss
+// averages over both.
+export fn mseLoss(pred, target) {
+  diff = pred - target
+  return mean(diff * diff, over: [batch, dim])
+}

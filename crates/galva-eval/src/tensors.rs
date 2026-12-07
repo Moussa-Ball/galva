@@ -123,11 +123,13 @@ impl Interpreter {
             }
             "sum" | "mean" => {
                 let x = one_tensor(args, span)?;
-                let over = over_axis(arg_exprs, span)?;
+                // Reductions name the axes they remove — one or several
+                // (SPEC §6.2): `mean(x, over: dim)` or `mean(x, over: [batch, dim])`.
+                let over = over_axes(arg_exprs, span)?;
                 let out = if name == "sum" {
-                    t_ops::sum(&x, &[over])
+                    t_ops::sum(&x, &over)
                 } else {
-                    t_ops::mean(&x, &[over])
+                    t_ops::mean(&x, &over)
                 }
                 .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
