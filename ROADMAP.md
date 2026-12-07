@@ -5,10 +5,10 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 
 | # | Milestone | Status |
 |---|---|---|
-| M0 | Foundations: spec, repository, CI, website skeleton | in progress |
-| M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | planned |
+| M0 | Foundations: spec, repository, CI, website skeleton | done |
+| M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | done |
 | M2 | Checking: names, types, named axes, units | planned |
-| M3 | Reference interpreter: tensors, autodiff, CPU | planned |
+| M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | in progress |
 | M5 | Native CPU compiler (LLVM), `galva build` | planned |
 | M6 | CUDA backend | planned |
