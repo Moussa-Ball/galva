@@ -37,9 +37,14 @@ cargo run -- run examples/learn-xor.gva        # un réseau apprend XOR, de bout
 sh scripts/download-mnist.sh                   # de vrais chiffres manuscrits
 cargo run --release -- run examples/learn-mnist.gva
 # step 0 loss 2.347 … test accuracy: 0.9588
+cargo run --release -- run examples/tiny-gpt.gva
+# un petit GPT — attention, Adam — écrit en Galva pur, qui apprend Shakespeare :
+# step 100 loss 2.6285 … step 1800 loss 1.6884
 ```
 
 **M3 signifie que l’entraînement est réel.** Les tenseurs se propagent par *nom* d’axe, jamais par position. Chaque règle de rétropropagation est vérifiée par différences finies dans la suite de tests. Le résultat MNIST — 95,88 % sur les 10 000 chiffres du jeu de test complet — est produit par la commande exacte ci-dessus sur l’interpréteur de référence (CPU, f32), et le nombre dans `examples/learn-mnist.gva` est celui que cette commande affiche.
+
+**M4 est en cours, avec des preuves réelles.** `examples/tiny-gpt.gva` est un GPT à deux couches et attention causale multi-têtes — plongements, attention, et l’optimiseur Adam lui-même — écrit entièrement en Galva, sans raccourci de bibliothèque. Il s’entraîne sur tinyshakespeare avec des gradients vérifiés par différences finies (une vérification composite de tout le chemin d’attention a révélé — et permis de corriger — une vraie corruption des gradients à travers `rename`). Sur 2000 pas, la perte descend de 2,63 à 1,69, et le modèle génère du texte — encore répétitif, car la vitesse de l’interpréteur limite la quantité d’entraînement possible, et le décodage glouton l’amplifie. La bibliothèque standard proprement dite — les constructions réutilisables `Linear`, `Embedding`, attention et `train` dans `std/` — est la pièce restante de M4.
 
 **Les limites honnêtes, dites clairement :**
 

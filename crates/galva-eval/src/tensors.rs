@@ -116,9 +116,9 @@ impl Interpreter {
             }
             "dot" => {
                 let (a, b) = two_tensors(args, span)?;
-                let over = over_axis(arg_exprs, span)?;
+                let over = over_axes(arg_exprs, span)?;
                 let out =
-                    t_ops::contract(&a, &b, &[over]).map_err(|e| RuntimeError::new(span, e.0))?;
+                    t_ops::contract(&a, &b, &over).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
             "sum" | "mean" => {
@@ -184,6 +184,59 @@ impl Interpreter {
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
+            "gather" => {
+                if args.len() < 2 {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`gather` needs a tensor and indices",
+                    ));
+                }
+                let (Value::Tensor(x), Value::Tensor(indices)) = (&args[0].1, &args[1].1) else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`gather` needs a tensor and index tensor",
+                    ));
+                };
+                let over = over_axis(arg_exprs, span)?;
+                let out =
+                    t_ops::gather(x, indices, &over).map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
+            "argmax" => {
+                let x = one_tensor(args, span)?;
+                let over = over_axis(arg_exprs, span)?;
+                let out = t_ops::argmax(&x, &over).map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
+            "iota" => {
+                let Some(shape_expr) = arg_exprs.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`iota` needs a shape, like `iota([tokens])`",
+                    ));
+                };
+                let axes = self.eval_shape(&shape_expr.value, env)?;
+                if axes.len() != 1 {
+                    return Err(RuntimeError::new(span, "`iota` takes exactly one axis"));
+                }
+                Ok(Some(Value::Tensor(t_ops::iota(axes[0].clone()))))
+            }
+            "causalMask" => {
+                let size = match args.first() {
+                    Some((_, Value::Int(i))) => *i as usize,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            span,
+                            "`causalMask` needs a size, like `causalMask(tokens)`",
+                        ));
+                    }
+                };
+                let keys = match args.get(1) {
+                    Some((_, Value::Int(i))) => *i as usize,
+                    _ => size,
+                };
+                Ok(Some(Value::Tensor(t_ops::causal_mask(size, keys))))
+            }
             _ => Ok(None),
         }
     }
@@ -196,6 +249,7 @@ impl Interpreter {
         args: Vec<(Option<String>, Value)>,
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
+        let _ = &args;
         match name {
             "backward" => {
                 tensor_backward(tensor).map_err(|e| RuntimeError::new(span, e.0))?;
@@ -238,6 +292,32 @@ impl Interpreter {
                 *tensor.grad.borrow_mut() = None;
                 Ok(Some(Value::None))
             }
+            "zerosLike" => {
+                let z = Tensor::zeros(tensor.axes.clone());
+                Ok(Some(Value::Tensor(z)))
+            }
+            "item" => {
+                // The single number inside a tensor-of-one — how generation reads
+                // the token the model chose.
+                if tensor.len() != 1 {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "`item` needs a tensor with exactly one value — this one has {}",
+                            tensor.len()
+                        ),
+                    ));
+                }
+                Ok(Some(Value::Float(tensor.data[0] as f64)))
+            }
+            "detach" => {
+                // A leaf copy: the value without the history. Optimizer updates
+                // must detach, or the graph would grow through every step.
+                let leaf = Tensor::from_data(tensor.axes.clone(), tensor.data.clone())
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(leaf)))
+            }
+
             "narrow" => {
                 // x.narrow(over: examples, start: 0, len: 32) — carve a batch.
                 let mut over = None;
@@ -350,11 +430,26 @@ fn two_tensors(
 }
 
 fn over_axis(arg_exprs: &[Arg], span: Span) -> Result<String, RuntimeError> {
+    Ok(over_axes(arg_exprs, span)?
+        .into_iter()
+        .next()
+        .unwrap_or_default())
+}
+
+/// `over:` as one or several axes — `over: dim` or `over: [heads, headDim]`.
+fn over_axes(arg_exprs: &[Arg], span: Span) -> Result<Vec<String>, RuntimeError> {
     for arg in arg_exprs {
         if let Some(name) = &arg.name
             && name.name == "over"
         {
-            return Interpreter::axis_name_of(&arg.value, arg.value.span);
+            if let galva_syntax::ast::ExprKind::List(entries) = &arg.value.kind {
+                let mut names = Vec::new();
+                for entry in entries {
+                    names.push(Interpreter::axis_name_of(&entry.value, entry.value.span)?);
+                }
+                return Ok(names);
+            }
+            return Ok(vec![Interpreter::axis_name_of(&arg.value, arg.value.span)?]);
         }
     }
     Err(RuntimeError::new(
@@ -382,6 +477,60 @@ fn flatten_numbers(value: &Value, span: Span) -> Result<Vec<f32>, RuntimeError> 
 }
 
 impl Interpreter {
+    /// Axis-name methods that must read the syntax itself: `x.split(dim, into: …)`,
+    /// `x.rename(tokens, keys)`. Called from `try_method`, before evaluation.
+    pub(crate) fn tensor_syntax_method(
+        &mut self,
+        tensor: &Rc<Tensor>,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+        env: &Env,
+        span: Span,
+    ) -> Result<Option<Value>, RuntimeError> {
+        match name {
+            "split" => {
+                // x.split(dim, into: [heads, headDim])
+                let Some(first) = args.first() else {
+                    return Err(RuntimeError::new(span, "`split` needs the axis to split"));
+                };
+                let axis = Self::axis_name_of(&first.value, first.value.span)?;
+                let into_expr = args.iter().find_map(|a| {
+                    a.name
+                        .as_ref()
+                        .filter(|n| n.name == "into")
+                        .map(|_| &a.value)
+                });
+                let Some(into_expr) = into_expr else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`split` needs `into:` — the new axes, like `into: [heads, headDim]`",
+                    ));
+                };
+                let into = self.eval_shape(into_expr, env)?;
+                let out = t_ops::split_axis(tensor, &axis, into)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
+            "rename" => {
+                // x.rename(tokens, keys) — an axis takes a new name so contraction
+                // cannot confuse positions with what they look at.
+                if args.len() != 2 {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`rename` takes two names: `x.rename(tokens, keys)`",
+                    ));
+                }
+                let from = Self::axis_name_of(&args[0].value, args[0].value.span)?;
+                let to = Self::axis_name_of(&args[1].value, args[1].value.span)?;
+                let out = tensor
+                    .rename(&[(from, to)])
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Arithmetic when at least one side is a tensor: scalars lift to rank-0.
     pub(crate) fn binary_tensor(
         &mut self,
@@ -522,6 +671,46 @@ impl Interpreter {
                 }
                 Ok(Some(Value::Float(correct as f64 / cells as f64)))
             }
+            "charTokens" => {
+                // Character-level tokens for a first corpus: object with the id
+                // stream and the vocabulary size. The vocabulary is the sorted
+                // set of characters — deterministic, so `detokenize` agrees.
+                let Some((_, Value::Text(path))) = args.first() else {
+                    return Err(RuntimeError::new(span, "`charTokens` needs a file path"));
+                };
+                let (ids, vocab) = char_tokens_of(path, span)?;
+                let tensor = Tensor::from_data(vec![Axis::new("positions", ids.len())], ids)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                let entries: Vec<(String, Value)> = vec![
+                    ("tokens".to_string(), Value::Tensor(tensor)),
+                    ("vocab".to_string(), Value::Int(vocab as i64)),
+                ];
+                Ok(Some(Value::Object(std::rc::Rc::new(
+                    std::cell::RefCell::new(entries),
+                ))))
+            }
+            "detokenize" => {
+                // detokenize(ids, from: path) — ids back to text using the same
+                // deterministic vocabulary as `charTokens` on the same file.
+                let Some((_, Value::Tensor(ids))) = args.first() else {
+                    return Err(RuntimeError::new(span, "`detokenize` needs an id tensor"));
+                };
+                let Some((_, Value::Text(path))) = args.get(1) else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`detokenize` needs the corpus path as its second argument",
+                    ));
+                };
+                let chars = vocab_of(path, span)?;
+                let mut out = String::new();
+                for raw in ids.data.iter() {
+                    let idx = *raw as usize;
+                    if idx < chars.len() {
+                        out.push(chars[idx]);
+                    }
+                }
+                Ok(Some(Value::Text(std::rc::Rc::new(out))))
+            }
             _ => Ok(None),
         }
     }
@@ -559,4 +748,26 @@ fn parse_idx_labels(bytes: &[u8]) -> Result<Rc<Tensor>, String> {
     }
     let data: Vec<f32> = bytes[8..8 + count].iter().map(|b| *b as f32).collect();
     Tensor::from_data(vec![Axis::new("examples", count)], data).map_err(|e| e.0)
+}
+
+/// The sorted character vocabulary of a file — shared by both directions so
+/// encoding and decoding always agree.
+fn vocab_of(path: &str, span: Span) -> Result<Vec<char>, RuntimeError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|_| RuntimeError::new(span, format!("cannot read `{path}`")))?;
+    let mut chars: Vec<char> = text.chars().collect();
+    chars.sort_unstable();
+    chars.dedup();
+    Ok(chars)
+}
+
+fn char_tokens_of(path: &str, span: Span) -> Result<(Vec<f32>, usize), RuntimeError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|_| RuntimeError::new(span, format!("cannot read `{path}`")))?;
+    let chars = vocab_of(path, span)?;
+    let ids: Vec<f32> = text
+        .chars()
+        .map(|c| chars.binary_search(&c).unwrap_or(0) as f32)
+        .collect();
+    Ok((ids, chars.len()))
 }

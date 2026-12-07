@@ -7,10 +7,13 @@ use galva_syntax::parser::parse_str;
 const XOR_PROGRAM: &str = include_str!("../../../examples/learn-xor.gva");
 
 fn loss_of(line: &str) -> f32 {
-    // Lines look like `loss at end: tensor(scalar) [0.002]` — read the number.
-    let start = line.find('[').expect("loss line has a preview") + 1;
-    let end = line.find(']').expect("loss line has a preview");
-    line[start..end].parse().expect("loss parses as a number")
+    // Lines look like `loss at end: 0.0021` — read the number after the colon.
+    line.rsplit(':')
+        .next()
+        .expect("loss line has a colon")
+        .trim()
+        .parse()
+        .expect("loss parses as a number")
 }
 
 #[test]

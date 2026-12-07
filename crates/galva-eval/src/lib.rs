@@ -124,6 +124,10 @@ impl Value {
             Value::Function(_) => "<function>".to_string(),
             Value::Builtin(name) => format!("<builtin {name}>"),
             Value::Tensor(t) => {
+                // A scalar prints as the number itself — `loss` reads like a loss.
+                if t.data.len() == 1 {
+                    return format!("{:.4}", t.data[0]);
+                }
                 let preview: Vec<String> =
                     t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
                 format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
@@ -285,6 +289,12 @@ impl Interpreter {
             "idxImages",
             "idxLabels",
             "accuracy",
+            "gather",
+            "argmax",
+            "iota",
+            "causalMask",
+            "charTokens",
+            "detokenize",
         ] {
             declare(&env, name, Value::Builtin(name));
         }
@@ -1123,7 +1133,18 @@ impl Interpreter {
         if let ExprKind::Ident(name) = &callee.kind
             && matches!(
                 name.as_str(),
-                "zeros" | "ones" | "randn" | "tensor" | "dot" | "sum" | "mean" | "softmax"
+                "zeros"
+                    | "ones"
+                    | "randn"
+                    | "tensor"
+                    | "dot"
+                    | "sum"
+                    | "mean"
+                    | "softmax"
+                    | "gather"
+                    | "argmax"
+                    | "iota"
+                    | "causalMask"
             )
         {
             let mut evaluated = Vec::new();
@@ -1439,6 +1460,9 @@ impl Interpreter {
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
         if let Value::Tensor(tensor) = target {
+            if let Some(result) = self.tensor_syntax_method(tensor, name, args, env, span)? {
+                return Ok(Some(result));
+            }
             let mut evaluated = Vec::new();
             for arg in args {
                 let value = self.expr(&arg.value, env)?;

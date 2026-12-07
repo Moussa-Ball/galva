@@ -9,7 +9,7 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 | M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | planned |
 | M2 | Checking: names, types, named axes, units | planned |
 | M3 | Reference interpreter: tensors, autodiff, CPU | planned |
-| M4 | Standard library for networks and training | planned |
+| M4 | Standard library for networks and training | in progress |
 | M5 | Native CPU compiler (LLVM), `galva build` | planned |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
@@ -58,6 +58,22 @@ diagnostics, each documented in EN and FR.
 
 - `Linear`, `Embedding`, norms, attention, RoPE, convolutions, optimizers, losses, data
   sources for text and images, tokenizers, `train`.
+
+Progress so far:
+
+- The tensor engine grew the transformer primitives: `gather` (embedding lookup),
+  `split`, multi-axis contraction, `causalMask`, `argmax`, `rename`/`flat`, `detach`,
+  all with finite-difference-verified gradients — including a composite gradcheck of
+  the full attention path, which caught real gradient corruption through `rename`.
+- `examples/tiny-gpt.gva` — a two-layer multi-head GPT written in plain Galva, with
+  an Adam optimizer written in Galva itself — trains on tinyshakespeare:
+  loss 2.63 → 1.69 over 2000 steps in the reference interpreter
+  (`cargo run --release -p galva-cli -- run examples/tiny-gpt.gva`). Generation is
+  still repetitive: the interpreter's speed caps how much the model can train, and
+  greedy decoding amplifies it. The mechanism is proven; quality scales with M5's
+  native compiler.
+- Still missing: the library itself — the reusable `Linear`, `Embedding`, attention
+  and `train` constructs in `std/` written in Galva.
 
 **Exit:** a small GPT trains on a small text corpus and generates text, all in Galva.
 

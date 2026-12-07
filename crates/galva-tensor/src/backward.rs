@@ -187,10 +187,35 @@ fn backward_node(
             Ok(vec![Some(mul(output, &shifted)?)])
         }
         Op::CrossEntropy { classes } => backward_cross_entropy(output, inputs, classes, grad_out),
-        Op::Flat { .. } | Op::Rename { .. } | Op::Arrange { .. } => {
+        Op::Flat { .. } | Op::Rename { .. } | Op::Arrange { .. } | Op::Split { .. } => {
             backward_movement(output, node, inputs, grad_out)
         }
-        Op::Gather => err("backward for gather is not implemented yet"),
+        Op::Gather { over } => {
+            // Scatter-add: the input row that was picked receives the gradient
+            // of every output position that picked it.
+            let input = &inputs[0];
+            let indices = &inputs[1];
+            let pos = input.axis_index(over).unwrap();
+            let size = input.axes[pos].size;
+            let inner: usize = input.axes[pos + 1..].iter().map(|a| a.size).product();
+            let outer: usize = input.axes[..pos].iter().map(|a| a.size).product();
+            let idx_count = indices.len();
+            let mut data = vec![0.0f32; input.len()];
+            for o in 0..outer {
+                for j in 0..idx_count {
+                    let idx = indices.data[j] as usize;
+                    let dst = (o * size + idx) * inner;
+                    let src = (o * idx_count + j) * inner;
+                    for i in 0..inner {
+                        data[dst + i] += grad_out.data[src + i];
+                    }
+                }
+            }
+            let grad_x = Tensor::from_data(input.axes.clone(), data)?;
+            // No gradient flows into indices — they are positions, not parameters.
+            Ok(vec![Some(grad_x), None])
+        }
+        Op::Argmax { .. } => Ok(vec![None]),
         Op::Narrow { over, start, len } => {
             // The gradient of the input is the output gradient scattered back
             // into its slice, zeros elsewhere.
@@ -403,21 +428,22 @@ fn backward_movement(
                 .iter()
                 .map(|(a, b)| (b.clone(), a.clone()))
                 .collect();
+            // Rename is metadata-only: backward relabels the same positions back.
             let mut axes = grad_out.axes.clone();
             for (from, to) in &inverse {
                 if let Some(pos) = axes.iter().position(|a| &a.name == from) {
                     axes[pos].name = to.clone();
                 }
             }
-            arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)])
+            let relabeled = Tensor::from_data(axes, grad_out.data.clone())?;
+            arrange_shapeless(&relabeled, &input.axes).map(|g| vec![Some(g)])
         }
         Op::Arrange { .. } => arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)]),
-        Op::Flat { from, into } => {
-            // The input axes in original order are exactly the target: arrange back.
-            // Sizes come from the input, so this is a reshape, not just a rearrangement:
-            // arrange handles it because flat kept row-major order over the merged axes.
-            let _ = (from, into, output);
-            arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)])
+        Op::Flat { .. } | Op::Split { .. } => {
+            // Forward keeps the data exactly where it is — only axis meaning
+            // changes — so backward is the same relabeling in reverse.
+            let _ = output;
+            Tensor::from_data(input.axes.clone(), grad_out.data.clone()).map(|g| vec![Some(g)])
         }
         _ => unreachable!(),
     }

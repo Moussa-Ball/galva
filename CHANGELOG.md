@@ -64,3 +64,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Roadmap with milestones M0–M11 (`ROADMAP.md`).
 - Repository infrastructure: pinned toolchain, `cargo deny`, dual license, CI running
   fmt, clippy, tests, deny and the website build.
+
+## [Unreleased]
+
+### Added
+
+- **Tensor operations for transformers**: `gather` (embedding lookup, with scatter-add backward), `split` (unmerge an axis into several), `argmax`, `iota`, `causalMask`, `detach`, `zerosLike`, `rename`/`flat` bindings, multi-axis contraction `dot(over: [heads, headDim])`, `.item()` for scalar extraction, `charTokens`/`detokenize` corpus builtins.
+- **Duplicate axis names are rejected** — in a named-axis system the name is the identity, so `randn([dim, dim])` is now an error in plain words; the honest idiom is `rename` (SPEC.md updated).
+- **Gradient correctness**: composite finite-difference gradcheck of the full attention path (projections, split, rename, masked softmax, multi-axis contraction).
+- `examples/tiny-gpt.gva` — a character-level GPT written in pure Galva: embeddings, multi-head causal attention, Adam optimizer written in Galva itself, text generation. Trains on tinyshakespeare.
+- Parser fuzzer (`crates/galva-syntax/tests/fuzz.rs`) with mutation coverage of all examples.
+
+### Fixed
+
+- **Gradient corruption through `rename`** (critical): the backward pass computed the inverse-renamed axes but never applied them, silently dropping gradient contributions through every renamed tensor — the entire attention pathway. Found by the finite-difference composite gradcheck; verified correct after the fix.
+- **Parser infinite loop** on inputs like `fn 42 }`: error recovery stopped at a delimiter it did not consume, looping forever and filling memory (found by the fuzzer). Fixed with progress guards.
+- **Parser panic** on degenerate unterminated strings produced by mutation: defensive slicing in `strip_text_part`.

@@ -274,3 +274,223 @@ fn check_full_mlp_step() {
         );
     }
 }
+
+#[test]
+fn check_gather_backward() {
+    use galva_tensor::ops::{gather, mul, sum};
+    // A small embedding table; indices pick rows with repetition.
+    let table_data: Vec<f32> = (0..20).map(|i| (i as f32 * 0.37).sin()).collect();
+    let make_table = || {
+        Tensor::from_data(
+            vec![Axis::new("vocab", 5), Axis::new("dim", 4)],
+            table_data.clone(),
+        )
+        .unwrap()
+    };
+    let indices = Tensor::from_data(
+        vec![Axis::new("batch", 2), Axis::new("tokens", 3)],
+        vec![0.0, 2.0, 4.0, 3.0, 2.0, 2.0],
+    )
+    .unwrap();
+
+    let eps = 1e-3f32;
+    for flat in 0..20 {
+        let mut plus = table_data.clone();
+        plus[flat] += eps;
+        let mut minus = table_data.clone();
+        minus[flat] -= eps;
+        let loss_of = |data: Vec<f32>| {
+            let t =
+                Tensor::from_data(vec![Axis::new("vocab", 5), Axis::new("dim", 4)], data).unwrap();
+            let g = gather(&t, &indices, "vocab").unwrap();
+            // Weight positions differently so repeated indices are distinguishable.
+            let weights = Tensor::from_data(
+                g.axes.clone(),
+                (0..g.len()).map(|i| 0.5 + i as f32 * 0.13).collect(),
+            )
+            .unwrap();
+            let prod = mul(&g, &weights).unwrap();
+            sum(&prod, &["batch".into(), "tokens".into(), "dim".into()])
+                .unwrap()
+                .data[0]
+        };
+        let numerical = (loss_of(plus) - loss_of(minus)) / (2.0 * eps);
+
+        let table = make_table();
+        let g = gather(&table, &indices, "vocab").unwrap();
+        let weights = Tensor::from_data(
+            g.axes.clone(),
+            (0..g.len()).map(|i| 0.5 + i as f32 * 0.13).collect(),
+        )
+        .unwrap();
+        let prod = mul(&g, &weights).unwrap();
+        let loss = sum(&prod, &["batch".into(), "tokens".into(), "dim".into()]).unwrap();
+        backward(&loss).unwrap();
+        let analytical = table.grad.borrow().as_ref().unwrap().data[flat];
+        assert!(
+            (analytical - numerical).abs() < 1e-2,
+            "gather grad at {flat}: analytical {analytical} vs numerical {numerical}"
+        );
+    }
+}
+
+#[test]
+fn check_split_backward() {
+    use galva_tensor::ops::{mul, split_axis, sum};
+    let data: Vec<f32> = (0..24).map(|i| (i as f32 * 0.29).cos()).collect();
+    let eps = 1e-3f32;
+    for flat in 0..24 {
+        let loss_of = |d: Vec<f32>| {
+            let x =
+                Tensor::from_data(vec![Axis::new("tokens", 2), Axis::new("dim", 12)], d).unwrap();
+            let s = split_axis(
+                &x,
+                "dim",
+                vec![Axis::new("heads", 3), Axis::new("headDim", 4)],
+            )
+            .unwrap();
+            let w = Tensor::from_data(
+                s.axes.clone(),
+                (0..s.len()).map(|i| 0.3 + i as f32 * 0.07).collect(),
+            )
+            .unwrap();
+            let prod = mul(&s, &w).unwrap();
+            sum(&prod, &["tokens".into(), "heads".into(), "headDim".into()])
+                .unwrap()
+                .data[0]
+        };
+        let mut plus = data.clone();
+        plus[flat] += eps;
+        let mut minus = data.clone();
+        minus[flat] -= eps;
+        let numerical = (loss_of(plus) - loss_of(minus)) / (2.0 * eps);
+
+        let x = Tensor::from_data(
+            vec![Axis::new("tokens", 2), Axis::new("dim", 12)],
+            data.clone(),
+        )
+        .unwrap();
+        let s = split_axis(
+            &x,
+            "dim",
+            vec![Axis::new("heads", 3), Axis::new("headDim", 4)],
+        )
+        .unwrap();
+        let w = Tensor::from_data(
+            s.axes.clone(),
+            (0..s.len()).map(|i| 0.3 + i as f32 * 0.07).collect(),
+        )
+        .unwrap();
+        let prod = mul(&s, &w).unwrap();
+        let loss = sum(&prod, &["tokens".into(), "heads".into(), "headDim".into()]).unwrap();
+        backward(&loss).unwrap();
+        let analytical = x.grad.borrow().as_ref().unwrap().data[flat];
+        assert!(
+            (analytical - numerical).abs() < 1e-2,
+            "split grad at {flat}: analytical {analytical} vs numerical {numerical}"
+        );
+    }
+}
+
+#[test]
+fn check_attention_composite_backward() {
+    // The transformer attention path as one composite: projections, split,
+    // rename, masked softmax, multi-axis contraction — finite-difference checked
+    // on the input projection, the path the tiny GPT depends on.
+    use galva_tensor::Tensor as T;
+
+    let dim = 4usize;
+    let heads = 2usize;
+    let head_dim = 2usize;
+    let tokens = 3usize;
+
+    let x_data: Vec<f32> = (0..tokens * dim)
+        .map(|i| (i as f32 * 0.31).sin() * 0.5)
+        .collect();
+    let wq_data: Vec<f32> = (0..dim * dim)
+        .map(|i| (i as f32 * 0.17).cos() * 0.3)
+        .collect();
+
+    // Build the composite once with plain tensors (batch folded into tokens for simplicity).
+    let build = |xq: Vec<f32>| {
+        let x = T::from_data(
+            vec![Axis::new("tokens", tokens), Axis::new("dimIn", dim)],
+            xq,
+        )
+        .unwrap();
+        let wq = T::from_data(
+            vec![Axis::new("dimIn", dim), Axis::new("dim", dim)],
+            wq_data.clone(),
+        )
+        .unwrap();
+        let q = contract(&x, &wq, &["dimIn".into()]).unwrap();
+        let q = split_axis(
+            &q,
+            "dim",
+            vec![Axis::new("heads", heads), Axis::new("headDim", head_dim)],
+        )
+        .unwrap();
+        let k = q.rename(&[("tokens".into(), "keys".into())]).unwrap();
+        let scores = contract(&q, &k, &["headDim".into()]).unwrap();
+        let masked = add(&scores, &causal_mask(tokens, tokens)).unwrap();
+        let attn = softmax(&masked, "keys").unwrap();
+        let v = q.rename(&[("tokens".into(), "keys".into())]).unwrap();
+        let out = contract(&attn, &v, &["keys".into()]).unwrap();
+        // Reduce to a scalar with non-uniform weights.
+        let w = T::from_data(
+            out.axes.clone(),
+            (0..out.len()).map(|i| 0.2 + i as f32 * 0.05).collect(),
+        )
+        .unwrap();
+        let prod = mul(&out, &w).unwrap();
+        sum(&prod, &["tokens".into(), "heads".into(), "headDim".into()]).unwrap()
+    };
+
+    let eps = 1e-3f32;
+    for flat in 0..tokens * dim {
+        let mut plus = x_data.clone();
+        plus[flat] += eps;
+        let mut minus = x_data.clone();
+        minus[flat] -= eps;
+        let numerical = (build(plus).data[0] - build(minus).data[0]) / (2.0 * eps);
+
+        let x = T::from_data(
+            vec![Axis::new("tokens", tokens), Axis::new("dimIn", dim)],
+            x_data.clone(),
+        )
+        .unwrap();
+        let loss = {
+            let wq = T::from_data(
+                vec![Axis::new("dimIn", dim), Axis::new("dim", dim)],
+                wq_data.clone(),
+            )
+            .unwrap();
+            let q = contract(&x, &wq, &["dimIn".into()]).unwrap();
+            let q = split_axis(
+                &q,
+                "dim",
+                vec![Axis::new("heads", heads), Axis::new("headDim", head_dim)],
+            )
+            .unwrap();
+            let k = q.rename(&[("tokens".into(), "keys".into())]).unwrap();
+            let scores = contract(&q, &k, &["headDim".into()]).unwrap();
+            let masked = add(&scores, &causal_mask(tokens, tokens)).unwrap();
+            let attn = softmax(&masked, "keys").unwrap();
+            let v = q.rename(&[("tokens".into(), "keys".into())]).unwrap();
+            let out = contract(&attn, &v, &["keys".into()]).unwrap();
+            let w = T::from_data(
+                out.axes.clone(),
+                (0..out.len()).map(|i| 0.2 + i as f32 * 0.05).collect(),
+            )
+            .unwrap();
+            let prod = mul(&out, &w).unwrap();
+            sum(&prod, &["tokens".into(), "heads".into(), "headDim".into()]).unwrap()
+        };
+        backward(&loss).unwrap();
+        let analytical = x.grad.borrow().as_ref().unwrap().data[flat];
+        assert!(
+            (analytical - numerical).abs() < 2e-2,
+            "attention composite grad at {flat}: analytical {analytical} vs numerical {numerical}"
+        );
+    }
+}

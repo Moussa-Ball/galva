@@ -543,3 +543,150 @@ pub fn narrow(x: &Rc<Tensor>, over: &str, start: usize, len: usize) -> Result<Rc
         data,
     ))
 }
+
+/// Gather rows along one axis by integer indices — embedding lookups and batch
+/// construction share this single primitive. The indices' axes take the place
+/// of the gathered axis: `x[a…, over, b…]` with indices `[i…]` gives
+/// `[a…, i…, b…]`.
+pub fn gather(x: &Rc<Tensor>, indices: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
+    let Some(pos) = x.axis_index(over) else {
+        return err(format!(
+            "no axis named `{over}` — shape is {}",
+            x.shape_words()
+        ));
+    };
+    let size = x.axes[pos].size;
+    let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
+    let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
+    let idx_count = indices.len();
+    for (j, raw) in indices.data.iter().enumerate() {
+        let idx = *raw;
+        if idx < 0.0 || idx as usize >= size || idx.fract() != 0.0 {
+            return err(format!(
+                "gather index {} at position {} is outside `{over}` of size {}",
+                idx, j, size
+            ));
+        }
+    }
+    let mut data = Vec::with_capacity(outer * idx_count * inner);
+    for o in 0..outer {
+        for j in 0..idx_count {
+            let idx = indices.data[j] as usize;
+            let base = (o * size + idx) * inner;
+            data.extend_from_slice(&x.data[base..base + inner]);
+        }
+    }
+    let mut axes: Vec<Axis> = x.axes[..pos].to_vec();
+    axes.extend(indices.axes.iter().cloned());
+    axes.extend(x.axes[pos + 1..].iter().cloned());
+    Ok(produced(
+        Op::Gather {
+            over: over.to_string(),
+        },
+        vec![x.clone(), indices.clone()],
+        axes,
+        data,
+    ))
+}
+
+/// Split one axis into several, preserving order — `[batch, tokens, dim]` with
+/// `dim = heads × headDim` becomes `[batch, tokens, heads, headDim]`. The data
+/// does not move; only the shape's meaning changes.
+pub fn split_axis(x: &Rc<Tensor>, axis: &str, into: Vec<Axis>) -> Result<Rc<Tensor>> {
+    let Some(pos) = x.axis_index(axis) else {
+        return err(format!(
+            "no axis named `{axis}` — shape is {}",
+            x.shape_words()
+        ));
+    };
+    let size = x.axes[pos].size;
+    let product: usize = into.iter().map(|a| a.size).product();
+    if product != size {
+        return err(format!(
+            "cannot split `{axis}` of size {size} into {} — the sizes multiply to {}",
+            into.iter()
+                .map(|a| format!("{} {}", a.name, a.size))
+                .collect::<Vec<_>>()
+                .join(" × "),
+            product
+        ));
+    }
+    let mut axes: Vec<Axis> = x.axes[..pos].to_vec();
+    axes.extend(into.iter().cloned());
+    axes.extend(x.axes[pos + 1..].iter().cloned());
+    Ok(produced(
+        Op::Split {
+            axis: axis.to_string(),
+            into,
+        },
+        vec![x.clone()],
+        axes,
+        x.data.clone(),
+    ))
+}
+
+/// The index of the largest value along an axis — how generation picks a token.
+/// Produces integer-valued positions; no gradient flows through a choice.
+pub fn argmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
+    let Some(pos) = x.axis_index(over) else {
+        return err(format!(
+            "no axis named `{over}` — shape is {}",
+            x.shape_words()
+        ));
+    };
+    let size = x.axes[pos].size;
+    let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
+    let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
+    let cells = outer * inner;
+    let mut data = vec![0.0f32; cells];
+    for cell in 0..cells {
+        let o = cell / inner;
+        let i = cell % inner;
+        let base = (o * size) * inner + i;
+        let mut best = 0usize;
+        let mut bestv = f32::NEG_INFINITY;
+        for c in 0..size {
+            let v = x.data[base + c * inner];
+            if v > bestv {
+                bestv = v;
+                best = c;
+            }
+        }
+        data[cell] = best as f32;
+    }
+    let axes: Vec<Axis> = x.axes.iter().filter(|a| a.name != over).cloned().collect();
+    Ok(produced(
+        Op::Argmax {
+            over: over.to_string(),
+        },
+        vec![x.clone()],
+        axes,
+        data,
+    ))
+}
+
+/// Positions `0, 1, 2, …` along a fresh axis — index arithmetic in the open,
+/// the Galva way to build windows: `iota(batch) * tokens + iota(tokens)`.
+pub fn iota(axis: Axis) -> Rc<Tensor> {
+    let data: Vec<f32> = (0..axis.size).map(|i| i as f32).collect();
+    Tensor::from_data(vec![axis], data).expect("iota data always matches its axis")
+}
+
+/// An additive causal mask: zeros on and below the diagonal, a large negative
+/// above — added to attention scores so a position can only look back.
+/// Axes are `[tokens, keys]`; broadcasting spreads it over batch and heads.
+pub fn causal_mask(tokens: usize, keys: usize) -> Rc<Tensor> {
+    let mut data = vec![0.0f32; tokens * keys];
+    for t in 0..tokens {
+        for k in 0..keys {
+            if k > t {
+                data[t * keys + k] = -1.0e9;
+            }
+        }
+    }
+    Tensor::from_data(
+        vec![Axis::new("tokens", tokens), Axis::new("keys", keys)],
+        data,
+    )
+    .expect("causal mask data always matches its axes")
+}

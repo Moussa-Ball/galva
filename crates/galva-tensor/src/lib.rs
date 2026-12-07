@@ -112,7 +112,19 @@ pub enum Op {
     Arrange {
         axes: Vec<Axis>,
     },
-    Gather,
+    /// Rows picked by integer indices along one axis (embeddings, batching).
+    Gather {
+        over: String,
+    },
+    /// One axis split into several, data untouched (`split`).
+    Split {
+        axis: String,
+        into: Vec<Axis>,
+    },
+    /// The position of the maximum along an axis — no gradient (a choice).
+    Argmax {
+        over: String,
+    },
     /// A contiguous slice along one axis (`narrow`).
     Narrow {
         over: String,
@@ -187,6 +199,14 @@ impl Tensor {
 
     /// A leaf tensor from explicit data (row-major in axis order).
     pub fn from_data(axes: Vec<Axis>, data: Vec<f32>) -> Result<Rc<Tensor>> {
+        for (i, axis) in axes.iter().enumerate() {
+            if axes[..i].iter().any(|a| a.name == axis.name) {
+                return err(format!(
+                    "two axes cannot share the name `{}` — names are meaning. If they are different dimensions, give the second its own name (like dimOut) and rename after contraction",
+                    axis.name
+                ));
+            }
+        }
         let expect: usize = axes.iter().map(|a| a.size).product();
         if data.len() != expect {
             return err(format!(

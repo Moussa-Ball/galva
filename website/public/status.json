@@ -25,7 +25,8 @@
     },
     "M4": {
       "title": "Standard library",
-      "state": "building"
+      "state": "building",
+      "note": "A small GPT written in pure Galva trains on tinyshakespeare with finite-difference-verified gradients (loss 2.63 to 1.69 over 2000 steps) and generates text. The standard library itself (Linear, attention, train as reusable constructs) is still being built."
     },
     "M5": {
       "title": "Native CPU compiler",

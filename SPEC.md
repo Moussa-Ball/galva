@@ -121,6 +121,11 @@ fn norm(x: [tokens, dim] f32, eps: f32 = 1e-5) -> [tokens, dim] f32 { … }
 - In **axis positions** — inside shape brackets, after `over:`, and in `rename`, `split`,
   `merge` — a name always refers to an axis.
 - Two axes with the same name must have the same size. A mismatch is a compile error.
+- **A tensor can never carry two axes with the same name** — the name *is* the axis's
+  identity, so a duplicate would make every reference ambiguous. `randn([dim, dim])`
+  is an error in plain words, and so is renaming an axis onto an existing name.
+  Square shapes use distinct names and say what they mean:
+  `wq = randn([dimIn, dim])` then `x.dot(wq, over: [dimIn])`.
 
 ### 6.2 Operations align by name
 
