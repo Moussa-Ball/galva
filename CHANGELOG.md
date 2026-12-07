@@ -14,6 +14,26 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Parser: degenerate tokens from unterminated interpolated text panicked the
   span arithmetic. Found by the fuzzer as well.
 
+### Added — the standard library begins (M4)
+
+- `std/nn.gva` — `linear`, weight initializers — and `std/optim.gva` — Adam written
+  in plain Galva, state and all. `examples/mlp-std.gva` trains XOR through them
+  (loss 1.92 → 0.0001), the first program built on the library.
+- SPEC §10 documents the manual training loop as implemented: `backward`, `grad`,
+  `descend`, `detach`, `zerosLike`, `item` — including why `detach` is load-bearing.
+- Regression coverage: `over:` axis names in method calls, detach semantics, and an
+  end-to-end run of the std-library example.
+
+### Fixed — interpreter semantics
+
+- Axis names after `over:` in **method** calls (`x.dot(w, over: [dimIn])`) were
+  evaluated as ordinary variables — undefined-name errors for correct programs.
+  Method calls now desugar to the same syntax-aware path as function calls.
+- `std/optim.gva`'s Adam now detaches its outputs: optimizer arithmetic is tensor
+  arithmetic, and an undetached update chains the autodiff graph through every
+  step — memory grows linearly and backward re-walks the whole history, making
+  training quadratic in the number of steps (800 steps: 69 s → 0.08 s, memory flat).
+
 ### Added — correctness tooling
 
 - Parser fuzzer (`crates/galva-syntax/tests/fuzz.rs`): thousands of token soups,

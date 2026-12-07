@@ -1,0 +1,26 @@
+// galva.optim — optimizers written in Galva itself.
+// Adam: adaptive moments. State lives in plain tensors the caller keeps;
+// there is no hidden global state anywhere.
+
+// One Adam step for one parameter.
+// p: the parameter, m/v: first and second moment tensors (start at zerosLike(p)),
+// lrT: the bias-corrected learning rate for this step.
+// Returns [pNext, mNext, vNext] — assign all three.
+export fn adam(p, m, v, lrT) {
+  g = p.grad
+  beta1 = 0.9
+  beta2 = 0.999
+  eps = 1e-8
+  // Every output is detached: a parameter update is never part of the
+  // autodiff graph. Without detach the graph would chain through every
+  // step — memory grows linearly and each backward walk slows down.
+  mNext = (m * beta1 + g * (1.0 - beta1)).detach()
+  vNext = (v * beta2 + g * g * (1.0 - beta2)).detach()
+  pNext = (p - mNext * lrT / (vNext ** 0.5 + eps)).detach()
+  return [pNext, mNext, vNext]
+}
+
+// Bias-corrected learning rate for a step number — the schedule Adam expects.
+export fn adamLr(lr, step) {
+  return lr * sqrt(1.0 - 0.999 ** step) / (1.0 - 0.9 ** step)
+}

@@ -91,8 +91,15 @@ Progress so far:
   still repetitive: the interpreter's speed caps how much the model can train, and
   greedy decoding amplifies it. The mechanism is proven; quality scales with M5's
   native compiler.
-- Still missing: the library itself — the reusable `Linear`, `Embedding`, attention
-  and `train` constructs in `std/` written in Galva.
+- The library itself has begun: `std/nn.gva` (`linear`, initializers) and
+  `std/optim.gva` (Adam written in plain Galva) — `examples/mlp-std.gva` trains XOR
+  through them exactly like the hand-written version. Building it exposed and fixed
+  two deep bugs: axis names in `over:` were evaluated as variables in method calls
+  (SPEC §6.1 says they are axis positions, always), and optimizer updates that forget
+  `detach` chain the autodiff graph through every step — quadratic cost in the number
+  of steps. `detach` is now specified in SPEC §10 and the library detaches for you.
+- Still missing: the rest of the library — `Embedding`, attention, convolutions,
+  losses beyond cross-entropy, data sources, `train`.
 
 **Exit:** a small GPT trains on a small text corpus and generates text, all in Galva.
 

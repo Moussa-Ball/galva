@@ -262,6 +262,28 @@ for batch, step in data {
 - `grad(f, wrt: params)` exposes gradients directly for custom algorithms.
 - `every N steps { … }` is valid inside a loop that provides a step counter.
 
+### The manual loop — implemented today
+
+Under the high-level sugar, training is ordinary Galva. The pieces that exist now:
+
+```galva
+loss.backward()          // reverse-mode walk: fills .grad on every leaf involved
+w.grad                   // the gradient tensor of w, same shape as w
+w = w.descend(lr)        // one gradient-descent step, returned as a fresh leaf
+t.detach()               // the value without the history — a fresh leaf
+t.zerosLike()            // zeros with the same shape and axes
+t.item()                 // a one-element tensor's number, for generation loops
+```
+
+**`detach` is load-bearing, not optional.** Optimizer arithmetic is tensor arithmetic,
+so an update like `w - lr * m / (sqrt(v) + eps)` builds graph history. If the updated
+parameter is not detached, the next step's forward pass chains into every previous
+step: memory grows linearly with the number of steps and each backward walk re-walks
+the whole history — training cost becomes quadratic. Every optimizer, including the
+ones in `galva.optim`, detaches its outputs. This is the same contract as
+`torch.no_grad` in other frameworks, except in Galva it is written in the open,
+in the library, in plain code.
+
 ## 11. Units of measure
 
 Numbers can carry physical units. Units are checked at compile time: `20ms + 5mV` is an error,

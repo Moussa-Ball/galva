@@ -1,0 +1,25 @@
+// galva.nn — neural network building blocks, written in Galva itself.
+// Nothing here is magic: every construct is plain Galva you can read,
+// copy, and change. That is the language's promise of progressive power.
+//
+// Axis naming conventions (use the same names and the blocks compose):
+//   dimIn   input width of a weight matrix
+//   dim     width of a layer / embedding dimension
+//   tokens  sequence positions
+//   batch   independent examples
+//   hidden  width of a feed-forward expansion
+
+// A linear layer: y = x · w, summing over the shared inner axis.
+// x: [.., dimIn], w: [dimIn, dim]  →  y: [.., dim]
+export fn linear(x, w) {
+  return x.dot(w, over: [dimIn])
+}
+
+// Glorot-style initialization for a weight matrix [dimIn, dim]:
+// scaled so activations keep their variance through the layer.
+// scale = sqrt(2 / (dimIn + dim)) — pass the sizes, get a tensor.
+export fn weights(dimIn, dim, seed) {
+  fanIn = dimIn
+  scale = (2.0 / (fanIn + dim)) ** 0.5
+  return randn([dimIn, dim], seed: seed) * scale
+}

@@ -1,0 +1,59 @@
+// The same XOR proof as learn-xor.gva — but built from the standard
+// library this time. Compare the two files: this is what std/ is for.
+use galva.nn
+use galva.optim
+
+batch = 4
+dimIn = 2
+dim = 8
+classes = 2
+
+// Parameters come from the library's initializer — no magic constants.
+// Names mean things: w1 is [dimIn, dim], so the hidden activations live on
+// `dim` — and w2 reads them there, written with its own explicit names.
+w1 = weights(dimIn, dim, seed: 1)
+w2 = randn([dim, classes], seed: 2) * 0.5
+b1 = zeros([dim])
+b2 = zeros([classes])
+
+inputs = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], axes: [batch, dimIn])
+targets = tensor([0, 1, 1, 0], axes: [batch])
+
+params = [w1, w2, b1, b2]
+ms = []
+vs = []
+for p in params {
+  ms.push(p.zerosLike())
+  vs.push(p.zerosLike())
+}
+
+lr = 0.05
+lossBefore = none
+for step in 1..2000 {
+  h = relu(linear(inputs, w1) + b1)
+  logits = h.dot(w2, over: [dim]) + b2
+  loss = crossEntropy(logits, targets)
+  loss.backward()
+
+  lrT = adamLr(lr, step)
+  updated = []
+  msNext = []
+  vsNext = []
+  for i in 0..len(params) {
+    pNext, mNext, vNext = adam(params[i], ms[i], vs[i], lrT)
+    updated.push(pNext)
+    msNext.push(mNext)
+    vsNext.push(vNext)
+  }
+  w1, w2, b1, b2 = updated
+  params = updated
+  ms = msNext
+  vs = vsNext
+  if step == 1 { lossBefore = loss }
+}
+
+h = relu(linear(inputs, w1) + b1)
+logits = h.dot(w2, over: [dim]) + b2
+lossAfter = crossEntropy(logits, targets)
+print("loss at start: {lossBefore}")
+print("loss at end: {lossAfter}")

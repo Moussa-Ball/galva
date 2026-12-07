@@ -1311,18 +1311,26 @@ impl Interpreter {
             )
         {
             let mut evaluated = Vec::new();
-            let mut failed = false;
-            for arg in args {
-                match self.expr(&arg.value, env) {
-                    Ok(value) => evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value)),
-                    Err(_) => {
-                        // `over: dim` may not evaluate — dim is a name, not a variable.
-                        evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
-                        failed = true;
-                    }
+            for (index, arg) in args.iter().enumerate() {
+                // Axis positions are never evaluated (SPEC §6.1): `over:` always,
+                // shape lists of constructors, `axes:` of tensor().
+                let is_shape_position =
+                    matches!(name.as_str(), "zeros" | "ones" | "randn" | "iota")
+                        && index == 0
+                        && arg.name.is_none()
+                        && matches!(arg.value.kind, ExprKind::List(_));
+                let is_axis_position = arg
+                    .name
+                    .as_ref()
+                    .is_some_and(|n| n.name == "over" || n.name == "axes")
+                    || is_shape_position;
+                if is_axis_position {
+                    evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
+                    continue;
                 }
+                let value = self.expr(&arg.value, env)?;
+                evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
             }
-            let _ = failed;
             if let Some(result) = self.tensor_builtin(name, &evaluated, args, env, span)? {
                 return Ok(result);
             }
@@ -1330,6 +1338,11 @@ impl Interpreter {
         let function = self.expr(callee, env)?;
         let mut evaluated = Vec::new();
         for arg in args {
+            // `over:` is always an axis position (SPEC §6.1) — never evaluated.
+            if arg.name.as_ref().is_some_and(|n| n.name == "over") {
+                evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
+                continue;
+            }
             let value = self.expr(&arg.value, env)?;
             evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
         }
@@ -1626,8 +1639,31 @@ impl Interpreter {
             if let Some(result) = self.tensor_syntax_method(tensor, name, args, env, span)? {
                 return Ok(Some(result));
             }
+            // Axis-carrying operations desugar: `x.dot(w, over: dim)` is exactly
+            // `dot(x, w, over: dim)` — same machinery, same syntax rules.
+            if matches!(
+                name,
+                "dot" | "sum" | "mean" | "softmax" | "gather" | "argmax"
+            ) {
+                let mut evaluated = vec![(None, target.clone())];
+                for arg in args {
+                    if arg.name.as_ref().is_some_and(|n| n.name == "over") {
+                        evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
+                        continue;
+                    }
+                    let value = self.expr(&arg.value, env)?;
+                    evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
+                }
+                if let Some(result) = self.tensor_builtin(name, &evaluated, args, env, span)? {
+                    return Ok(Some(result));
+                }
+            }
             let mut evaluated = Vec::new();
             for arg in args {
+                if arg.name.as_ref().is_some_and(|n| n.name == "over") {
+                    evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
+                    continue;
+                }
                 let value = self.expr(&arg.value, env)?;
                 evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
             }

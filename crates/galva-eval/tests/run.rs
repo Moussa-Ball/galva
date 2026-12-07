@@ -202,3 +202,33 @@ fn value_display_formatting() {
         &["[1, 2]", "{ a: 1 }", "1..5", "none"],
     );
 }
+
+#[test]
+fn over_names_in_method_calls_are_axis_positions() {
+    // dimIn is never defined as a variable — after `over:` a name always
+    // refers to an axis, never to a variable (SPEC §6.1). The method form
+    // `x.dot(w, over: …)` must follow the same rule as the function form.
+    prints(
+        "x = tensor([1, 2, 3], axes: [dimIn: 3])\nw = tensor([1, 1, 1], axes: [dimIn: 3])\ny = x.dot(w, over: [dimIn])\nprint(y)\n",
+        &["6.0000"],
+    );
+    prints(
+        "x = tensor([1, 2, 3], axes: [dimIn: 3])\nw = tensor([1, 1, 1], axes: [dimIn: 3])\ny = dot(x, w, over: [dimIn])\nprint(y)\n",
+        &["6.0000"],
+    );
+}
+
+#[test]
+fn detach_cuts_the_gradient_flow() {
+    // The optimizer contract: a detached tensor is a fresh leaf, so backward
+    // through it never reaches the tensors it was computed from. Without
+    // detach the gradient flows (control); with detach there is nothing.
+    prints(
+        "w = tensor([2.0], axes: [dimIn: 1])\ny = w * 3.0 * 5.0\nz = y.sum(over: [dimIn])\nz.backward()\nprint(w.grad.item())\n",
+        &["15"],
+    );
+    fails(
+        "w = tensor([2.0], axes: [dimIn: 1])\ny = w * 3.0\nz = y.detach() * 5.0\nt = z.sum(over: [dimIn])\nt.backward()\nprint(w.grad)\n",
+        "no gradient",
+    );
+}
