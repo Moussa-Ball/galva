@@ -1,0 +1,64 @@
+// GPT-OSS-20B: mixture-of-experts transformer with sliding-window attention.
+// This file parses today; it runs as the compiler milestones land.
+use galva.nn
+
+config = {
+  layers: 36, experts: 128, expertsPerToken: 4,
+  vocab: 201088, dim: 2880, hidden: 2880,
+  heads: 64, kvHeads: 8, headDim: 64, window: 128,
+}
+
+layer Attention(dim, heads, kvHeads, headDim, window, sliding) {
+  norm    = RMSNorm(dim)
+  qkv     = Linear(dim, (heads + 2 * kvHeads) * headDim)
+  project = Linear(heads * headDim, dim)
+  rope    = Rope.yarn(theta: 150000, scale: 32)
+  sinks   = weights([heads])
+
+  run(x) {
+    q, k, v = qkv(norm(x)).split(
+      q: [kvHeads, heads / kvHeads, headDim],
+      k: [kvHeads, headDim],
+      v: [kvHeads, headDim],
+    )
+    q, k = rope(q, k)
+
+    mask = causal()
+    if sliding { mask = mask.limit(window) }
+
+    return x + project(attention(q, k, v, mask: mask, sinks: sinks))
+  }
+}
+
+layer Experts(dim, hidden, experts, expertsPerToken) {
+  norm   = RMSNorm(dim)
+  router = Linear(dim, experts)
+  up     = Linear(dim, hidden * 2, copies: experts, spread: gpus)
+  down   = Linear(hidden, dim,     copies: experts, spread: gpus)
+
+  run(x) {
+    h    = norm(x)
+    best = router(h).top(expertsPerToken)
+    y    = h -> up.pick(best) -> swiglu(limit: 7) -> down.pick(best)
+    return x + sum(y * softmax(best.scores), over: expertsPerToken)
+  }
+}
+
+model GptOss(config) {
+  embed  = Embedding(config.vocab, config.dim)
+  blocks = repeat config.layers as i {
+    Attention(config, sliding: i % 2 == 0)
+    Experts(config)
+  }
+  norm   = RMSNorm(config.dim)
+  output = Linear(config.dim, config.vocab, bias: false)
+
+  run(tokens) {
+    return tokens -> embed -> blocks -> norm -> output
+  }
+}
+
+gpt = GptOss.load("gpt-oss-20b/")
+for word in gpt.generate("Explain transformers", temperature: 0.7) {
+  print(word)
+}

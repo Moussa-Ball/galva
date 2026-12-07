@@ -1,0 +1,11 @@
+// A custom GPU kernel written in Galva: fused RMS normalization.
+use galva
+
+kernel fastNorm(x: [tokens, dim], scale: [dim]) -> [tokens, dim] {
+  parallel t in tokens {
+    total = sum(d in dim) { x[t, d] ** 2 }
+    for d in dim {
+      out[t, d] = x[t, d] / sqrt(total / dim + 1e-5) * scale[d]
+    }
+  }
+}

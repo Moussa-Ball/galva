@@ -1,0 +1,8 @@
+// The smallest Galva program: train a tiny GPT on text files.
+use galva
+
+model = GPT(vocab: 32000, dim: 512, layers: 8)
+data  = text("corpus/*.txt") -> tokenize("bpe") -> batch(64)
+
+train(model, data, epochs: 3, device: auto)
+print(model.generate("Once upon a time"))

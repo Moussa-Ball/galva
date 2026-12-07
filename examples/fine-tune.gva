@@ -1,0 +1,6 @@
+// Fine-tune an existing model on your own data with LoRA.
+use galva
+
+llama = load("llama-3-8b") -> adapt(lora(rank: 16))
+train(llama, jsonl("support.jsonl"), epochs: 2)
+llama.save("support-model")

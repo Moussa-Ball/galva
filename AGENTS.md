@@ -19,7 +19,7 @@ an expert loses nothing in power or speed.**
 
 Five pillars. Every decision must serve at least one and must not hurt any:
 
-1. **Readable** — syntax a JavaScript developer understands in minutes, simpler than JavaScript.
+1. **Readable** — syntax any developer understands in minutes.
 2. **Safe before running** — shapes, dtypes, devices and units are checked at compile time.
 3. **Fast** — native code on CPU (LLVM) and GPU (CUDA first), whole-model optimization.
 4. **Debuggable learning** — NaN tracing, gradient health, replay of a failing step, `explain`.
@@ -30,10 +30,10 @@ Five pillars. Every decision must serve at least one and must not hurt any:
 
 These are hard rules. Breaking one is a bug, even if everything else works.
 
-1. **One language.** Users write Galva only. No Python bindings, no Python runtime, no
-   embedded scripting language. The compiler and runtime are written in Rust. Talking to the
-   GPU driver through its C ABI (`libcuda`, cuBLAS, cuDNN) is allowed and expected; that is
-   the operating-system boundary, not a binding.
+1. **One language.** Users write Galva only. No bindings to another programming language,
+   no foreign runtime, no embedded scripting language. The compiler and runtime are written
+   in Rust. Talking to the GPU driver through its C ABI (`libcuda`, cuBLAS, cuDNN) is allowed
+   and expected; that is the operating-system boundary, not a binding.
 2. **Truth only.** No invented benchmarks, users, adopters, testimonials, quotes, stars or
    comparisons. A performance claim exists only if a reproducible benchmark in `benches/`
    backs it, with the hardware, versions and command written next to the number. A feature is
@@ -229,21 +229,20 @@ step, so that at any moment it shows exactly what Galva can do today.
 
 ### Design: premium, calm, precise
 
-The site must feel like the best language sites (Rust, Svelte, Linear-grade polish), never
-like a template.
+The site must feel like the finest developer tools on the market — calm, precise,
+crafted — never like a template.
 
 - **Dark-first** with a refined light theme. Deep near-black background, one electric accent
   (the "galvanic spark", a cyan-to-violet range), neutral greys with real contrast.
 - **Typography**: one excellent sans-serif for text, one monospace for code, a strict type
   scale, generous line height, comfortable line length (60–75 characters).
 - **Code is the hero**: beautiful syntax highlighting with a custom Galva grammar (TextMate
-  grammar shared with `editors/vscode/`), copy buttons, tabs for "Galva vs PyTorch" where the
-  comparison is fair and accurate.
+  grammar shared with `editors/vscode/`), copy buttons.
 - **Motion**: subtle and purposeful (a spark or signal travelling along a neuron in the hero,
   soft transitions). Respect `prefers-reduced-motion`.
 - **Accessibility**: WCAG 2.2 AA minimum, keyboard navigation, visible focus, alt text,
   semantic HTML.
-- **Performance budget**: zero client JavaScript by default (Astro islands only when needed),
+- **Performance budget**: no client-side scripts by default (Astro islands only when needed),
   Lighthouse ≥ 95 on every category for landing and docs, self-hosted fonts, optimized images.
 - Design tokens (colors, spacing, radii, type scale) live in one place and are reused. No
   ad-hoc values.
@@ -252,9 +251,9 @@ like a template.
 
 Read `SPEC.md` §1 (design principles) before any syntax change. In short:
 
-- **Simpler than JavaScript.** If a JavaScript developer would hesitate, redesign. Prefer
-  words (`and`, `or`, `not`, `run`, `every`, `when`) over symbols. No `this`, no `new`, no
-  semicolons, no `undefined`.
+- **As simple as possible.** If a developer coming from the web would hesitate, redesign.
+  Prefer words (`and`, `or`, `not`, `run`, `every`, `when`) over symbols. No `this`, no `new`,
+  no semicolons, no `undefined`.
 - **One obvious way.** Do not add a second syntax for something that already has one.
 - **Names over positions.** Axes, arguments and options are named. No negative indices into
   shapes, no magic dimension numbers.

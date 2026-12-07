@@ -1,0 +1,20 @@
+// Spiking neural network: leaky integrate-and-fire neurons with STDP learning.
+use galva.brain
+
+neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+
+brain = network(excitatory: LIF * 800, inhibitory: LIF(tau: 10ms) * 200)
+brain.connect(excitatory, inhibitory, chance: 10%, weight: 0.5mV, learning: stdp())
+brain.simulate(1s, step: 0.1ms, record: [spikes])

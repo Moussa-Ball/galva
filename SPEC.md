@@ -10,13 +10,13 @@ follow it. Changes to it require an Architecture Decision Record (`docs/adr/`).
 
 ## 1. Design principles
 
-1. **Simpler than JavaScript, familiar to JavaScript developers.** Braces, dot calls, `//`
-   comments and objects look familiar. Everything that traps people in JavaScript is gone:
-   no `this`, no `new`, no `var`/`let`/`const` choice for ordinary variables, no `undefined`,
-   no implicit coercion, no semicolons.
+1. **Instantly familiar, and simpler than what developers know.** Braces, dot calls, `//`
+   comments and objects feel natural to anyone who has written software for the web.
+   The classic traps are gone: no `this`, no `new`, no keyword choice for ordinary variables,
+   no `undefined`, no implicit coercion, no semicolons.
 2. **Words over symbols.** `and`, `or`, `not`, `run`, `every`, `when`, `repeat`.
 3. **Names over positions.** Tensor axes, arguments and options are named. Users never write
-   negative axis numbers, `view(-1, …)`, `permute` or `[..., ::2]`.
+   negative axis numbers or positional reshaping incantations.
 4. **Check before running.** Types, tensor shapes, dtypes, units and devices are verified at
    compile time. Runtime checks exist only where the information truly is dynamic.
 5. **Progressive power.** A beginner writes five lines. An expert writes kernels. Every
@@ -48,11 +48,14 @@ Everything specific to Galva comes down to three rules. A user who knows them kn
 Reserved keywords:
 
 ```
-fn layer model neuron network agent kernel use export const
+fn layer model neuron agent kernel use export const
 if else for in while repeat as break continue return
 run every when each parallel
 and or not true false none
 ```
+
+`network` is deliberately **not** a keyword: it is an ordinary standard-library function
+(see §12), so user code may define its own networks under that name.
 
 ### Literals
 

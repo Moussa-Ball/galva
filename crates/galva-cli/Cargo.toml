@@ -1,0 +1,16 @@
+[package]
+name = "galva-cli"
+description = "The `galva` command line tool"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "galva"
+path = "src/main.rs"
+
+[dependencies]
+galva-diagnostics = { path = "../galva-diagnostics" }
+galva-syntax = { path = "../galva-syntax" }

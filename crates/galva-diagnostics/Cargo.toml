@@ -1,0 +1,10 @@
+[package]
+name = "galva-diagnostics"
+description = "Human-friendly compiler diagnostics for the Galva language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

@@ -1,0 +1,12 @@
+// A robot arm learning to reach a target in simulation.
+use galva.robotics
+
+agent Arm {
+  sense joints: [6] rad, camera: [480, 640, 3]
+  act   torque: [6] Nm, between: -5Nm..5Nm
+  brain = Transformer(dim: 256, layers: 4)
+
+  every 10ms { act(brain(sense)) }
+}
+
+train(Arm, in: Simulation("arm.urdf"), method: PPO, reward: reachTarget)

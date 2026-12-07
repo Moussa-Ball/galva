@@ -5,9 +5,9 @@
 
 ## Context
 
-Galva targets developers coming from the web (JavaScript, PHP) as well as machine-learning
-experts. Existing frameworks are hard to read mainly because of positional tensor
-manipulation (`view`, `permute`, negative axes, index slicing) and object-oriented plumbing
+Galva targets developers coming from the web as well as machine-learning experts.
+Existing tools are hard to read mainly because of positional tensor manipulation
+(reshaping, reordering, negative axes, index slicing) and object-oriented plumbing
 (`self`, constructors, device arguments).
 
 ## Decision
@@ -23,9 +23,10 @@ manipulation (`view`, `permute`, negative axes, index slicing) and object-orient
 
 ## Alternatives considered
 
-- **Copy JavaScript/TypeScript syntax**: familiar, but imports its traps (`this`, coercion,
-  `let`/`const`/`var`, ASI) and offers nothing for tensors.
-- **Python-like indentation syntax**: readable, but less familiar to the target audience and
+- **Copy an existing mainstream scripting syntax**: familiar, but imports its traps
+  (`this`, coercion, several variable keywords, automatic semicolon insertion) and offers
+  nothing for tensors.
+- **Indentation-based syntax**: readable, but less familiar to the target audience and
   fragile for copy-pasted code.
 - **Positional shapes with optional names**: two ways to do one thing; positional code remains
   the common case and keeps the readability problem.

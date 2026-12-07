@@ -3,7 +3,7 @@
 # Galva
 
 **The programming language for artificial intelligence.**
-Readable like JavaScript. Checked before it runs. Native on CPU and GPU.
+Reads like a thought. Checked before it runs. Native on every machine.
 
 [Specification](SPEC.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
@@ -15,20 +15,19 @@ Readable like JavaScript. Checked before it runs. Native on CPU and GPU.
 
 ## Why Galva
 
-Modern AI is built on frameworks that were never designed to be read. A transformer that fits
-on one page as an idea becomes hundreds of lines of reshapes, index arithmetic and device
-plumbing, and shape errors appear only after hours of training.
+Artificial intelligence should be written the way it is thought. A transformer is a simple
+idea — yet today it takes hundreds of lines of reshapes, index arithmetic and device plumbing
+to express one, and a shape mistake is discovered only after hours of training.
 
 Galva is a language made only for AI:
 
-- **Readable.** Familiar to any web developer, simpler than JavaScript. No `this`, no `new`,
-  no semicolons, no `view(-1, …)`.
+- **Readable.** Instantly familiar to any developer. No `this`, no `new`, no semicolons,
+  nothing to memorise.
 - **Safe before running.** Tensor axes have names. Shapes, dtypes, units and devices are
-  checked at compile time.
-- **Native.** Compiled to native code for CPU (LLVM) and GPU (CUDA first), with
-  whole-model optimization.
+  checked at compile time — before a single minute of computation is spent.
+- **Native.** Compiled ahead of time for CPU and GPU, with whole-model optimization.
 - **Debuggable learning.** Find the first NaN, watch gradient health, replay a failing step,
-  and `explain` any model in plain English.
+  and `explain` any model in plain words.
 - **Complete.** Text, vision, audio, video, robotics, reinforcement learning, classical
   machine learning and spiking neurons, in one grammar.
 
@@ -65,13 +64,17 @@ layer Experts(dim, hidden, experts, expertsPerToken) {
 | Path | Content |
 |---|---|
 | `SPEC.md` | The language specification |
-| `crates/` | Compiler, runtime and tools, written in Rust |
+| `crates/` | Compiler, runtime and tools |
 | `std/` | Standard library, written in Galva |
 | `examples/` | Runnable examples |
 | `website/` | Website and documentation (English and French) |
 | `docs/adr/` | Architecture Decision Records |
 
+## Creator
+
+Galva is created and led by [Moussa Ball](https://www.linkedin.com/in/moussa-ball/).
+
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+Open source, licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT), at your option.

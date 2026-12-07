@@ -1,0 +1,14 @@
+[package]
+name = "galva-syntax"
+description = "Lexer, parser and syntax tree for the Galva language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+galva-diagnostics = { path = "../galva-diagnostics" }
+
+[dev-dependencies]
+insta = { version = "1", features = ["filters"] }

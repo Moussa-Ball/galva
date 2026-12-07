@@ -1,0 +1,8 @@
+// Image classification pipeline.
+use galva.vision
+
+data  = images("pets/") -> resize(224) -> batch(32)
+model = ViT(patch: 16, dim: 768, layers: 12, classes: 2)
+
+train(model, data, epochs: 10, device: auto)
+print(model.predict(images("cat.jpg")))
