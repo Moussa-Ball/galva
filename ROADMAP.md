@@ -157,9 +157,16 @@ each validated by parity against the interpreter:
    loop carried the win, bit-exact. Compiler-level IR fusion (the tensor IR
    of decision 2, cross-op fusion, memory planning) remains untouched — the
    compiled pipeline is still direct AST→LLVM without the IR.
-9. Next: the compiled subset is narrower than the interpreter — remaining
-   measured gaps: closures and anonymous functions, object literals, nested
-   lists. Done since the audit: break/continue, repeat, const, none/`??`,
+9. Next: the compiled subset is narrower than the interpreter — the
+   remaining measured gaps are now **layers (ADR 0004 written, oracle
+   golden-tested) and closures**. Done since the audit: object literals,
+   nested lists depth-two (self-describing runtime lists — the element tag
+   is adopted at first push, drops recurse; memory-flat under stress),
+   printing whole lists byte-exact, tensor comparisons in both engines
+   (mask tensors, 1.0/0.0, no gradient — SPEC §6.2 carries the convention),
+   the `weights` constructor bit-exact (plus a real divergence fixed:
+   compiled `randn` defaulted to seed 0, the oracle uses 42),
+   break/continue, repeat, const, none/`??`,
    single-expression functions, lists of strings with iteration, indexing,
    destructuring and concatenation (the runtime element flag became a type
    tag — backwards compatible, memory-flat under stress). Details: const
