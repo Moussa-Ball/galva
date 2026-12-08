@@ -593,3 +593,77 @@ export!(galva_rt_list_len(handle: *const ListHandle) -> c_longlong = {
     let list = unsafe { read_list(handle) };
     list.borrow().elems.len() as c_longlong
 });
+
+// ---------------------------------------------------------------------------
+// strings — M5 slice 6
+// ---------------------------------------------------------------------------
+//
+// Strings are immutable reference values — Rc<String>, the same handle
+// discipline as tensors and lists. Formatting mirrors the scalar print
+// rules exactly, because interpolation renders values the way print does.
+
+type StrHandle = Rc<String>;
+
+unsafe fn read_str<'a>(handle: *const StrHandle) -> &'a StrHandle {
+    // SAFETY: same contract as every runtime handle — produced here, valid
+    // until galva_rt_str_drop, never used after.
+    unsafe { &*handle }
+}
+
+fn wrap_str(text: StrHandle) -> *mut StrHandle {
+    Box::into_raw(Box::new(text))
+}
+
+export!(galva_rt_str_new(bytes: *const c_char, len: c_longlong) -> *mut StrHandle = {
+    if bytes.is_null() || len < 0 {
+        fatal("string creation received a bad buffer");
+    }
+    // SAFETY: the compiler passes a static byte string of exactly len bytes.
+    let slice = unsafe { std::slice::from_raw_parts(bytes as *const u8, len as usize) };
+    let text = String::from_utf8_lossy(slice).into_owned();
+    wrap_str(Rc::new(text))
+});
+
+export!(galva_rt_str_clone(handle: *const StrHandle) -> *mut StrHandle = {
+    wrap_str(unsafe { read_str(handle) }.clone())
+});
+
+export!(galva_rt_str_drop(handle: *mut StrHandle) -> i32 = {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: produced by wrap_str exactly once per live handle.
+    drop(unsafe { Box::from_raw(handle) });
+    0
+});
+
+export!(galva_rt_str_print(handle: *const StrHandle) -> i32 = {
+    println!("{}", unsafe { read_str(handle) }.as_str());
+    0
+});
+
+export!(galva_rt_str_concat(a: *const StrHandle, b: *const StrHandle) -> *mut StrHandle = {
+    let mut out = unsafe { read_str(a) }.as_str().to_string();
+    out.push_str(unsafe { read_str(b) }.as_str());
+    wrap_str(Rc::new(out))
+});
+
+fn fmt_float(v: f64) -> String {
+    let mut text = format!("{v}");
+    if text == "-0" {
+        text = "0".to_string();
+    }
+    text
+}
+
+export!(galva_rt_str_from_i64(v: c_longlong) -> *mut StrHandle = {
+    wrap_str(Rc::new(format!("{v}")))
+});
+
+export!(galva_rt_str_from_f64(v: c_double) -> *mut StrHandle = {
+    wrap_str(Rc::new(fmt_float(v)))
+});
+
+export!(galva_rt_str_from_bool(v: c_longlong) -> *mut StrHandle = {
+    wrap_str(Rc::new(if v != 0 { "true" } else { "false" }.to_string()))
+});

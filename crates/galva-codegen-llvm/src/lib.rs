@@ -30,6 +30,8 @@ enum ScalarTy {
     ListFloat,
     ListBool,
     ListEmpty,
+    /// An immutable reference-counted string (M5 slice 6).
+    Text,
 }
 
 impl ScalarTy {
@@ -69,7 +71,7 @@ impl ScalarTy {
     /// Whether the handle passes through the runtime's drop with ownership —
     /// tensors and every list are reference-counted runtime objects.
     fn is_runtime_object(self) -> bool {
-        matches!(self, ScalarTy::Tensor) || self.is_list()
+        matches!(self, ScalarTy::Tensor | ScalarTy::Text) || self.is_list()
     }
 }
 
@@ -86,6 +88,8 @@ enum Val<'ctx> {
     /// exactly once like tensors. The list's own ScalarTy travels with the
     /// value (its element type is encoded in it) — no side tables.
     List(PointerValue<'ctx>, ScalarTy),
+    /// An owned string handle — cloned on load, dropped exactly once.
+    Text(PointerValue<'ctx>),
 }
 
 /// A construct outside the compiled subset — reported with what is missing.
@@ -425,6 +429,33 @@ impl<'ctx> Compiler<'ctx> {
             i64t.fn_type(&[ptr.into()], false),
             None,
         );
+
+        // Strings — immutable reference values (M5 slice 6).
+        self.module.add_function(
+            "galva_rt_str_new",
+            ptr.fn_type(&[ptr.into(), i64t.into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_str_clone", ptr.fn_type(&[ptr.into()], false), None);
+        self.module
+            .add_function("galva_rt_str_drop", i64t.fn_type(&[ptr.into()], false), None);
+        self.module
+            .add_function("galva_rt_str_print", i64t.fn_type(&[ptr.into()], false), None);
+        self.module.add_function(
+            "galva_rt_str_concat",
+            ptr.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_str_from_i64", ptr.fn_type(&[i64t.into()], false), None);
+        self.module.add_function(
+            "galva_rt_str_from_f64",
+            ptr.fn_type(&[self.context.f64_type().into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_str_from_bool", ptr.fn_type(&[i64t.into()], false), None);
     }
 
     /// Drop every tensor slot of the current function — end-of-scope and
@@ -665,6 +696,8 @@ impl<'ctx> Compiler<'ctx> {
                     .into_pointer_value();
                 if ty == ScalarTy::Tensor {
                     self.emit_drop(handle)?;
+                } else if ty == ScalarTy::Text {
+                    self.emit_drop_str(handle)?;
                 } else {
                     self.emit_drop_list(handle, ty)?;
                 }
@@ -736,6 +769,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Bool(_) => ScalarTy::Bool,
                     Val::Tensor(_) => ScalarTy::Tensor,
                     Val::List(_, lty) => lty,
+                    Val::Text(_) => ScalarTy::Text,
                 };
                 // `preexisting` distinguishes reassignment from first assignment:
                 // only a reassignment drops the slot's previous tensor handle —
@@ -805,6 +839,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Float(f) => f.into(),
                     Val::Tensor(p) => p.into(),
                     Val::List(p, _) => p.into(),
+                    Val::Text(p) => p.into(),
                 };
                 // Reassignment: the slot's previous runtime-object handle is
                 // dropped — the ownership discipline that keeps loops flat.
@@ -822,6 +857,8 @@ impl<'ctx> Compiler<'ctx> {
                         .into_pointer_value();
                     if ty == ScalarTy::Tensor {
                         self.emit_drop(old)?;
+                    } else if ty == ScalarTy::Text {
+                        self.emit_drop_str(old)?;
                     } else {
                         self.emit_drop_list(old, ty)?;
                     }
@@ -849,6 +886,7 @@ impl<'ctx> Compiler<'ctx> {
                             Val::Bool(_) => ScalarTy::Bool,
                             Val::Tensor(_) => ScalarTy::Tensor,
                             Val::List(_, lty) => lty,
+                            Val::Text(_) => ScalarTy::Text,
                         };
                         self.record_return_type(ty)?;
                         self.marshal_out(v)?
@@ -1118,6 +1156,14 @@ impl<'ctx> Compiler<'ctx> {
                     name,
                 )
                 .map(|v| Val::Tensor(v.into_pointer_value())),
+            ScalarTy::Text => self
+                .builder
+                .build_load(
+                    self.context.ptr_type(inkwell::AddressSpace::default()),
+                    *slot,
+                    name,
+                )
+                .map(|v| Val::Text(v.into_pointer_value())),
             other if other.is_list() => self
                 .builder
                 .build_load(
@@ -1135,6 +1181,9 @@ impl<'ctx> Compiler<'ctx> {
             (_, Ok(Val::List(p, lty))) if ty.is_list() => self
                 .rt_call_tensor("galva_rt_list_clone", &[p.into()])
                 .map(|c| Val::List(c, lty)),
+            (ScalarTy::Text, Ok(Val::Text(p))) => self
+                .rt_call_tensor("galva_rt_str_clone", &[p.into()])
+                .map(Val::Text),
             (_, other) => other.map_err(|e| CompileError(format!("builder error: {e}"))),
         };
         loaded.map_err(|e| CompileError(format!("builder error: {e}")))
@@ -1150,6 +1199,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(_) => err("expected an integer here, found a float"),
             Val::Tensor(_) => err("expected an integer here, found a tensor"),
             Val::List(_, _) => err("expected an integer here, found a list"),
+            Val::Text(_) => err("expected an integer here, found a string"),
         }
     }
 
@@ -1169,6 +1219,9 @@ impl<'ctx> Compiler<'ctx> {
             ),
             Val::List(_, _) => err(
                 "expected true or false here, but found a list — Galva does not guess truthiness",
+            ),
+            Val::Text(_) => err(
+                "expected true or false here, but found a string — Galva does not guess truthiness",
             ),
         }
     }
@@ -1244,6 +1297,9 @@ impl<'ctx> Compiler<'ctx> {
                     (UnOp::Neg, Val::List(_, _)) => {
                         err("negating a list is not in the compiled subset")
                     }
+                    (UnOp::Neg, Val::Text(_)) => {
+                        err("negating a string is not in the compiled subset")
+                    }
                 }
             }
             ExprKind::Binary { op, left, right } => {
@@ -1312,6 +1368,8 @@ impl<'ctx> Compiler<'ctx> {
                 err("only direct function calls compile for now")
             }
             ExprKind::Member { object, name } => self.tensor_member(object, &name.name),
+            ExprKind::Text(text) => self.text_literal(text),
+            ExprKind::TextInterp(parts) => self.text_interp(parts),
             ExprKind::List(entries) => self.list_literal(entries),
             ExprKind::Index { object, indices } => self.list_index(object, indices),
             other => err(format!(
@@ -1385,6 +1443,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(f) => self.rt_call_tensor("galva_rt_scalar", &[f.into()]),
             Val::Bool(_) => err("a boolean cannot become a tensor"),
             Val::List(_, _) => err("a list cannot become a tensor"),
+            Val::Text(_) => err("a string cannot become a tensor"),
         }
     }
 
@@ -1630,6 +1689,10 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ml")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
+            Val::Text(p) => self
+                .builder
+                .build_ptr_to_int(p, self.i64(), "ms")
+                .map_err(|e| CompileError(format!("builder error: {e}"))),
         }
     }
 
@@ -1654,6 +1717,14 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::Tensor(
                     self.builder
                         .build_int_to_ptr(word, ptr_ty, "ut")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                ))
+            }
+            ScalarTy::Text => {
+                let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+                Ok(Val::Text(
+                    self.builder
+                        .build_int_to_ptr(word, ptr_ty, "us")
                         .map_err(|e| CompileError(format!("builder error: {e}")))?,
                 ))
             }
@@ -1706,6 +1777,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::List(_, lty) => *lty,
+                Val::Text(_) => ScalarTy::Text,
             })
             .collect();
         let key = (name.to_string(), types.clone());
@@ -1862,6 +1934,7 @@ impl<'ctx> Compiler<'ctx> {
                     ScalarTy::ListFloat => "F",
                     ScalarTy::ListBool => "B",
                     ScalarTy::ListEmpty => "E",
+                    ScalarTy::Text => "s",
                 })
                 .collect::<String>()
         );
@@ -1898,6 +1971,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(v) => v.into(),
                 Val::Tensor(v) => v.into(),
                 Val::List(v, _) => v.into(),
+                Val::Text(v) => v.into(),
             };
             self.builder
                 .build_store(slot, stored)
@@ -1917,6 +1991,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::List(_, lty) => lty,
+                Val::Text(_) => ScalarTy::Text,
             };
             let slot = self.alloca(&param.name.name, ty);
             let stored: inkwell::values::BasicValueEnum = match v {
@@ -1924,6 +1999,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
                 Val::List(x, _) => x.into(),
+                Val::Text(x) => x.into(),
             };
             self.builder
                 .build_store(slot, stored)
@@ -2674,6 +2750,118 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// Drop a string handle.
+    fn emit_drop_str(&self, handle: PointerValue<'ctx>) -> Result<(), CompileError> {
+        let function = self
+            .module
+            .get_function("galva_rt_str_drop")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(function, &[handle.into()], "sdrop")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        Ok(())
+    }
+
+    /// A string literal — static bytes copied into a runtime handle.
+    fn text_literal(&mut self, text: &str) -> Result<Val<'ctx>, CompileError> {
+        let bytes = self
+            .builder
+            .build_global_string_ptr(text, "strlit")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let len = self.i64().const_int(text.len() as u64, false);
+        let function = self
+            .module
+            .get_function("galva_rt_str_new")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(function, &[bytes.as_pointer_value().into(), len.into()], "snew")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        match call.try_as_basic_value() {
+            either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
+                Ok(Val::Text(p))
+            }
+            _ => err("string creation did not return a handle — internal error"),
+        }
+    }
+
+    /// One value rendered as a string handle — the print formatting rules.
+    fn str_from_value(&mut self, v: Val<'ctx>) -> Result<PointerValue<'ctx>, CompileError> {
+        let (name, arg): (&str, inkwell::values::BasicValueEnum) = match v {
+            Val::Int(i) => ("galva_rt_str_from_i64", i.into()),
+            Val::Bool(i) => ("galva_rt_str_from_bool", i.into()),
+            Val::Float(f) => ("galva_rt_str_from_f64", f.into()),
+            Val::Tensor(_) => {
+                return err("interpolating a tensor is not in the compiled subset yet")
+            }
+            Val::List(_, _) => {
+                return err("interpolating a list is not in the compiled subset yet")
+            }
+            Val::Text(p) => return Ok(p),
+        };
+        if let Val::Tensor(p) = v {
+            self.emit_drop(p)?;
+        }
+        let function = self
+            .module
+            .get_function(name)
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(function, &[arg.into()], "sfrom")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        match call.try_as_basic_value() {
+            either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => Ok(p),
+            _ => err("string conversion did not return a handle — internal error"),
+        }
+    }
+
+    /// Interpolation: `"step {step}"` — concat of literal parts and rendered
+    /// expressions, left to right, each intermediate handle dropped exactly once.
+    fn text_interp(
+        &mut self,
+        parts: &[galva_syntax::ast::InterpPart],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let concat = self
+            .module
+            .get_function("galva_rt_str_concat")
+            .expect("declared in the runtime");
+        let mut acc: Option<PointerValue<'ctx>> = None;
+        for part in parts {
+            let piece = match part {
+                galva_syntax::ast::InterpPart::Text(text) => {
+                    let Val::Text(p) = self.text_literal(text)? else {
+                        return err("internal: text literal is not text");
+                    };
+                    p
+                }
+                galva_syntax::ast::InterpPart::Expr(e) => {
+                    let v = self.expr(e)?;
+                    self.str_from_value(v)?
+                }
+            };
+            acc = Some(match acc {
+                None => piece,
+                Some(prev) => {
+                    let call = self
+                        .builder
+                        .build_call(concat, &[prev.into(), piece.into()], "scat")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    self.emit_drop_str(prev)?;
+                    self.emit_drop_str(piece)?;
+                    match call.try_as_basic_value() {
+                        either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => p,
+                        _ => return err("concat did not return a handle — internal error"),
+                    }
+                }
+            });
+        }
+        match acc {
+            Some(p) => Ok(Val::Text(p)),
+            None => self.text_literal(""),
+        }
+    }
+
     /// A list literal: `[]` starts untyped, `[a, b]` types from its first
     /// element — homogeneous, mismatch is a compile error in words.
     fn list_literal(
@@ -2747,6 +2935,7 @@ impl<'ctx> Compiler<'ctx> {
         match v {
             Val::Tensor(p) => self.emit_drop(p),
             Val::List(p, lty) => self.emit_drop_list(p, lty),
+            Val::Text(p) => self.emit_drop_str(p),
             _ => Ok(()),
         }
     }
