@@ -115,6 +115,24 @@ impl ScalarTy {
         }
     }
 
+    /// The printer's element kind: 0 int, 1 float, 2 bool, 3 tensor, 4 text
+    /// — a nested list of kind k is 10 + k, so depth-two printing recurses.
+    fn print_kind(self) -> u64 {
+        match self {
+            ScalarTy::ListInt => 0,
+            ScalarTy::ListFloat => 1,
+            ScalarTy::ListBool => 2,
+            ScalarTy::ListTensor => 3,
+            ScalarTy::ListText => 4,
+            ScalarTy::ListListInt => 10,
+            ScalarTy::ListListFloat => 11,
+            ScalarTy::ListListBool => 12,
+            ScalarTy::ListListTensor => 13,
+            ScalarTy::ListListText => 14,
+            _ => 0,
+        }
+    }
+
     /// Whether the handle passes through the runtime's drop with ownership —
     /// tensors and every list are reference-counted runtime objects.
     fn is_runtime_object(self) -> bool {
@@ -489,6 +507,11 @@ impl<'ctx> Compiler<'ctx> {
         self.module.add_function(
             "galva_rt_print_cstr",
             i64t.fn_type(&[i8_ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_print_list",
+            i64t.fn_type(&[ptr.into(), i64t.into()], false),
             None,
         );
 
@@ -4692,10 +4715,16 @@ impl<'ctx> Compiler<'ctx> {
                     .build_call(function, &[v.into()], "printf64")
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
             }
-            Val::List(_, _) => {
-                return err(
-                    "printing a list is not in the compiled subset yet — print its elements",
-                );
+            Val::List(p, lty) => {
+                let kind = self.i64().const_int(lty.print_kind(), false);
+                let function = self
+                    .module
+                    .get_function("galva_rt_print_list")
+                    .expect("declared in the runtime");
+                self.builder
+                    .build_call(function, &[p.into(), kind.into()], "lprint")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.emit_drop_list(p, lty)?;
             }
             Val::Tensor(_) => unreachable!("tensors are handled before this match"),
             Val::Bool(v) => {

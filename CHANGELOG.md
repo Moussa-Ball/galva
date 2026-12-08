@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — printing lists in the compiled subset
+
+- **`print` handles whole lists** in the oracle's exact `[a, b]` format —
+  ints, floats (including the `-0` correction), bools, strings, tensors
+  inline, and depth-two nesting. The element kind travels as compile-time
+  knowledge, nested kinds encoded as 10 + inner kind so the printer
+  recurses. Byte-exact probe, parity test in the suite.
+
 ### Added — nested lists in the compiled subset
 
 - **Lists of lists compile** — `[[1, 2], [3, 4, 5]]`, pushing typed lists,

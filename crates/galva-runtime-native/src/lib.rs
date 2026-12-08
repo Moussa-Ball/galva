@@ -322,6 +322,53 @@ export!(galva_rt_from_data(names: *const c_char, sizes: *const c_longlong, count
 
 // Print an f64 with Rust's own Display formatting — shortest round-trip,
 // exactly what the interpreter prints.
+// Lists print in the oracle's `[a, b]` format. The element kind comes from
+// compile-time knowledge the runtime cannot recover: 0 int, 1 float
+// (bit-cast in the word), 2 bool, 3 tensor, 4 text — and a nested list of
+// kind k is 10 + k, so depth-two printing recurses with kind − 10.
+fn format_tensor_inline(t: &Tensor) -> String {
+    if t.data.len() == 1 {
+        format!("{:.4}", t.data[0])
+    } else {
+        let preview: Vec<String> = t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
+        format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
+    }
+}
+
+fn format_list_elems(list: &ListHandle, kind: c_longlong) -> String {
+    let borrowed = list.borrow();
+    let mut parts = Vec::with_capacity(borrowed.elems.len());
+    for word in &borrowed.elems {
+        let part = if kind >= 10 {
+            let inner = unsafe { read_list(*word as *const ListHandle) };
+            format!("[{}]", format_list_elems(inner, kind - 10))
+        } else {
+            match kind {
+                0 => format!("{word}"),
+                1 => {
+                    let mut text = format!("{}", f64::from_bits(*word as u64));
+                    if text == "-0" {
+                        text = "0".to_string();
+                    }
+                    text
+                }
+                2 => format!("{}", *word != 0),
+                3 => format_tensor_inline(unsafe { read(*word as *const Handle) }),
+                4 => unsafe { read_str(*word as *const StrHandle) }.to_string(),
+                _ => fatal("a list element kind the printer does not know"),
+            }
+        };
+        parts.push(part);
+    }
+    parts.join(", ")
+}
+
+export!(galva_rt_print_list(handle: *const ListHandle, kind: c_longlong) -> i32 = {
+    let list = unsafe { read_list(handle) };
+    println!("[{}]", format_list_elems(list, kind));
+    0
+});
+
 export!(galva_rt_print_f64(v: c_double) -> i32 = {
     let mut text = format!("{v}");
     if text == "-0" {

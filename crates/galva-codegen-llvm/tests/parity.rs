@@ -745,3 +745,12 @@ fn nested_lists_parity() {
         "1\n5\n30\n20\n3\n",
     );
 }
+
+#[test]
+fn print_lists_parity() {
+    assert_output(
+        "print-lists",
+        "print([1, 2, 3])\nprint([1.5, -0.0, 2.25])\nprint([true, false])\nprint([[1, 2], [3]])\nprint([])\n",
+        "[1, 2, 3]\n[1.5, 0, 2.25]\n[true, false]\n[[1, 2], [3]]\n[]\n",
+    );
+}
