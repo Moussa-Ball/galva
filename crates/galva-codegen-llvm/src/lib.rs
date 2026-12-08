@@ -109,6 +109,11 @@ struct Compiler<'ctx> {
     ret_types: HashMap<(String, Vec<ScalarTy>), ScalarTy>,
     /// The specialization stack being compiled, with return types so far.
     compiling: Vec<(String, Vec<ScalarTy>)>,
+    /// Top-level variables as real LLVM globals — functions read them (and
+    /// write through, the evaluator's nearest-binding rule) no matter which
+    /// frame they execute in. Registered in `slots` too while main compiles,
+    /// so reassignment and end-of-main drops treat them uniformly.
+    globals: HashMap<String, (PointerValue<'ctx>, ScalarTy)>,
     /// Variables of the current function: name → stack slot.
     slots: HashMap<String, (PointerValue<'ctx>, ScalarTy)>,
     /// Lexical scopes: names created in each block level, innermost last.
@@ -127,6 +132,7 @@ impl<'ctx> Compiler<'ctx> {
             specializations: HashMap::new(),
             ret_types: HashMap::new(),
             compiling: Vec::new(),
+            globals: HashMap::new(),
             slots: HashMap::new(),
             scopes: Vec::new(),
         }
@@ -574,6 +580,13 @@ impl<'ctx> Compiler<'ctx> {
                 // `preexisting` distinguishes reassignment from first assignment:
                 // only a reassignment drops the slot's previous tensor handle —
                 // a fresh alloca holds garbage that must never be dropped.
+                //
+                // Where the variable lives: the nearest existing binding is
+                // written (the evaluator's rule) — a local slot if one exists,
+                // else the global of the same name if there is one. First
+                // assignments at the top level create globals, visible from
+                // every function; first assignments anywhere else are local.
+                let at_top_level = self.compiling.is_empty() && self.scopes.is_empty();
                 let (slot, preexisting) = match self.slots.get(name) {
                     Some((slot, existing)) => {
                         if *existing != ty {
@@ -584,10 +597,29 @@ impl<'ctx> Compiler<'ctx> {
                         (*slot, true)
                     }
                     None => {
-                        if let Some(scope) = self.scopes.last_mut() {
-                            scope.push(name.clone());
+                        if let Some((gslot, existing)) = self.globals.get(name) {
+                            if *existing != ty {
+                                return err(format!(
+                                    "`{name}` changes type — a variable keeps one type in the compiled subset"
+                                ));
+                            }
+                            // Writing through to the global — inside a function
+                            // the slot is not in `slots`, so register it for
+                            // the store path below without owning it.
+                            (*gslot, true)
+                        } else if at_top_level {
+                            let gslot = self.create_global(name, ty);
+                            self.globals.insert(name.clone(), (gslot, ty));
+                            // Track in slots as well: main's end-of-frame drop
+                            // covers tensor globals uniformly.
+                            self.slots.insert(name.clone(), (gslot, ty));
+                            (gslot, false)
+                        } else {
+                            if let Some(scope) = self.scopes.last_mut() {
+                                scope.push(name.clone());
+                            }
+                            (self.alloca(name, ty), false)
                         }
-                        (self.alloca(name, ty), false)
                     }
                 };
                 let raw: inkwell::values::BasicValueEnum = match v {
@@ -598,11 +630,8 @@ impl<'ctx> Compiler<'ctx> {
                 // Reassignment: the slot's previous tensor handle is dropped —
                 // the ownership discipline that keeps loops flat in memory.
                 if ty == ScalarTy::Tensor && preexisting {
-                    let (slot, _) = self
-                        .slots
-                        .get(name)
-                        .expect("a preexisting variable always has its slot");
-                    let slot = *slot;
+                    // The slot was resolved above — local or global, it is the
+                    // binding being reassigned and its previous handle dies.
                     let old = self
                         .builder
                         .build_load(
@@ -831,11 +860,49 @@ impl<'ctx> Compiler<'ctx> {
         Ok(())
     }
 
+    /// A module-level mutable cell for a top-level variable — visible from
+    /// every function, zero-initialized until the first assignment runs.
+    fn create_global(&mut self, name: &str, ty: ScalarTy) -> PointerValue<'ctx> {
+        let llvm_ty: inkwell::types::BasicTypeEnum = match ty {
+            ScalarTy::Int | ScalarTy::Bool => self.i64().into(),
+            ScalarTy::Float => self.context.f64_type().into(),
+            ScalarTy::Tensor => self
+                .context
+                .ptr_type(inkwell::AddressSpace::default())
+                .into(),
+        };
+        let global = self
+            .module
+            .add_global(llvm_ty, None, &format!("galva_global_{name}"));
+        match ty {
+            ScalarTy::Int | ScalarTy::Bool => {
+                global.set_initializer(&self.i64().const_zero());
+            }
+            ScalarTy::Float => {
+                global.set_initializer(&self.context.f64_type().const_zero());
+            }
+            ScalarTy::Tensor => {
+                global.set_initializer(
+                    &self
+                        .context
+                        .ptr_type(inkwell::AddressSpace::default())
+                        .const_null(),
+                );
+            }
+        }
+        global.as_pointer_value()
+    }
+
     fn load(&self, name: &str) -> Result<Val<'ctx>, CompileError> {
+        // Local slots first — then top-level globals, visible from every
+        // function. Anything else is undefined, exactly the interpreter's rule.
         let (slot, ty) = self
             .slots
             .get(name)
+            .or_else(|| self.globals.get(name))
             .ok_or_else(|| CompileError(format!("`{name}` is not defined here")))?;
+        let (slot, ty) = (*slot, *ty);
+        let (slot, ty) = (&slot, &ty);
         let loaded = match ty {
             ScalarTy::Int => self
                 .builder

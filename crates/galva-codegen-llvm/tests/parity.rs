@@ -383,3 +383,30 @@ fn tensor_functions_stay_flat_in_memory() {
         "tensor(dim 4) [1.000, 1.000, 1.000, 1.000]\n",
     );
 }
+
+// ---------------------------------------------------------------------------
+// Globals visible from functions — M5 slice 4, part 3.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn globals_read_and_write_through() {
+    // The evaluator's nearest-binding rule: functions read top-level
+    // variables, and assignment to an existing outer name writes through —
+    // the mutation is visible at the top level afterwards.
+    assert_output(
+        "globals",
+        "g = 10\nt = ones([n: 2])\nfn reader() {\n  return g + 1\n}\nprint(reader())\nfn writer() {\n  g = 99\n  return g\n}\nprint(writer())\nprint(g)\nfn tensorReader() {\n  return t * 2\n}\nprint(tensorReader())\n",
+        "11\n99\n99\ntensor(n 2) [2.000, 2.000]\n",
+    );
+}
+
+#[test]
+fn functions_close_over_global_weights() {
+    // The tiny-gpt pattern: forward() reads global weights, training rebinds
+    // them — byte-exact loss and flat memory.
+    assert_output(
+        "gptpattern",
+        "dim = 3\ndimIn = 3\nw = randn([dimIn, dim], seed: 11) * 0.02\ninputs = randn([batch: 2, dimIn], seed: 12)\ntargets = randn([batch: 2, dim], seed: 13)\nfn forward() {\n  return dot(inputs, w, over: [dimIn])\n}\nfor step in 1..100 {\n  pred = forward()\n  diff = pred - targets\n  sq = diff * diff\n  loss = mean(sq, over: [batch, dim])\n  loss.backward()\n  w = (w.detach() - w.grad * 0.1).detach()\n}\npred = forward()\ndiff = pred - targets\nsq = diff * diff\nfinalLoss = mean(sq, over: [batch, dim])\nprint(finalLoss)\n",
+        "0.0223\n",
+    );
+}
