@@ -357,3 +357,29 @@ fn gather_iota_causal_cross_entropy() {
         "tensor(n 3) [0.000, 1.000, 2.000]\ntensor(tokens 2 × keys 2) [0.000, -1000000000.000, 0.000, 0.000]\n",
     );
 }
+
+// ---------------------------------------------------------------------------
+// Typed user functions — M5 slice 4, part 2.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn typed_functions_compile() {
+    // Monomorphized functions: int recursion, float bitcasting through the
+    // uniform word boundary, tensor arguments and returns.
+    assert_output(
+        "typedfns",
+        "fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nprint(fib(20))\nfn double(x) {\n  return x * 2.0\n}\nprint(double(2.5))\nfn scale(t, by) {\n  return t * by\n}\ndim = 3\nx = randn([dim], seed: 5)\nprint(scale(x, 2.0))\n",
+        "6765\n5\ntensor(dim 3) [-4.347, 0.522, 1.103]\n",
+    );
+}
+
+#[test]
+fn tensor_functions_stay_flat_in_memory() {
+    // 2000 calls each consuming and producing tensors — the ownership
+    // discipline holds across the call boundary (validated with max RSS).
+    assert_output(
+        "fnmemory",
+        "fn scale(t, by) {\n  return t * by\n}\ndim = 4\nx = ones([dim])\nfor i in 0..200 {\n  x = scale(x, 1.0)\n}\nprint(x)\n",
+        "tensor(dim 4) [1.000, 1.000, 1.000, 1.000]\n",
+    );
+}

@@ -7,16 +7,14 @@
 
 use std::collections::HashMap;
 
-use galva_syntax::ast::{
-    BinOp, Block, Expr, ExprKind, FnBody, FnDecl, Program, Stmt, StmtKind, UnOp,
-};
+use galva_syntax::ast::{BinOp, Block, Expr, ExprKind, FnBody, Program, Stmt, StmtKind, UnOp};
 use inkwell::IntPredicate;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::values::{FloatValue, FunctionValue, IntValue, PointerValue};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum ScalarTy {
     Int,
     Float,
@@ -99,8 +97,18 @@ struct Compiler<'ctx> {
     context: &'ctx Context,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
-    /// User functions, declared before use so recursion works.
-    functions: HashMap<String, FunctionValue<'ctx>>,
+    /// Function declarations by name — compiled lazily, one monomorphized
+    /// specialization per parameter-type signature. Every specialization has
+    /// the same machine boundary: all values cross as i64 words (ints and
+    /// bools as-is, floats bitcast, tensor handles as pointers), so the LLVM
+    /// type never depends on inference — recursion included.
+    fn_decls: HashMap<String, galva_syntax::ast::FnDecl>,
+    specializations: HashMap<(String, Vec<ScalarTy>), FunctionValue<'ctx>>,
+    /// Return types recorded as `return` statements compile — recursive
+    /// calls use the type known so far and error clearly if there is none.
+    ret_types: HashMap<(String, Vec<ScalarTy>), ScalarTy>,
+    /// The specialization stack being compiled, with return types so far.
+    compiling: Vec<(String, Vec<ScalarTy>)>,
     /// Variables of the current function: name → stack slot.
     slots: HashMap<String, (PointerValue<'ctx>, ScalarTy)>,
     /// Lexical scopes: names created in each block level, innermost last.
@@ -115,7 +123,10 @@ impl<'ctx> Compiler<'ctx> {
             context,
             module,
             builder: context.create_builder(),
-            functions: HashMap::new(),
+            fn_decls: HashMap::new(),
+            specializations: HashMap::new(),
+            ret_types: HashMap::new(),
+            compiling: Vec::new(),
             slots: HashMap::new(),
             scopes: Vec::new(),
         }
@@ -416,16 +427,12 @@ impl<'ctx> Compiler<'ctx> {
     }
 
     fn compile_program(&mut self, program: &Program) -> Result<(), CompileError> {
-        // Declare every function first — recursion and forward references.
+        // Functions compile lazily: each call site monomorphizes the
+        // parameter-type signature it needs. Declarations are only indexed
+        // here — nothing is generated for a function nobody calls.
         for stmt in &program.stmts {
             if let StmtKind::Fn(decl) = &stmt.kind {
-                self.declare_fn(decl)?;
-            }
-        }
-        // Define them.
-        for stmt in &program.stmts {
-            if let StmtKind::Fn(decl) = &stmt.kind {
-                self.define_fn(decl)?;
+                self.fn_decls.insert(decl.name.name.clone(), decl.clone());
             }
         }
         // Top-level statements become main.
@@ -464,64 +471,6 @@ impl<'ctx> Compiler<'ctx> {
                 e.to_string()
             ))
         })
-    }
-
-    fn declare_fn(&mut self, decl: &FnDecl) -> Result<(), CompileError> {
-        for param in &decl.params {
-            if param.default.is_some() {
-                return err(format!(
-                    "`{}` has a default parameter — not in the compiled subset yet",
-                    decl.name.name
-                ));
-            }
-        }
-        let param_types: Vec<_> = decl.params.iter().map(|_| self.i64().into()).collect();
-        let fn_type = self.i64().fn_type(&param_types, false);
-        let function = self.module.add_function(&decl.name.name, fn_type, None);
-        self.functions.insert(decl.name.name.clone(), function);
-        Ok(())
-    }
-
-    fn define_fn(&mut self, decl: &FnDecl) -> Result<(), CompileError> {
-        let function = self.functions[&decl.name.name];
-        let entry = self.context.append_basic_block(function, "entry");
-        self.builder.position_at_end(entry);
-        self.slots.clear();
-        self.scopes.clear();
-        self.begin_scope();
-        for (i, param) in decl.params.iter().enumerate() {
-            let slot = self.alloca(&param.name.name, ScalarTy::Int);
-            let value = function
-                .get_nth_param(i as u32)
-                .ok_or_else(|| CompileError("missing parameter value".to_string()))?;
-            self.builder
-                .build_store(slot, value)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
-        }
-        let body = match &decl.body {
-            FnBody::Block(block) => block,
-            _ => {
-                return err(format!(
-                    "`{}` uses an expression body — only block bodies compile for now",
-                    decl.name.name
-                ));
-            }
-        };
-        self.block(body)?;
-        // Functions that fall off the end return 0 — the subset requires an
-        // explicit return everywhere control can escape, enforced by usage.
-        let terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|b| b.get_terminator())
-            .is_some();
-        if !terminated {
-            let zero = self.i64().const_int(0, false);
-            self.builder
-                .build_return(Some(&zero))
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
-        }
-        Ok(())
     }
 
     /// Enter a block scope — variables created inside die at `end_scope`.
@@ -678,9 +627,23 @@ impl<'ctx> Compiler<'ctx> {
                 let v = match value {
                     Some(expr) => {
                         let v = self.expr(expr)?;
-                        self.as_int(v)?
+                        // The returned tensor handle is a fresh owned clone
+                        // (loads clone, ops produce owned handles) — it
+                        // transfers to the caller while the frame's own slots
+                        // drop normally. No sharing, no exemption needed.
+                        let ty = match v {
+                            Val::Int(_) => ScalarTy::Int,
+                            Val::Float(_) => ScalarTy::Float,
+                            Val::Bool(_) => ScalarTy::Bool,
+                            Val::Tensor(_) => ScalarTy::Tensor,
+                        };
+                        self.record_return_type(ty)?;
+                        self.marshal_out(v)?
                     }
-                    None => self.i64().const_int(0, false),
+                    None => {
+                        self.record_return_type(ScalarTy::Int)?;
+                        self.i64().const_int(0, false)
+                    }
                 };
                 self.emit_drop_all_slots()?;
                 self.builder
@@ -1010,8 +973,7 @@ impl<'ctx> Compiler<'ctx> {
                     BinOp::Pipe => {
                         if let ExprKind::Ident(name) = &right.kind {
                             let arg = self.expr(left)?;
-                            let argi = self.as_int(arg)?;
-                            return self.call_function(name, &[argi]).map(Val::Int);
+                            return self.call_function_typed(name, vec![arg]);
                         }
                         return err("the right side of `->` must be a plain function name for now");
                     }
@@ -1052,10 +1014,9 @@ impl<'ctx> Compiler<'ctx> {
                         if arg.name.is_some() {
                             return err("named arguments are not in the compiled subset yet");
                         }
-                        let v = self.expr(&arg.value)?;
-                        values.push(self.as_int(v)?);
+                        values.push(self.expr(&arg.value)?);
                     }
-                    return self.call_function(name, &values).map(Val::Int);
+                    return self.call_function_typed(name, values);
                 }
                 if let ExprKind::Member { object, name } = &callee.kind {
                     return self.tensor_method_call(object, &name.name, args);
@@ -1342,26 +1303,229 @@ impl<'ctx> Compiler<'ctx> {
             .map_err(|e| CompileError(format!("builder error: {e}")))
     }
 
-    fn call_function(
+    /// Encode a value for the uniform i64 function boundary: ints and bools
+    /// as-is, floats bitcast, tensor handles as the pointer bits.
+    fn marshal_out(&mut self, v: Val<'ctx>) -> Result<IntValue<'ctx>, CompileError> {
+        match v {
+            Val::Int(i) | Val::Bool(i) => Ok(i),
+            Val::Float(f) => {
+                // Bit-level reinterpretation — the f64 bits travel in the
+                // i64 word; a numeric conversion would destroy the value.
+                let bits = self
+                    .builder
+                    .build_bit_cast(f, self.i64(), "mf")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                Ok(bits.into_int_value())
+            }
+            Val::Tensor(p) => self
+                .builder
+                .build_ptr_to_int(p, self.i64(), "mt")
+                .map_err(|e| CompileError(format!("builder error: {e}"))),
+        }
+    }
+
+    /// Decode a value from the i64 boundary into its compile-time type.
+    fn unmarshal_in(
+        &mut self,
+        word: IntValue<'ctx>,
+        ty: ScalarTy,
+    ) -> Result<Val<'ctx>, CompileError> {
+        match ty {
+            ScalarTy::Int => Ok(Val::Int(word)),
+            ScalarTy::Bool => Ok(Val::Bool(word)),
+            ScalarTy::Float => {
+                let bits = self
+                    .builder
+                    .build_bit_cast(word, self.context.f64_type(), "uf")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                Ok(Val::Float(bits.into_float_value()))
+            }
+            ScalarTy::Tensor => {
+                let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+                Ok(Val::Tensor(
+                    self.builder
+                        .build_int_to_ptr(word, ptr_ty, "ut")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                ))
+            }
+        }
+    }
+
+    /// Record a return statement's type for the specialization being
+    /// compiled — consistency across returns is enforced in words.
+    fn record_return_type(&mut self, ty: ScalarTy) -> Result<(), CompileError> {
+        let Some(key) = self.compiling.last().cloned() else {
+            // Top-level `return` — nothing to record, main is always int.
+            return Ok(());
+        };
+        match self.ret_types.get(&key) {
+            None => {
+                self.ret_types.insert(key, ty);
+                Ok(())
+            }
+            Some(existing) if *existing == ty => Ok(()),
+            Some(existing) => err(format!(
+                "`{}` returns both {:?} and {:?} — a function returns one type in the compiled subset",
+                key.0, existing, ty
+            )),
+        }
+    }
+
+    /// Compile the specialization for this signature if needed — depth-first,
+    /// saving and restoring the caller's compilation state. Then emit the
+    /// call across the uniform i64 boundary.
+    fn call_function_typed(
         &mut self,
         name: &str,
-        args: &[IntValue<'ctx>],
-    ) -> Result<IntValue<'ctx>, CompileError> {
-        let function = self.functions.get(name).ok_or_else(|| {
-            CompileError(format!(
-                "`{name}` is not a compiled function — builtins are not in the subset yet"
-            ))
-        })?;
-        let arg_values: Vec<inkwell::values::BasicMetadataValueEnum> =
-            args.iter().map(|v| (*v).into()).collect();
+        args: Vec<Val<'ctx>>,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let types: Vec<ScalarTy> = args
+            .iter()
+            .map(|v| match v {
+                Val::Int(_) => ScalarTy::Int,
+                Val::Float(_) => ScalarTy::Float,
+                Val::Bool(_) => ScalarTy::Bool,
+                Val::Tensor(_) => ScalarTy::Tensor,
+            })
+            .collect();
+        let key = (name.to_string(), types.clone());
+        if !self.specializations.contains_key(&key) {
+            if self.compiling.contains(&key) {
+                // Active recursion — the LLVM function exists already.
+            } else {
+                self.compile_specialization(&key)?;
+            }
+        }
+        let function = self.specializations[&key];
+
+        // Marshal: tensor arguments are cloned — ownership of the clone
+        // passes to the callee, whose parameter slot drops it at exit.
+        let mut words: Vec<inkwell::values::BasicMetadataValueEnum> = Vec::new();
+        for v in args {
+            let v = match v {
+                Val::Tensor(p) => {
+                    let cloned = self.rt_call_tensor("galva_rt_clone", &[p.into()])?;
+                    self.emit_drop(p)?;
+                    Val::Tensor(cloned)
+                }
+                other => other,
+            };
+            words.push(self.marshal_out(v)?.into());
+        }
         let call = self
             .builder
-            .build_call(*function, &arg_values, "call")
+            .build_call(function, &words, "call")
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
-        match call.try_as_basic_value() {
-            either::Either::Left(inkwell::values::BasicValueEnum::IntValue(v)) => Ok(v),
-            _ => err(format!("`{name}` did not return an integer")),
+        let ret_ty = self.ret_types.get(&key).copied().ok_or_else(|| {
+            CompileError(format!(
+                "`{name}` calls itself before its first `return` — restructure so the base case comes first"
+            ))
+        })?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+            call.try_as_basic_value()
+        else {
+            return err("a function call did not return a word — internal error");
+        };
+        self.unmarshal_in(word, ret_ty)
+    }
+
+    /// Compile one monomorphized specialization of a user function.
+    fn compile_specialization(
+        &mut self,
+        key: &(String, Vec<ScalarTy>),
+    ) -> Result<(), CompileError> {
+        let (name, types) = key;
+        let Some(decl) = self.fn_decls.get(name).cloned() else {
+            return err(format!(
+                "`{name}` is not a compiled function — builtins are not in the subset yet"
+            ));
+        };
+        if decl.params.len() != types.len() {
+            return err(format!(
+                "`{name}` takes {} argument(s), {} given",
+                decl.params.len(),
+                types.len()
+            ));
         }
+        let mangled = format!(
+            "galva_fn_{}_{}",
+            name,
+            types
+                .iter()
+                .map(|t| match t {
+                    ScalarTy::Int => "i",
+                    ScalarTy::Float => "f",
+                    ScalarTy::Bool => "b",
+                    ScalarTy::Tensor => "t",
+                })
+                .collect::<String>()
+        );
+        let fn_type = self
+            .i64()
+            .fn_type(&vec![self.i64().into(); types.len()], false);
+        let function = self.module.add_function(&mangled, fn_type, None);
+        self.specializations.insert(key.clone(), function);
+        self.compiling.push(key.clone());
+
+        // Save the caller's compilation state — the callee compiles
+        // depth-first in the middle of the caller's body.
+        let saved_block = self.builder.get_insert_block();
+        let saved_slots = std::mem::take(&mut self.slots);
+        let saved_scopes = std::mem::take(&mut self.scopes);
+
+        let entry = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+        self.begin_scope();
+        for (i, param) in decl.params.iter().enumerate() {
+            let ty = types[i];
+            let slot = self.alloca(&param.name.name, ty);
+            let word = function
+                .get_nth_param(i as u32)
+                .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                .into_int_value();
+            let value = self.unmarshal_in(word, ty)?;
+            let stored: inkwell::values::BasicValueEnum = match value {
+                Val::Int(v) | Val::Bool(v) => v.into(),
+                Val::Float(v) => v.into(),
+                Val::Tensor(v) => v.into(),
+            };
+            self.builder
+                .build_store(slot, stored)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        let body = match &decl.body {
+            FnBody::Block(block) => block,
+            _ => {
+                return err(format!(
+                    "`{}` uses an expression body — only block bodies compile for now",
+                    decl.name.name
+                ));
+            }
+        };
+        self.block(body)
+            .map_err(|e| CompileError(format!("in `{name}`: {}", e.0)))?;
+        let terminated = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_terminator())
+            .is_some();
+        if !terminated {
+            self.emit_drop_all_slots()?;
+            // Falling off the end returns the zero word — int 0.
+            self.record_return_type(ScalarTy::Int)?;
+            let zero = self.i64().const_int(0, false);
+            self.builder
+                .build_return(Some(&zero))
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+
+        self.compiling.pop();
+        self.slots = saved_slots;
+        self.scopes = saved_scopes;
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+        Ok(())
     }
 
     /// Method calls on tensors: `loss.backward()`, `w.zerosLike()`, …
