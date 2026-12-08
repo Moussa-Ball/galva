@@ -726,7 +726,8 @@ export!(galva_rt_str_from_tensor(handle: *const Handle) -> *mut StrHandle = {
 // runtime which elements are handles it owns on drop — the same discipline
 // as lists, but heterogeneous. Tags: 0 plain word, 1 tensor, 2 list, 3 string.
 
-type ObjHandle = Rc<std::cell::RefCell<Vec<(String, c_longlong, c_longlong)>>>;
+// Entries: (key, word, tag, aux) — aux is the element tag when tag is 2 (a list).
+type ObjHandle = Rc<std::cell::RefCell<Vec<(String, c_longlong, c_longlong, c_longlong)>>>;
 
 unsafe fn read_obj<'a>(handle: *const ObjHandle) -> &'a ObjHandle {
     // SAFETY: same contract as every runtime handle.
@@ -747,42 +748,83 @@ export!(galva_rt_obj_clone(handle: *const ObjHandle) -> *mut ObjHandle = {
 
 // Insert or replace a key. Tensor elements are cloned — the object owns the
 // clone, the caller keeps its own handle.
-export!(galva_rt_obj_set(handle: *const ObjHandle, key: *const c_char, word: c_longlong, tag: c_longlong) -> i32 = {
+export!(galva_rt_obj_set(handle: *const ObjHandle, key: *const c_char, word: c_longlong, tag: c_longlong, aux: c_longlong) -> i32 = {
     let obj = unsafe { read_obj(handle) };
     let key = unsafe { CStr::from_ptr(key) }
         .to_str()
         .unwrap_or_else(|_| fatal("object key is not valid utf-8"))
         .to_string();
+    // The object owns a clone of every reference value — the caller keeps
+    // its own handle, the same discipline as list pushes.
     let word = if tag == 1 {
         let tensor = unsafe { read(word as *const Handle) };
         wrap(tensor.clone()) as c_longlong
+    } else if tag == 2 {
+        let list = unsafe { read_list(word as *const ListHandle) };
+        wrap_list(list.clone()) as c_longlong
+    } else if tag == 3 {
+        let text = unsafe { read_str(word as *const StrHandle) };
+        wrap_str(text.clone()) as c_longlong
     } else {
         word
     };
     let mut entries = obj.borrow_mut();
-    if let Some(entry) = entries.iter_mut().find(|(k, _, _)| *k == key) {
+    // Replacing a key drops the previous reference value exactly once.
+    if let Some(entry) = entries.iter_mut().find(|(k, _, _, _)| *k == key) {
+        drop_obj_word(entry.1, entry.2, entry.3);
         entry.1 = word;
         entry.2 = tag;
+        entry.3 = aux;
     } else {
-        entries.push((key, word, tag));
+        entries.push((key, word, tag, aux));
     }
     0
 });
 
-// Read a key — tensor elements come out as fresh owned clones. A missing key
-// is a hard error in words, like every runtime contract violation.
+// Drop one owned object element word, tagged: 1 tensor, 2 list (aux is its
+// element tag), 3 string. Plain words carry no ownership.
+fn drop_obj_word(word: c_longlong, tag: c_longlong, aux: c_longlong) {
+    if tag == 1 {
+        let ptr = word as *mut Handle;
+        if !ptr.is_null() {
+            // SAFETY: tensor elements in objects are live owned clones.
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    } else if tag == 2 {
+        let ptr = word as *mut ListHandle;
+        if !ptr.is_null() {
+            // SAFETY: list elements in objects are live owned clones.
+            unsafe { galva_rt_list_drop(ptr, aux) };
+        }
+    } else if tag == 3 {
+        let ptr = word as *mut StrHandle;
+        if !ptr.is_null() {
+            // SAFETY: string elements in objects are live owned clones.
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    }
+}
+
+// Read a key — reference elements come out as fresh owned clones. A missing
+// key is a hard error in words, like every runtime contract violation.
 export!(galva_rt_obj_get(handle: *const ObjHandle, key: *const c_char) -> c_longlong = {
     let obj = unsafe { read_obj(handle) };
     let key = unsafe { CStr::from_ptr(key) }
         .to_str()
         .unwrap_or_else(|_| fatal("object key is not valid utf-8"));
     let entries = obj.borrow();
-    let Some((_, word, tag)) = entries.iter().find(|(k, _, _)| k == key) else {
+    let Some((_, word, tag, _)) = entries.iter().find(|(k, _, _, _)| k == key) else {
         fatal(&format!("object has no key `{key}`"));
     };
     if *tag == 1 {
         let tensor = unsafe { read(*word as *const Handle) };
         wrap(tensor.clone()) as c_longlong
+    } else if *tag == 2 {
+        let list = unsafe { read_list(*word as *const ListHandle) };
+        wrap_list(list.clone()) as c_longlong
+    } else if *tag == 3 {
+        let text = unsafe { read_str(*word as *const StrHandle) };
+        wrap_str(text.clone()) as c_longlong
     } else {
         *word
     }
@@ -795,14 +837,8 @@ export!(galva_rt_obj_drop(handle: *mut ObjHandle) -> i32 = {
     // SAFETY: produced by wrap_obj exactly once per live handle.
     let rc = unsafe { Box::from_raw(handle) };
     if Rc::strong_count(&rc) == 1 {
-        for (_, word, tag) in rc.borrow().iter() {
-            if *tag == 1 {
-                let ptr = *word as *mut Handle;
-                if !ptr.is_null() {
-                    // SAFETY: tensor elements in objects are live owned clones.
-                    drop(unsafe { Box::from_raw(ptr) });
-                }
-            }
+        for (_, word, tag, aux) in rc.borrow().iter() {
+            drop_obj_word(*word, *tag, *aux);
         }
     }
     drop(rc);
@@ -863,8 +899,8 @@ export!(galva_rt_char_tokens(path_handle: *const StrHandle) -> *mut ObjHandle = 
     let vocab_key = CString::new("vocab").unwrap_or_else(|_| fatal("static key"));
     // SAFETY: handle is a live object produced above; keys are valid C strings.
     unsafe {
-        galva_rt_obj_set(handle, tokens_key.as_ptr(), wrap(tensor) as c_longlong, 1);
-        galva_rt_obj_set(handle, vocab_key.as_ptr(), vocab.len() as c_longlong, 0);
+        galva_rt_obj_set(handle, tokens_key.as_ptr(), wrap(tensor) as c_longlong, 1, 0);
+        galva_rt_obj_set(handle, vocab_key.as_ptr(), vocab.len() as c_longlong, 0, 0);
     }
     handle
 });

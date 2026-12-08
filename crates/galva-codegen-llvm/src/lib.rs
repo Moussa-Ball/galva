@@ -545,6 +545,20 @@ impl<'ctx> Compiler<'ctx> {
             None,
         );
         self.module.add_function(
+            "galva_rt_obj_set",
+            i64t.fn_type(
+                &[
+                    ptr.into(),
+                    ptr.into(),
+                    i64t.into(),
+                    i64t.into(),
+                    i64t.into(),
+                ],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function(
             "galva_rt_str_from_tensor",
             ptr.fn_type(&[ptr.into()], false),
             None,
@@ -1627,6 +1641,7 @@ impl<'ctx> Compiler<'ctx> {
             ExprKind::Text(text) => self.text_literal(text),
             ExprKind::TextInterp(parts) => self.text_interp(parts),
             ExprKind::List(entries) => self.list_literal(entries),
+            ExprKind::Object(entries) => self.object_literal(entries),
             ExprKind::Index { object, indices } => self.list_index(object, indices),
             ExprKind::Repeat { count, var, body } => self.compile_repeat(count, var, body),
             ExprKind::NoneLit => Ok(Val::NoneLit),
@@ -3900,6 +3915,120 @@ impl<'ctx> Compiler<'ctx> {
             return err("object read did not return a word — internal error");
         };
         self.unmarshal_in(word, ty)
+    }
+
+    /// Register an object shape — keys in insertion order with their types —
+    /// or find it if an identical layout exists already.
+    fn register_obj_shape(&mut self, keys: Vec<(String, ScalarTy)>) -> usize {
+        if let Some(i) = self.obj_shapes.iter().position(|s| *s == keys) {
+            return i;
+        }
+        self.obj_shapes.push(keys);
+        self.obj_shapes.len() - 1
+    }
+
+    /// `{ key: value, .. }` — insertion-ordered named words, typed at compile
+    /// time into a registered shape. Entries evaluate in written order; a
+    /// duplicate key keeps its first position and takes the last value,
+    /// exactly like the oracle. `{ key }` reads the variable of that name.
+    fn object_literal(
+        &mut self,
+        entries: &[galva_syntax::ast::ObjectEntry],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let mut ordered: Vec<(String, Val<'ctx>)> = Vec::new();
+        for entry in entries {
+            let value = match &entry.value {
+                Some(e) => self.expr(e)?,
+                None => self.load(&entry.key.name)?,
+            };
+            match value {
+                Val::Object(_, _) => {
+                    self.drop_value(value)?;
+                    return err("objects inside objects are not in the compiled subset yet");
+                }
+                Val::NoneLit | Val::Holey(_) => {
+                    return err("none inside an object is not in the compiled subset yet");
+                }
+                _ => {}
+            }
+            if let Some(slot) = ordered.iter_mut().find(|(k, _)| *k == entry.key.name) {
+                let previous = std::mem::replace(&mut slot.1, value);
+                self.drop_value(previous)?;
+            } else {
+                ordered.push((entry.key.name.clone(), value));
+            }
+        }
+
+        let handle = self.rt_call_tensor("galva_rt_obj_new", &[])?;
+        let mut shape_keys: Vec<(String, ScalarTy)> = Vec::new();
+        let set_fn = self
+            .module
+            .get_function("galva_rt_obj_set")
+            .expect("declared in the runtime");
+        for (key, value) in ordered {
+            let (tag, aux, ty) = match &value {
+                Val::Int(_) | Val::Float(_) | Val::Bool(_) => (
+                    0u64,
+                    0u64,
+                    match &value {
+                        Val::Int(_) => ScalarTy::Int,
+                        Val::Float(_) => ScalarTy::Float,
+                        _ => ScalarTy::Bool,
+                    },
+                ),
+                Val::Tensor(_) => (1u64, 0u64, ScalarTy::Tensor),
+                Val::List(_, lty) => {
+                    let elem_tag = match lty {
+                        ScalarTy::ListTensor => 1u64,
+                        ScalarTy::ListText => 2u64,
+                        _ => 0u64,
+                    };
+                    (2u64, elem_tag, *lty)
+                }
+                Val::Text(_) => (3u64, 0u64, ScalarTy::Text),
+                Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => unreachable!("checked above"),
+            };
+            shape_keys.push((key.clone(), ty));
+            let owned_handle = match &value {
+                Val::Tensor(p) => Some((*p, 1u8)),
+                Val::List(p, _) => Some((*p, 2u8)),
+                Val::Text(p) => Some((*p, 3u8)),
+                _ => None,
+            };
+            let owned_lty = match &value {
+                Val::List(_, lty) => Some(*lty),
+                _ => None,
+            };
+            let word = self.marshal_out(value)?;
+            let key_ptr = self
+                .builder
+                .build_global_string_ptr(&key, "objkey")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            self.builder
+                .build_call(
+                    set_fn,
+                    &[
+                        handle.into(),
+                        key_ptr.as_pointer_value().into(),
+                        word.into(),
+                        self.i64().const_int(tag, false).into(),
+                        self.i64().const_int(aux, false).into(),
+                    ],
+                    "oset",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            // The object owns its clone — the value evaluated here still
+            // belongs to this frame and is dropped exactly once.
+            if let Some((p, kind)) = owned_handle {
+                match kind {
+                    1 => self.emit_drop(p)?,
+                    2 => self.emit_drop_list(p, owned_lty.expect("lists carry their type"))?,
+                    _ => self.emit_drop_str(p)?,
+                }
+            }
+        }
+        let shape = self.register_obj_shape(shape_keys);
+        Ok(Val::Object(handle, shape))
     }
 
     /// A list literal: `[]` starts untyped, `[a, b]` types from its first

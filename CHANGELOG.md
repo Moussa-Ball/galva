@@ -6,6 +6,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 13: object literals — `{ vocab: 100 }` compiles
+
+- **Object literals compile** with the oracle's exact semantics: entries
+  evaluate in written order, `{ key }` shorthand reads the variable, a
+  duplicate key keeps its first position and takes the last value. Shapes
+  (ordered key/type layouts) are registered at compile time, so member
+  access stays statically typed.
+- The runtime object store grew up: entries carry an auxiliary tag and the
+  clone-on-write / drop-on-death discipline now covers every reference type
+  — tensors, lists (recursively, with their element tag) and strings — where
+  only tensors were handled before. Replacing a key drops the previous
+  reference value exactly once.
+- Memory-clean under stress: 30 000 rounds building objects holding a
+  tensor, a string and a list peak at 2.6 MiB.
+- Nested objects and objects crossing function boundaries remain outside
+  the compiled subset, as clear compile errors.
+- 64/64 parity tests.
+
 ### Added — M5 slice 12: named arguments — mlp-std trains natively, byte-exact
 
 - **Named arguments compile for user functions** — the oracle's binding

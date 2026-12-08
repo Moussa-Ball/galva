@@ -133,11 +133,11 @@ fn nested_loops() {
 
 #[test]
 fn outside_the_subset_is_a_clear_error() {
-    let parsed = galva_syntax::parser::parse_str("x = {a: 1}\n");
+    let parsed = galva_syntax::parser::parse_str("x = {a: {b: 1}}\n");
     assert!(!parsed.diagnostics.has_errors());
     let result = galva_codegen_llvm::compile_to_ir(&parsed.program);
     let Err(err) = result else {
-        panic!("objects are outside the compiled subset — must be a hard error");
+        panic!("nested objects are outside the compiled subset — must be a hard error");
     };
     let message = err.to_string();
     assert!(
@@ -716,5 +716,14 @@ fn named_arguments_bind_by_parameter_name() {
         "namedargs",
         "fn scale(x, by = 2) = x * by\nprint(scale(5))\nprint(scale(5, by: 3))\nprint(scale(x: 5, by: 4))\nprint(scale(by: 4, x: 5))\nfn mix(a, b, c = 10) = a + b * c\nprint(mix(1, 2))\nprint(mix(1, c: 2, b: 3))\n",
         "10\n15\n20\n20\n21\n7\n",
+    );
+}
+
+#[test]
+fn object_literals_and_member_access() {
+    assert_output(
+        "objlit",
+        "vocab = 100\ncfg = { vocab: 50, dim: 8 }\nprint(cfg.vocab)\nprint(cfg.dim)\nshort = { vocab }\nprint(short.vocab)\ndup = { a: 1, b: 2, a: 3 }\nprint(dup.a)\nprint(dup.b)\n",
+        "50\n8\n100\n3\n2\n",
     );
 }
