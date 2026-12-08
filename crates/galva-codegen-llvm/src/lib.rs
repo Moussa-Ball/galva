@@ -40,6 +40,10 @@ enum ScalarTy {
     ListListText,
     /// An immutable reference-counted string (M5 slice 6).
     Text,
+    /// A layer instance — the usize is the layer-type index in the compiler's
+    /// registry, so slots and specialization keys preserve exactly which
+    /// layer a value is (ADR 0004).
+    LayerType(usize),
     /// A reference-counted object — the compile-time shape (key types) is
     /// tracked per value in the compiler's shape registry (M5 slice 7).
     Object,
@@ -138,7 +142,11 @@ impl ScalarTy {
     fn is_runtime_object(self) -> bool {
         matches!(
             self,
-            ScalarTy::Tensor | ScalarTy::Text | ScalarTy::Object | ScalarTy::NoneTy
+            ScalarTy::Tensor
+                | ScalarTy::Text
+                | ScalarTy::Object
+                | ScalarTy::NoneTy
+                | ScalarTy::LayerType(_)
         ) || self.is_list()
     }
 }
@@ -161,12 +169,38 @@ enum Val<'ctx> {
     /// An owned object handle — the usize indexes the compiler's shape
     /// registry (which keys exist, with which types).
     Object(PointerValue<'ctx>, usize),
+    /// A layer instance — the object runtime store underneath, but a distinct
+    /// compile-time type: calling it dispatches to the layer's `run` (ADR 0004).
+    /// The usize indexes the compiler's layer-type registry.
+    LayerInstance(PointerValue<'ctx>, usize),
     /// The `none` literal — no payload, no ownership.
     NoneLit,
     /// The loaded handle of a holey variable whose type is not yet resolved
     /// at this point in the compilation — possibly null at runtime. Owned
     /// like any handle (load clones).
     Holey(PointerValue<'ctx>),
+}
+
+/// What a layer declaration contributes to compilation (ADR 0004): the
+/// parameter list for constructor binding, the member assignments in order,
+/// and the `run` block. Members are validated plain `name = value` assigns.
+/// Fields feed the instantiation and run slices — read when those land.
+#[allow(dead_code)]
+struct LayerDeclInfo {
+    params: Vec<galva_syntax::ast::Param>,
+    members: Vec<galva_syntax::ast::Stmt>,
+    run: Option<(Vec<galva_syntax::ast::Param>, galva_syntax::ast::Block)>,
+}
+
+/// One instantiated layer type — the member type table, static because the
+/// declaration fixes it. `shape` is the object-store shape index the instance
+/// also uses, so member access shares the object machinery.
+/// Fields feed the member-access and run slices — read when those land.
+#[allow(dead_code)]
+struct LayerTypeInfo {
+    name: String,
+    members: Vec<(String, ScalarTy)>,
+    shape: usize,
 }
 
 /// A construct outside the compiled subset — reported with what is missing.
@@ -285,6 +319,13 @@ struct Compiler<'ctx> {
     /// Object shapes — each entry is the ordered key/type list of one object
     /// shape known at compile time. Values carry the index.
     obj_shapes: Vec<Vec<(String, ScalarTy)>>,
+    /// Layer declarations — name → what instantiation and `run` need (ADR 0004).
+    /// Written and read by the instantiation slice — registration lands first.
+    #[allow(dead_code)]
+    layer_decls: std::collections::HashMap<String, LayerDeclInfo>,
+    /// Layer types as they instantiate — the Val index is into this registry.
+    #[allow(dead_code)]
+    layer_types: Vec<LayerTypeInfo>,
     /// Lexical scopes: names created in each block level, innermost last.
     /// Mirrors the interpreter — block-created variables die with the block.
     scopes: Vec<Vec<String>>,
@@ -316,6 +357,8 @@ impl<'ctx> Compiler<'ctx> {
             slots: HashMap::new(),
             obj_var_shapes: HashMap::new(),
             obj_shapes: Vec::new(),
+            layer_decls: std::collections::HashMap::new(),
+            layer_types: Vec::new(),
             scopes: Vec::new(),
             loop_stack: Vec::new(),
         }
@@ -960,6 +1003,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(_, lty) => lty,
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
+                    Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -1056,7 +1100,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Tensor(p) => p.into(),
                     Val::List(p, _) => p.into(),
                     Val::Text(p) => p.into(),
-                    Val::Object(p, _) => p.into(),
+                    Val::Object(p, _) | Val::LayerInstance(p, _) => p.into(),
                     Val::Holey(p) => p.into(),
                     Val::NoneLit => self
                         .context
@@ -1107,6 +1151,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(_, lty) => lty,
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
+                    Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -1126,6 +1171,7 @@ impl<'ctx> Compiler<'ctx> {
                         | Val::List(p, _)
                         | Val::Text(p)
                         | Val::Object(p, _)
+                        | Val::LayerInstance(p, _)
                         | Val::Holey(p) => p.into(),
                         Val::NoneLit => self
                             .context
@@ -1152,6 +1198,7 @@ impl<'ctx> Compiler<'ctx> {
                         | Val::List(p, _)
                         | Val::Text(p)
                         | Val::Object(p, _)
+                        | Val::LayerInstance(p, _)
                         | Val::Holey(p) => p.into(),
                         Val::NoneLit => self
                             .context
@@ -1185,6 +1232,7 @@ impl<'ctx> Compiler<'ctx> {
                             Val::List(_, lty) => lty,
                             Val::Text(_) => ScalarTy::Text,
                             Val::Object(_, _) => ScalarTy::Object,
+                            Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                             Val::NoneLit => ScalarTy::NoneTy,
                             Val::Holey(_) => {
                                 return err(
@@ -1465,6 +1513,14 @@ impl<'ctx> Compiler<'ctx> {
                     )
                     .map(|v| Val::Object(v.into_pointer_value(), shape))
             }
+            ScalarTy::LayerType(lt) => self
+                .builder
+                .build_load(
+                    self.context.ptr_type(inkwell::AddressSpace::default()),
+                    *slot,
+                    name,
+                )
+                .map(|v| Val::LayerInstance(v.into_pointer_value(), *lt)),
             other if other.is_list() => self
                 .builder
                 .build_load(
@@ -1496,6 +1552,9 @@ impl<'ctx> Compiler<'ctx> {
             (ScalarTy::Object, Ok(Val::Object(p, shape))) => self
                 .rt_call_tensor("galva_rt_obj_clone", &[p.into()])
                 .map(|c| Val::Object(c, shape)),
+            (ScalarTy::LayerType(lt), Ok(Val::LayerInstance(p, _))) => self
+                .rt_call_tensor("galva_rt_obj_clone", &[p.into()])
+                .map(|c| Val::LayerInstance(c, *lt)),
             (_, other) => other.map_err(|e| CompileError(format!("builder error: {e}"))),
         };
         loaded.map_err(|e| CompileError(format!("builder error: {e}")))
@@ -1513,6 +1572,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(_, _) => err("expected an integer here, found a list"),
             Val::Text(_) => err("expected an integer here, found a string"),
             Val::Object(_, _) => err("expected an integer here, found an object"),
+            Val::LayerInstance(_, _) => err("expected an integer here, found a layer instance"),
             Val::NoneLit | Val::Holey(_) => err("expected an integer here, found none"),
         }
     }
@@ -1536,6 +1596,9 @@ impl<'ctx> Compiler<'ctx> {
             ),
             Val::Text(_) => err(
                 "expected true or false here, but found a string — Galva does not guess truthiness",
+            ),
+            Val::LayerInstance(_, _) => err(
+                "expected true or false here, but found a layer instance — Galva does not guess truthiness",
             ),
             Val::Object(_, _) => err(
                 "expected true or false here, but found an object — Galva does not guess truthiness",
@@ -1623,6 +1686,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     (UnOp::Neg, Val::Text(_)) => {
                         err("negating a string is not in the compiled subset")
+                    }
+                    (UnOp::Neg, Val::LayerInstance(_, _)) => {
+                        err("negating a layer instance is not in the compiled subset")
                     }
                     (UnOp::Neg, Val::Object(_, _)) => {
                         err("negating an object is not in the compiled subset")
@@ -1789,6 +1855,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(_, _) => err("a list cannot become a tensor"),
             Val::Text(_) => err("a string cannot become a tensor"),
             Val::Object(_, _) => err("an object cannot become a tensor"),
+            Val::LayerInstance(_, _) => err("a layer instance cannot become a tensor"),
             Val::NoneLit | Val::Holey(_) => err("none cannot become a tensor"),
         }
     }
@@ -2258,7 +2325,7 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ml")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
-            Val::Text(p) => self
+            Val::Text(p) | Val::LayerInstance(p, _) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ms")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
@@ -2394,6 +2461,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::List(_, lty) => *lty,
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
+                        Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
                         Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
                     }));
                     supplied.push(v);
@@ -2562,6 +2630,12 @@ impl<'ctx> Compiler<'ctx> {
                     Some(ScalarTy::ListListFloat) => "FF",
                     Some(ScalarTy::ListListBool) => "BB",
                     Some(ScalarTy::ListListText) => "xx",
+                    Some(ScalarTy::LayerType(lt)) => {
+                        // Leaks one small string per specialization key — the
+                        // mangled name needs a &'static-shaped encoding and
+                        // the count of layer types is small and bounded.
+                        Box::leak(format!("L{lt}").into_boxed_str())
+                    }
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -2619,6 +2693,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::List(_, lty) => lty,
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
+                        Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                         Val::NoneLit => ScalarTy::NoneTy,
                         Val::Holey(_) => ScalarTy::NoneTy,
                     };
@@ -2632,7 +2707,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(x) => x.into(),
                 Val::List(x, _) => x.into(),
                 Val::Text(x) => x.into(),
-                Val::Object(x, _) => x.into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) => x.into(),
                 Val::Holey(x) => x.into(),
                 Val::NoneLit => self
                     .context
@@ -2661,6 +2736,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(_, lty) => lty,
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
+                    Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -3197,9 +3273,9 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Float(x) => x.into(),
                     Val::Tensor(x) => x.into(),
                     Val::Text(x) => x.into(),
-                    Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+                    Val::List(_, _) | Val::Object(_, _) | Val::LayerInstance(_, _) | Val::NoneLit | Val::Holey(_) => {
                         self.emit_drop_list(handle, lty)?;
-                        return err("lists of lists or objects are not in the compiled subset");
+                        return err("lists of lists, objects or layers are not in the compiled subset");
                     }
                 };
                 if existing_ty.is_runtime_object() {
@@ -3236,9 +3312,9 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
                 Val::Text(x) => x.into(),
-                Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+                Val::List(_, _) | Val::Object(_, _) | Val::LayerInstance(_, _) | Val::NoneLit | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
-                    return err("lists of lists or objects are not in the compiled subset");
+                    return err("lists of lists, objects or layers are not in the compiled subset");
                 }
             };
             self.builder
@@ -3566,9 +3642,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(x) => x.into(),
             Val::Tensor(x) => x.into(),
             Val::Text(x) => x.into(),
-            Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+            Val::List(_, _) | Val::Object(_, _) | Val::LayerInstance(_, _) | Val::NoneLit | Val::Holey(_) => {
                 self.emit_drop_list(list, lty)?;
-                return err("lists of lists or objects are not in the compiled subset");
+                return err("lists of lists, objects or layers are not in the compiled subset");
             }
         };
         self.builder
@@ -3633,6 +3709,10 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
             Val::Text(_) => ScalarTy::Text,
+            Val::LayerInstance(_, _) => {
+                self.drop_value(v)?;
+                return err("lists of layer instances are not in the compiled subset yet");
+            }
             Val::List(_, lty) => {
                 if lty.list_elem().is_some_and(|e| e.is_list()) || lty == ScalarTy::ListEmpty {
                     self.drop_value(v)?;
@@ -3775,6 +3855,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::Int(i) => ("galva_rt_str_from_i64", i.into()),
             Val::Bool(i) => ("galva_rt_str_from_bool", i.into()),
             Val::Float(f) => ("galva_rt_str_from_f64", f.into()),
+            Val::LayerInstance(_, _) => {
+                return err("converting a layer instance to a string is not in the compiled subset yet");
+            }
             Val::Tensor(p) => {
                 let function = self
                     .module
@@ -4061,6 +4144,7 @@ impl<'ctx> Compiler<'ctx> {
                         _ => ScalarTy::Bool,
                     },
                 ),
+                Val::LayerInstance(_, lt) => (5u64, 0u64, ScalarTy::LayerType(*lt)),
                 Val::Tensor(_) => (1u64, 0u64, ScalarTy::Tensor),
                 Val::List(_, lty) => {
                     let elem_tag = match lty {
@@ -4136,6 +4220,11 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::Text(_) => ScalarTy::Text,
+                Val::LayerInstance(_, _) => {
+                    self.drop_value(v)?;
+                    self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
+                    return err("lists of layer instances are not in the compiled subset yet");
+                }
                 Val::List(_, lty) => {
                     if lty.list_elem().is_some_and(|e| e.is_list()) {
                         self.drop_value(v)?;
@@ -4222,7 +4311,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Tensor(p) => self.emit_drop(p),
             Val::List(p, lty) => self.emit_drop_list(p, lty),
             Val::Text(p) => self.emit_drop_str(p),
-            Val::Object(p, _) => self.emit_drop_obj(p),
+            Val::Object(p, _) | Val::LayerInstance(p, _) => self.emit_drop_obj(p),
             _ => Ok(()),
         }
     }
@@ -4350,6 +4439,7 @@ impl<'ctx> Compiler<'ctx> {
         let v = self.expr(&args[0].value)?;
         match v {
             Val::NoneLit | Val::Holey(_) => err(format!("`{name}` does not apply to none")),
+            Val::LayerInstance(_, _) => err(format!("`{name}` does not apply to a layer instance")),
             Val::Tensor(handle) => {
                 let rt = format!("galva_rt_{name}");
                 let result = self.rt_call_tensor(&rt, &[handle.into()]);
@@ -4686,6 +4776,10 @@ impl<'ctx> Compiler<'ctx> {
                 return err(
                     "printing a variable that is still none everywhere — assign it a value first",
                 );
+            }
+            Val::LayerInstance(p, _) => {
+                self.emit_drop_obj(p)?;
+                return err("printing a layer instance is not in the compiled subset yet");
             }
             Val::Object(p, _) => {
                 self.emit_drop_obj(p)?;
