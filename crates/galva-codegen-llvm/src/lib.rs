@@ -29,6 +29,7 @@ enum ScalarTy {
     ListInt,
     ListFloat,
     ListBool,
+    ListText,
     ListEmpty,
     /// An immutable reference-counted string (M5 slice 6).
     Text,
@@ -48,6 +49,7 @@ impl ScalarTy {
                 | ScalarTy::ListInt
                 | ScalarTy::ListFloat
                 | ScalarTy::ListBool
+                | ScalarTy::ListText
                 | ScalarTy::ListEmpty
         )
     }
@@ -59,17 +61,29 @@ impl ScalarTy {
             ScalarTy::ListInt => Some(ScalarTy::Int),
             ScalarTy::ListFloat => Some(ScalarTy::Float),
             ScalarTy::ListBool => Some(ScalarTy::Bool),
+            ScalarTy::ListText => Some(ScalarTy::Text),
             _ => None,
         }
     }
 
     /// The list type holding this element type.
+    /// The runtime element tag: 0 scalars, 1 tensor handles, 2 string
+    /// handles — compile-time type knowledge the runtime cannot recover.
+    fn elem_tag(self) -> u64 {
+        match self {
+            ScalarTy::ListTensor => 1,
+            ScalarTy::ListText => 2,
+            _ => 0,
+        }
+    }
+
     fn list_of(elem: ScalarTy) -> ScalarTy {
         match elem {
             ScalarTy::Tensor => ScalarTy::ListTensor,
             ScalarTy::Int => ScalarTy::ListInt,
             ScalarTy::Float => ScalarTy::ListFloat,
             ScalarTy::Bool => ScalarTy::ListBool,
+            ScalarTy::Text => ScalarTy::ListText,
             other => unreachable!("lists of {other:?} are not in the compiled subset"),
         }
     }
@@ -589,9 +603,7 @@ impl<'ctx> Compiler<'ctx> {
     /// Drop a list handle — the element-type flag tells the runtime whether
     /// the words inside are tensor handles it owns.
     fn emit_drop_list(&self, handle: PointerValue<'ctx>, ty: ScalarTy) -> Result<(), CompileError> {
-        let is_tensor = self
-            .i64()
-            .const_int((ty == ScalarTy::ListTensor) as u64, false);
+        let is_tensor = self.i64().const_int(ty.elem_tag(), false);
         let function = self
             .module
             .get_function("galva_rt_list_drop")
@@ -1729,6 +1741,24 @@ impl<'ctx> Compiler<'ctx> {
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
                 self.float_binary(op, lf, rf)
             }
+            (Val::Text(a), Val::Text(b)) if matches!(op, BinOp::Add) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_str_concat")
+                    .expect("declared in the runtime");
+                let call = self
+                    .builder
+                    .build_call(function, &[a.into(), b.into()], "strcat")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.emit_drop_str(a)?;
+                self.emit_drop_str(b)?;
+                match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
+                        Ok(Val::Text(p))
+                    }
+                    _ => err("string concatenation did not return a handle — internal error"),
+                }
+            }
             (Val::Tensor(_), _) | (_, Val::Tensor(_)) => self.tensor_binary(op, l, r),
             (Val::Bool(_), _) | (_, Val::Bool(_)) => err(
                 "arithmetic on booleans is not in the compiled subset — booleans are their own type",
@@ -2388,6 +2418,7 @@ impl<'ctx> Compiler<'ctx> {
                     ScalarTy::ListInt => "I",
                     ScalarTy::ListFloat => "F",
                     ScalarTy::ListBool => "B",
+                    ScalarTy::ListText => "x",
                     ScalarTy::ListEmpty => "E",
                     ScalarTy::Text => "s",
                     ScalarTy::Object => "o",
@@ -2957,7 +2988,7 @@ impl<'ctx> Compiler<'ctx> {
         };
         let is_tensor = self
             .i64()
-            .const_int((elem == ScalarTy::Tensor) as u64, false);
+            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
         for (i, target) in targets.iter().enumerate() {
             let ExprKind::Ident(name) = &target.kind else {
                 self.emit_drop_list(handle, lty)?;
@@ -3000,15 +3031,10 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Int(x) | Val::Bool(x) => x.into(),
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
-                Val::List(_, _)
-                | Val::Text(_)
-                | Val::Object(_, _)
-                | Val::NoneLit
-                | Val::Holey(_) => {
+                Val::Text(x) => x.into(),
+                Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
-                    return err(
-                        "lists of lists, strings or objects are not in the compiled subset",
-                    );
+                    return err("lists of lists or objects are not in the compiled subset");
                 }
             };
             self.builder
@@ -3254,7 +3280,7 @@ impl<'ctx> Compiler<'ctx> {
         // Null/zero initial content — the unconditional drop inside the loop
         // is safe on null (the runtime guards it).
         let zero: inkwell::values::BasicValueEnum = match elem {
-            ScalarTy::Tensor => self
+            ScalarTy::Tensor | ScalarTy::Text => self
                 .context
                 .ptr_type(inkwell::AddressSpace::default())
                 .const_null()
@@ -3294,7 +3320,7 @@ impl<'ctx> Compiler<'ctx> {
         // Extract this iteration's element — owned by the loop variable.
         let is_tensor = self
             .i64()
-            .const_int((elem == ScalarTy::Tensor) as u64, false);
+            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
         let get_fn = self
             .module
             .get_function("galva_rt_list_get")
@@ -3314,7 +3340,7 @@ impl<'ctx> Compiler<'ctx> {
             return err("list read did not return a word — internal error");
         };
         // Drop the previous iteration's element, store the new one.
-        if elem == ScalarTy::Tensor {
+        if elem == ScalarTy::Tensor || elem == ScalarTy::Text {
             let old = self
                 .builder
                 .build_load(
@@ -3324,16 +3350,21 @@ impl<'ctx> Compiler<'ctx> {
                 )
                 .map_err(|e| CompileError(format!("builder error: {e}")))?
                 .into_pointer_value();
-            self.emit_drop(old)?;
+            if elem == ScalarTy::Tensor {
+                self.emit_drop(old)?;
+            } else {
+                self.emit_drop_str(old)?;
+            }
         }
         let element = self.unmarshal_in(word, elem)?;
         let stored: inkwell::values::BasicValueEnum = match element {
             Val::Int(x) | Val::Bool(x) => x.into(),
             Val::Float(x) => x.into(),
             Val::Tensor(x) => x.into(),
-            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+            Val::Text(x) => x.into(),
+            Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                 self.emit_drop_list(list, lty)?;
-                return err("lists of lists, strings or objects are not in the compiled subset");
+                return err("lists of lists or objects are not in the compiled subset");
             }
         };
         self.builder
@@ -3397,11 +3428,10 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(_) => ScalarTy::Float,
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
-            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+            Val::Text(_) => ScalarTy::Text,
+            Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                 self.drop_value(v)?;
-                return err(
-                    "lists of lists, strings or objects are not in the compiled subset yet",
-                );
+                return err("lists of lists or objects are not in the compiled subset yet");
             }
         };
         // Type check or upgrade — an empty list learns its type exactly once.
@@ -3778,16 +3808,11 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(_) => ScalarTy::Float,
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
-                Val::List(_, _)
-                | Val::Text(_)
-                | Val::Object(_, _)
-                | Val::NoneLit
-                | Val::Holey(_) => {
+                Val::Text(_) => ScalarTy::Text,
+                Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
-                    return err(
-                        "lists of lists, strings or objects are not in the compiled subset yet",
-                    );
+                    return err("lists of lists or objects are not in the compiled subset yet");
                 }
             };
             match elem_ty {
@@ -3817,12 +3842,13 @@ impl<'ctx> Compiler<'ctx> {
     ) -> Result<(), CompileError> {
         let is_tensor = self
             .i64()
-            .const_int((elem == ScalarTy::Tensor) as u64, false);
+            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
         // The runtime clones tensor elements into the list — the caller's own
         // handle is still owned here and must drop after the call, exactly
         // like the operands of a binary tensor operation.
         let owned = match v {
-            Val::Tensor(p) => Some(p),
+            Val::Tensor(p) => Some((p, false)),
+            Val::Text(p) => Some((p, true)),
             _ => None,
         };
         let word = self.marshal_out(v)?;
@@ -3837,8 +3863,12 @@ impl<'ctx> Compiler<'ctx> {
                 "lpush",
             )
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
-        if let Some(p) = owned {
-            self.emit_drop(p)?;
+        if let Some((p, is_text)) = owned {
+            if is_text {
+                self.emit_drop_str(p)?;
+            } else {
+                self.emit_drop(p)?;
+            }
         }
         Ok(())
     }
@@ -3873,7 +3903,7 @@ impl<'ctx> Compiler<'ctx> {
         let idx = self.as_int(iv)?;
         let is_tensor = self
             .i64()
-            .const_int((elem == ScalarTy::Tensor) as u64, false);
+            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
         let function = self
             .module
             .get_function("galva_rt_list_get")

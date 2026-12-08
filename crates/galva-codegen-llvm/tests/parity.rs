@@ -653,3 +653,30 @@ fn single_expression_functions() {
         "42\n4\n",
     );
 }
+
+#[test]
+fn lists_of_strings() {
+    assert_output(
+        "strlist",
+        "xs = []\nxs.push(\"alpha\")\nxs.push(\"beta\")\nprint(len(xs))\nfor x in xs {\n  print(x)\n}\nprint(xs[1])\n",
+        "2\nalpha\nbeta\nbeta\n",
+    );
+}
+
+#[test]
+fn string_list_literals_and_destructuring() {
+    assert_output(
+        "strlit",
+        "xs = [\"one\", \"two\", \"three\"]\nprint(xs[2])\nfirst, second, third = xs\nprint(first)\n",
+        "three\none\n",
+    );
+}
+
+#[test]
+fn string_concatenation() {
+    assert_output(
+        "strcat",
+        "a = \"hello\"\nb = \"world\"\nprint(a + \" \" + b)\n",
+        "hello world\n",
+    );
+}

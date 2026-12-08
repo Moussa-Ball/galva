@@ -159,8 +159,11 @@ each validated by parity against the interpreter:
    compiled pipeline is still direct AST→LLVM without the IR.
 9. Next: the compiled subset is narrower than the interpreter — remaining
    measured gaps: closures and anonymous functions, object literals, nested
-   lists, lists of strings, single-expression functions. Done since the audit:
-   break/continue, repeat, const (ownership-correct through loop exits,
+   lists. Done since the audit: break/continue, repeat, const, none/`??`,
+   single-expression functions, lists of strings with iteration, indexing,
+   destructuring and concatenation (the runtime element flag became a type
+   tag — backwards compatible, memory-flat under stress). Details: const
+   (ownership-correct through loop exits,
    memory-stable under 100k-iteration tensor stress), `none` with holey
    variables and `??` (the learn-xor pattern compiles byte-exact — with one
    documented divergence: the interpreter rejects `tensor != none` at runtime
