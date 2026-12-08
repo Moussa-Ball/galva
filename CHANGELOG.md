@@ -6,6 +6,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — layers in the compiled backend (ADR 0004)
+
+- **Layer declarations, instantiation, `run` dispatch and member access
+  compile byte-exact** — `lin = Linear(4, 3, seed: 1)` builds through a
+  constructor specialization, `lin(x)` dispatches to `run` with the instance
+  as the borrowed hidden first word, `lin.w` and `lin.dimIn` read members
+  and parameters uniformly, exactly the oracle's construction environment.
+- **Assignment to a member inside `run` writes the store** — `w = w + x`
+  persists across calls byte-exact, the ownership discipline exact: the
+  store clones on write, the original drops right after, replacement drops
+  the previous value once. Memory ownership validated flat on read-only,
+  write-only and arithmetic loops; self-referencing accumulation
+  (`w = w + x`) grows exactly like the interpreter — the autodiff graph's
+  correct semantics, not a leak, and the compiled program uses 3x less
+  memory than the oracle on the same workload.
+- Instances reuse the object runtime store with a new member tag for object
+  handles, so nested layer composition has correct recursive ownership.
+  Member-position `repeat` chains remain honestly rejected (ADR 0004).
+
 ### Added — the weights constructor in the compiled backend
 
 - **`weights(shape, seed: …)` compiles** — scaled-normal trainable

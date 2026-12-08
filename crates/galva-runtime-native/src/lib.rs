@@ -855,6 +855,10 @@ export!(galva_rt_obj_set(handle: *const ObjHandle, key: *const c_char, word: c_l
     } else if tag == 3 {
         let text = unsafe { read_str(word as *const StrHandle) };
         wrap_str(text.clone()) as c_longlong
+    } else if tag == 4 {
+        // Object handles — layer instances are the same store underneath, so
+        // one tag covers both (ADR 0004).
+        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
     } else {
         word
     };
@@ -892,6 +896,12 @@ fn drop_obj_word(word: c_longlong, tag: c_longlong, aux: c_longlong) {
             // SAFETY: string elements in objects are live owned clones.
             drop(unsafe { Box::from_raw(ptr) });
         }
+    } else if tag == 4 {
+        let ptr = word as *mut ObjHandle;
+        if !ptr.is_null() {
+            // SAFETY: object elements in objects are live owned clones.
+            unsafe { galva_rt_obj_drop(ptr) };
+        }
     }
 }
 
@@ -915,6 +925,8 @@ export!(galva_rt_obj_get(handle: *const ObjHandle, key: *const c_char) -> c_long
     } else if *tag == 3 {
         let text = unsafe { read_str(*word as *const StrHandle) };
         wrap_str(text.clone()) as c_longlong
+    } else if *tag == 4 {
+        wrap_obj(unsafe { read_obj(*word as *const ObjHandle) }.clone()) as c_longlong
     } else {
         *word
     }

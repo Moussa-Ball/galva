@@ -763,3 +763,21 @@ fn weights_constructor_parity() {
         "tensor(dim 4 × rows 3) [2.804, 0.517, 0.592, 0.077]\ntensor(n 2) [-2.836, 0.430]\ntensor(n 2) [-4.011, 0.608]\n",
     );
 }
+
+#[test]
+fn layer_instantiation_and_members_parity() {
+    assert_output(
+        "layer-members",
+        "layer Scaler(factor) {\n  w = weights([n: 2], seed: 1)\n  run(x) { return x * factor }\n}\nlin = Scaler(3)\nx = tensor([1.0, 2.0], axes: [n: 2])\nprint(lin(x))\nprint(lin.w)\nprint(lin.factor)\n",
+        "tensor(n 2) [3.000, 6.000]\ntensor(n 2) [3.709, 0.684]\n3\n",
+    );
+}
+
+#[test]
+fn layer_member_writes_persist_parity() {
+    assert_output(
+        "layer-writes",
+        "layer Counter() {\n  w = weights([n: 2], seed: 1)\n  run(x) {\n    w = w + x\n    return w\n  }\n}\nc = Counter()\nx = tensor([1.0, 1.0], axes: [n: 2])\nprint(c(x))\nprint(c(x))\nprint(c.w)\n",
+        "tensor(n 2) [4.709, 1.684]\ntensor(n 2) [5.709, 2.684]\ntensor(n 2) [5.709, 2.684]\n",
+    );
+}

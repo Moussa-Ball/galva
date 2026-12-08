@@ -186,6 +186,7 @@ enum Val<'ctx> {
 /// and the `run` block. Members are validated plain `name = value` assigns.
 /// Fields feed the instantiation and run slices — read when those land.
 #[allow(dead_code)]
+#[derive(Clone)]
 struct LayerDeclInfo {
     params: Vec<galva_syntax::ast::Param>,
     members: Vec<galva_syntax::ast::Stmt>,
@@ -324,8 +325,12 @@ struct Compiler<'ctx> {
     #[allow(dead_code)]
     layer_decls: std::collections::HashMap<String, LayerDeclInfo>,
     /// Layer types as they instantiate — the Val index is into this registry.
-    #[allow(dead_code)]
     layer_types: Vec<LayerTypeInfo>,
+    /// Constructor specialization key → the layer type it produces.
+    layer_type_of: std::collections::HashMap<(String, Vec<Option<ScalarTy>>), usize>,
+    /// While a `run` body compiles: the borrowed hidden instance pointer and
+    /// the layer type index — member names resolve through the store (ADR 0004).
+    layer_ctx: Option<(inkwell::values::PointerValue<'ctx>, usize)>,
     /// Lexical scopes: names created in each block level, innermost last.
     /// Mirrors the interpreter — block-created variables die with the block.
     scopes: Vec<Vec<String>>,
@@ -359,6 +364,8 @@ impl<'ctx> Compiler<'ctx> {
             obj_shapes: Vec::new(),
             layer_decls: std::collections::HashMap::new(),
             layer_types: Vec::new(),
+            layer_type_of: std::collections::HashMap::new(),
+            layer_ctx: None,
             scopes: Vec::new(),
             loop_stack: Vec::new(),
         }
@@ -846,6 +853,36 @@ impl<'ctx> Compiler<'ctx> {
                     .insert(decl.name.name.clone(), (decl.clone(), false));
             }
         }
+        // Layer declarations index the same way — lazily, compiled per
+        // instantiation site (ADR 0004). Members are the non-`run` statements,
+        // validated as plain `name = value` assignments when the constructor
+        // compiles — exactly the oracle's split.
+        for stmt in &program.stmts {
+            if let StmtKind::Layer(decl) | StmtKind::Model(decl) = &stmt.kind {
+                let mut members = Vec::new();
+                let mut run = None;
+                for inner in &decl.body.stmts {
+                    match &inner.kind {
+                        StmtKind::RunDef { params, body } => {
+                            if run.is_some() {
+                                // The oracle errors the same way — one run only.
+                                return err("a layer has at most one `run` block");
+                            }
+                            run = Some((params.clone(), body.clone()));
+                        }
+                        _ => members.push(inner.clone()),
+                    }
+                }
+                self.layer_decls.insert(
+                    decl.name.name.clone(),
+                    LayerDeclInfo {
+                        params: decl.params.clone(),
+                        members,
+                        run,
+                    },
+                );
+            }
+        }
         // `use galva.nn` — resolve like the interpreter: std/<name>.gva
         // walking up from the importing file. Exported functions register as
         // module-origin — they compile isolated from the caller's globals.
@@ -861,7 +898,10 @@ impl<'ctx> Compiler<'ctx> {
         self.builder.position_at_end(entry);
         self.slots.clear();
         for stmt in &program.stmts {
-            if matches!(stmt.kind, StmtKind::Fn(_) | StmtKind::Use(_)) {
+            if matches!(
+                stmt.kind,
+                StmtKind::Fn(_) | StmtKind::Use(_) | StmtKind::Layer(_) | StmtKind::Model(_)
+            ) {
                 continue;
             }
             self.stmt(stmt)?;
@@ -995,6 +1035,80 @@ impl<'ctx> Compiler<'ctx> {
                 let ExprKind::Ident(name) = &targets[0].kind else {
                     return err("only plain variable assignment compiles for now");
                 };
+                // Inside `run`, assignment to a construction-environment
+                // binding writes the member store — never a local. This is
+                // what makes `w = descend(w, loss, lr)` train the model:
+                // the optimizer's new tensor replaces the member, the
+                // previous one drops exactly once inside the store (ADR 0004).
+                if !self.slots.contains_key(name)
+                    && !self.globals.contains_key(name)
+                    && let Some((instance, lt)) = self.layer_ctx
+                {
+                    let is_member = self
+                        .layer_types
+                        .get(lt)
+                        .is_some_and(|t| t.members.iter().any(|(k, _)| k == name));
+                    if is_member {
+                        let (tag, aux) = match &v {
+                            Val::Int(_) | Val::Float(_) | Val::Bool(_) => (0u64, 0u64),
+                            Val::Tensor(_) => (1u64, 0u64),
+                            Val::List(_, lty) => (2u64, lty.elem_tag()),
+                            Val::Text(_) => (3u64, 0u64),
+                            Val::LayerInstance(_, _) => (4u64, 0u64),
+                            Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+                                self.drop_value(v)?;
+                                return err("this value cannot be a layer member");
+                            }
+                        };
+                        // The store clones reference values — the
+                        // original drops right after the call, the same
+                        // discipline as list pushes and object literals.
+                        let owned = match &v {
+                            Val::Tensor(p) => Some((*p, 1u8)),
+                            Val::Text(p) => Some((*p, 2u8)),
+                            Val::List(p, _) => Some((*p, 3u8)),
+                            Val::LayerInstance(p, _) => Some((*p, 4u8)),
+                            _ => None,
+                        };
+                        let list_lty = match &v {
+                            Val::List(_, lty) => Some(*lty),
+                            _ => None,
+                        };
+                        let key_cstr = self
+                            .builder
+                            .build_global_string_ptr(name, "lmwrite")
+                            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                        let word = self.marshal_out(v)?;
+                        let set_fn = self
+                            .module
+                            .get_function("galva_rt_obj_set")
+                            .expect("declared in the runtime");
+                        self.builder
+                            .build_call(
+                                set_fn,
+                                &[
+                                    instance.into(),
+                                    key_cstr.as_pointer_value().into(),
+                                    word.into(),
+                                    self.i64().const_int(tag, false).into(),
+                                    self.i64().const_int(aux, false).into(),
+                                ],
+                                "lmemwrite",
+                            )
+                            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                        if let Some((p, kind)) = owned {
+                            match kind {
+                                1 => self.emit_drop(p)?,
+                                2 => self.emit_drop_str(p)?,
+                                3 => {
+                                    self.emit_drop_list(p, list_lty.unwrap_or(ScalarTy::ListEmpty))?
+                                }
+                                _ => self.emit_drop_obj(p)?,
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
                 let mut ty = match v {
                     Val::Int(_) => ScalarTy::Int,
                     Val::Float(_) => ScalarTy::Float,
@@ -1459,6 +1573,60 @@ impl<'ctx> Compiler<'ctx> {
         global.as_pointer_value()
     }
 
+    /// Identifier resolution inside and outside layers: local slots win
+    /// (they shadow, exactly like the oracle's scopes), then — while a `run`
+    /// body compiles — construction-environment bindings read through the
+    /// hidden instance's store.
+    fn load_layered(&mut self, name: &str) -> Result<Val<'ctx>, CompileError> {
+        if self.slots.contains_key(name) || self.globals.contains_key(name) {
+            return self.load(name);
+        }
+        if let Some((instance, lt)) = self.layer_ctx {
+            let member = self
+                .layer_types
+                .get(lt)
+                .and_then(|t| t.members.iter().find(|(k, _)| k == name))
+                .cloned();
+            if let Some((_, ty)) = member {
+                return self.emit_member_get(instance, name, ty);
+            }
+        }
+        self.load(name)
+    }
+
+    /// Read one member of a borrowed instance handle — obj_get clones
+    /// reference values out, so the result is owned by the caller while the
+    /// instance itself is never dropped here.
+    fn emit_member_get(
+        &mut self,
+        instance: inkwell::values::PointerValue<'ctx>,
+        key: &str,
+        ty: ScalarTy,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let key_bytes = self
+            .builder
+            .build_global_string_ptr(key, "lmemkey")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let function = self
+            .module
+            .get_function("galva_rt_obj_get")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(
+                function,
+                &[instance.into(), key_bytes.as_pointer_value().into()],
+                "lmemget",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+            call.try_as_basic_value()
+        else {
+            return err("member read did not return a word — internal error");
+        };
+        self.unmarshal_in(word, ty)
+    }
+
     fn load(&self, name: &str) -> Result<Val<'ctx>, CompileError> {
         // Local slots first — then top-level globals, visible from every
         // function. Anything else is undefined, exactly the interpreter's rule.
@@ -1643,7 +1811,7 @@ impl<'ctx> Compiler<'ctx> {
                 }
             }
             ExprKind::Bool(b) => Ok(Val::Bool(self.i64().const_int(*b as u64, false))),
-            ExprKind::Ident(name) => self.load(name),
+            ExprKind::Ident(name) => self.load_layered(name),
             ExprKind::Unary { op, operand } => {
                 let v = self.expr(operand)?;
                 match (op, v) {
@@ -1750,6 +1918,39 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     if name == "tensor" {
                         return self.tensor_from_data_call(args);
+                    }
+                    // Calling a layer instance — `lin(x)` dispatches to the
+                    // layer's `run` with the instance as the hidden first word.
+                    let callee_layer = self
+                        .slots
+                        .get(name.as_str())
+                        .or_else(|| self.globals.get(name.as_str()))
+                        .and_then(|(_, ty)| {
+                            if let ScalarTy::LayerType(lt) = ty {
+                                Some(*lt)
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(lt) = callee_layer {
+                        let instance_val = self.load(name)?;
+                        let Val::LayerInstance(instance, _) = instance_val else {
+                            return err("internal: layer slot did not hold an instance".to_string());
+                        };
+                        let mut values = Vec::new();
+                        for arg in args {
+                            let arg_name = arg.name.as_ref().map(|i| i.name.clone());
+                            values.push((arg_name, self.expr(&arg.value)?));
+                        }
+                        return self.call_layer_run(instance, lt, values);
+                    }
+                    if self.layer_decls.contains_key(name.as_str()) {
+                        let mut values = Vec::new();
+                        for arg in args {
+                            let arg_name = arg.name.as_ref().map(|i| i.name.clone());
+                            values.push((arg_name, self.expr(&arg.value)?));
+                        }
+                        return self.instantiate_layer(name, values);
                     }
                     let mut values = Vec::new();
                     for arg in args {
@@ -2367,6 +2568,15 @@ impl<'ctx> Compiler<'ctx> {
                         .map_err(|e| CompileError(format!("builder error: {e}")))?,
                 ))
             }
+            ScalarTy::LayerType(lt) => {
+                let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+                Ok(Val::LayerInstance(
+                    self.builder
+                        .build_int_to_ptr(word, ptr_ty, "uly")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    lt,
+                ))
+            }
             _ if ty.is_list() => {
                 let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
                 Ok(Val::List(
@@ -2516,6 +2726,732 @@ impl<'ctx> Compiler<'ctx> {
             call.try_as_basic_value()
         else {
             return err("a function call did not return a word — internal error");
+        };
+        self.unmarshal_in(word, ret_ty)
+    }
+
+    /// Instantiate a layer — `Linear(4, 3, seed: 1)` compiles as a call to
+    /// the constructor specialization, exactly the oracle's binding rules
+    /// resolved at compile time (ADR 0004). The instance is the object
+    /// runtime store underneath; what makes it a layer is compile-time.
+    fn instantiate_layer(
+        &mut self,
+        name: &str,
+        args: Vec<(Option<String>, Val<'ctx>)>,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let Some(info) = self.layer_decls.get(name).cloned() else {
+            return err(format!("`{name}` is not a declared layer"));
+        };
+        // The oracle's binding, computed at compile time — identical to
+        // call_function_typed: positional in order, named by parameter name.
+        let mut bound: Vec<Option<Val<'ctx>>> = (0..info.params.len()).map(|_| None).collect();
+        let mut position = 0usize;
+        for (arg_name, value) in args {
+            match arg_name {
+                None => {
+                    if position >= info.params.len() {
+                        return err(format!(
+                            "`{name}` takes {} argument(s) — more were given",
+                            info.params.len()
+                        ));
+                    }
+                    if bound[position].is_some() {
+                        return err(format!(
+                            "`{}` was given twice",
+                            info.params[position].name.name
+                        ));
+                    }
+                    bound[position] = Some(value);
+                    position += 1;
+                }
+                Some(n) => {
+                    let Some(index) = info.params.iter().position(|p| p.name.name == n) else {
+                        return err(format!("`{name}` has no parameter `{n}`"));
+                    };
+                    if bound[index].is_some() {
+                        return err(format!("`{n}` was given twice"));
+                    }
+                    bound[index] = Some(value);
+                }
+            }
+        }
+        let mut key_types: Vec<Option<ScalarTy>> = Vec::new();
+        let mut supplied: Vec<Val<'ctx>> = Vec::new();
+        for (i, entry) in bound.into_iter().enumerate() {
+            match entry {
+                Some(v) => {
+                    key_types.push(Some(match &v {
+                        Val::Int(_) => ScalarTy::Int,
+                        Val::Float(_) => ScalarTy::Float,
+                        Val::Bool(_) => ScalarTy::Bool,
+                        Val::Tensor(_) => ScalarTy::Tensor,
+                        Val::List(_, lty) => *lty,
+                        Val::Text(_) => ScalarTy::Text,
+                        Val::Object(_, _) => ScalarTy::Object,
+                        Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
+                        Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
+                    }));
+                    supplied.push(v);
+                }
+                None => {
+                    if info.params[i].default.is_none() {
+                        return err(format!("missing argument `{}`", info.params[i].name.name));
+                    }
+                    key_types.push(None);
+                }
+            }
+        }
+        let key = (format!("layer:{name}"), key_types);
+        if !self.specializations.contains_key(&key) {
+            if self.compiling.contains(&key) {
+                return err(format!(
+                    "layer `{name}` instantiates itself in its own body — recursive layers are not in the compiled subset"
+                ));
+            }
+            self.compile_layer_ctor(&key)?;
+        }
+        let function = self.specializations[&key];
+        let Some(&lt) = self.layer_type_of.get(&key) else {
+            return err("internal: layer constructor did not register its type".to_string());
+        };
+
+        // Marshal: reference arguments are cloned — ownership of the clone
+        // passes to the constructor, whose parameter slots drop at exit.
+        let mut words: Vec<inkwell::values::BasicMetadataValueEnum> = Vec::new();
+        for v in supplied {
+            let v = match v {
+                Val::Tensor(p) => {
+                    let cloned = self.rt_call_tensor("galva_rt_clone", &[p.into()])?;
+                    self.emit_drop(p)?;
+                    Val::Tensor(cloned)
+                }
+                Val::List(p, lty) => {
+                    let cloned = self.rt_call_tensor("galva_rt_list_clone", &[p.into()])?;
+                    self.emit_drop_list(p, lty)?;
+                    Val::List(cloned, lty)
+                }
+                Val::LayerInstance(p, lt) => {
+                    let cloned = self.rt_call_tensor("galva_rt_obj_clone", &[p.into()])?;
+                    self.emit_drop_obj(p)?;
+                    Val::LayerInstance(cloned, lt)
+                }
+                other => other,
+            };
+            words.push(self.marshal_out(v)?.into());
+        }
+        let call = self
+            .builder
+            .build_call(function, &words, "lctor")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+            call.try_as_basic_value()
+        else {
+            return err("a layer constructor did not return a word — internal error");
+        };
+        let ptr = self
+            .builder
+            .build_int_to_ptr(
+                word,
+                self.context.ptr_type(inkwell::AddressSpace::default()),
+                "linst",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        Ok(Val::LayerInstance(ptr, lt))
+    }
+
+    /// Compile a layer constructor specialization: parameters bind exactly
+    /// like a function's, then member assignments evaluate in order — each
+    /// visible to the next through a local slot — and write into the object
+    /// store. The handle returns as a word; the instance's members are the
+    /// store's clones, so slot drops at exit never touch them (ADR 0004).
+    fn compile_layer_ctor(
+        &mut self,
+        key: &(String, Vec<Option<ScalarTy>>),
+    ) -> Result<(), CompileError> {
+        let (key_name, types) = key;
+        let name = key_name
+            .strip_prefix("layer:")
+            .expect("layer keys are prefixed");
+        let Some(info) = self.layer_decls.get(name).cloned() else {
+            return err(format!("`{name}` is not a declared layer"));
+        };
+        let mangled = format!(
+            "galva_layer_{}_{}",
+            name,
+            types
+                .iter()
+                .map(|t| match t {
+                    Some(ScalarTy::Int) => "i",
+                    Some(ScalarTy::Float) => "f",
+                    Some(ScalarTy::Bool) => "b",
+                    Some(ScalarTy::Tensor) => "t",
+                    Some(ScalarTy::ListTensor) => "T",
+                    Some(ScalarTy::ListInt) => "I",
+                    Some(ScalarTy::ListFloat) => "F",
+                    Some(ScalarTy::ListBool) => "B",
+                    Some(ScalarTy::ListText) => "x",
+                    Some(ScalarTy::ListEmpty) => "E",
+                    Some(ScalarTy::ListListTensor) => "TT",
+                    Some(ScalarTy::ListListInt) => "II",
+                    Some(ScalarTy::ListListFloat) => "FF",
+                    Some(ScalarTy::ListListBool) => "BB",
+                    Some(ScalarTy::ListListText) => "xx",
+                    Some(ScalarTy::LayerType(lt)) => {
+                        Box::leak(format!("L{lt}").into_boxed_str())
+                    }
+                    Some(ScalarTy::Text) => "s",
+                    Some(ScalarTy::Object) => "o",
+                    Some(ScalarTy::NoneTy) => "n",
+                    None => "d",
+                })
+                .collect::<String>()
+        );
+        let supplied_count = types.iter().flatten().count();
+        let fn_type = self
+            .i64()
+            .fn_type(&vec![self.i64().into(); supplied_count], false);
+        let function = self.module.add_function(&mangled, fn_type, None);
+        self.specializations.insert(key.clone(), function);
+        self.compiling.push(key.clone());
+
+        let saved_block = self.builder.get_insert_block();
+        let saved_slots = std::mem::take(&mut self.slots);
+        let saved_scopes = std::mem::take(&mut self.scopes);
+
+        let entry = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+        self.begin_scope();
+        // Parameter binding — the exact discipline of compile_specialization:
+        // supplied words unmarshal in order, defaults compile in scope.
+        let mut word_index = 0u32;
+        for (i, param) in info.params.iter().enumerate() {
+            let (ty, value) = match types[i] {
+                Some(ty) => {
+                    let word = function
+                        .get_nth_param(word_index)
+                        .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                        .into_int_value();
+                    word_index += 1;
+                    (ty, self.unmarshal_in(word, ty)?)
+                }
+                None => {
+                    let default = param
+                        .default
+                        .clone()
+                        .expect("checked at the call site — unsupplied parameters have defaults");
+                    let v = self.expr(&default)?;
+                    let ty = match v {
+                        Val::Int(_) => ScalarTy::Int,
+                        Val::Float(_) => ScalarTy::Float,
+                        Val::Bool(_) => ScalarTy::Bool,
+                        Val::Tensor(_) => ScalarTy::Tensor,
+                        Val::List(_, lty) => lty,
+                        Val::Text(_) => ScalarTy::Text,
+                        Val::Object(_, _) => ScalarTy::Object,
+                        Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                        Val::NoneLit => ScalarTy::NoneTy,
+                        Val::Holey(_) => ScalarTy::NoneTy,
+                    };
+                    (ty, v)
+                }
+            };
+            let slot = self.alloca(&param.name.name, ty);
+            let stored: inkwell::values::BasicValueEnum = match value {
+                Val::Int(x) | Val::Bool(x) => x.into(),
+                Val::Float(x) => x.into(),
+                Val::Tensor(x) => x.into(),
+                Val::List(x, _) => x.into(),
+                Val::Text(x) => x.into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) => x.into(),
+                Val::Holey(x) => x.into(),
+                Val::NoneLit => self
+                    .context
+                    .ptr_type(inkwell::AddressSpace::default())
+                    .const_null()
+                    .into(),
+            };
+            self.builder
+                .build_store(slot, stored)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+
+        // The instance — members write into it in declaration order.
+        let instance = self.rt_call_tensor("galva_rt_obj_new", &[])?;
+        // Parameters are construction-environment bindings too: the oracle
+        // reads them uniformly through member access, so they write into the
+        // store first — a member of the same name shadows by replacing,
+        // exactly like the environment rebinding.
+        let set_fn_early = self
+            .module
+            .get_function("galva_rt_obj_set")
+            .expect("declared in the runtime");
+        let mut member_types: Vec<(String, ScalarTy)> = Vec::new();
+        for param in info.params.iter() {
+            // Every parameter bound into a slot above — its type is the slot's.
+            let Some((_, ty)) = self.slots.get(&param.name.name).copied() else {
+                continue;
+            };
+            let loaded = self.load(&param.name.name)?;
+            // The store clones reference values — the loaded clone drops
+            // right after the write, exactly the object-literal discipline.
+            let loaded_owned = match &loaded {
+                Val::Tensor(p) => Some((*p, 1u8)),
+                Val::Text(p) => Some((*p, 2u8)),
+                Val::List(p, _) => Some((*p, 3u8)),
+                Val::LayerInstance(p, _) => Some((*p, 4u8)),
+                _ => None,
+            };
+            let (tag, aux) = match ty {
+                ScalarTy::Int | ScalarTy::Float | ScalarTy::Bool => (0u64, 0u64),
+                ScalarTy::Tensor => (1u64, 0u64),
+                t if t.is_list() => (2u64, t.elem_tag()),
+                ScalarTy::Text => (3u64, 0u64),
+                ScalarTy::LayerType(_) => (4u64, 0u64),
+                _ => (0u64, 0u64),
+            };
+            let key_cstr = self
+                .builder
+                .build_global_string_ptr(&param.name.name, "lparkey")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let word = self.marshal_out(loaded)?;
+            self.builder
+                .build_call(
+                    set_fn_early,
+                    &[
+                        instance.into(),
+                        key_cstr.as_pointer_value().into(),
+                        word.into(),
+                        self.i64().const_int(tag, false).into(),
+                        self.i64().const_int(aux, false).into(),
+                    ],
+                    "lparset",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            if let Some((p, kind)) = loaded_owned {
+                match kind {
+                    1 => self.emit_drop(p)?,
+                    2 => self.emit_drop_str(p)?,
+                    3 => self.emit_drop_list(p, ty)?,
+                    _ => self.emit_drop_obj(p)?,
+                }
+            }
+            member_types.push((param.name.name.clone(), ty));
+        }
+        let set_fn = self
+            .module
+            .get_function("galva_rt_obj_set")
+            .expect("declared in the runtime");
+        for member in &info.members {
+            let galva_syntax::ast::StmtKind::Assign { targets, value, .. } = &member.kind else {
+                return err(
+                    "layer bodies declare members with `name = …` — other statements are not in the compiled subset yet",
+                );
+            };
+            if targets.len() != 1 {
+                return err("layer members are plain declarations — `name = value`");
+            }
+            let galva_syntax::ast::ExprKind::Ident(member_name) = &targets[0].kind else {
+                return err("layer members are plain names — `name = value`");
+            };
+            let v = self.expr(value)?;
+            let (tag, aux, ty) = match &v {
+                Val::Int(_) => (0u64, 0u64, ScalarTy::Int),
+                Val::Float(_) => (0u64, 0u64, ScalarTy::Float),
+                Val::Bool(_) => (0u64, 0u64, ScalarTy::Bool),
+                Val::Tensor(_) => (1u64, 0u64, ScalarTy::Tensor),
+                Val::List(_, lty) => (2u64, lty.elem_tag(), *lty),
+                Val::Text(_) => (3u64, 0u64, ScalarTy::Text),
+                Val::LayerInstance(_, lt) => (4u64, 0u64, ScalarTy::LayerType(*lt)),
+                Val::Object(_, _) => {
+                    self.drop_value(v)?;
+                    return err(
+                        "plain objects as layer members are not in the compiled subset yet",
+                    );
+                }
+                Val::NoneLit | Val::Holey(_) => {
+                    self.drop_value(v)?;
+                    return err("none cannot be a layer member");
+                }
+            };
+            // The member stays visible to later members by name — extract
+            // the raw before marshalling (inkwell values copy freely), then
+            // the slot owns the original handle while the store owns its clone.
+            let stored: inkwell::values::BasicValueEnum = match &v {
+                Val::Int(x) | Val::Bool(x) => (*x).into(),
+                Val::Float(x) => (*x).into(),
+                Val::Tensor(x) => (*x).into(),
+                Val::List(x, _) => (*x).into(),
+                Val::Text(x) => (*x).into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) => (*x).into(),
+                Val::Holey(x) => (*x).into(),
+                Val::NoneLit => self
+                    .context
+                    .ptr_type(inkwell::AddressSpace::default())
+                    .const_null()
+                    .into(),
+            };
+            let member_slot = self.alloca(member_name, ty);
+            self.builder
+                .build_store(member_slot, stored)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let key_cstr = self
+                .builder
+                .build_global_string_ptr(member_name, "lmemkey")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let word = self.marshal_out(v)?;
+            self.builder
+                .build_call(
+                    set_fn,
+                    &[
+                        instance.into(),
+                        key_cstr.as_pointer_value().into(),
+                        word.into(),
+                        self.i64().const_int(tag, false).into(),
+                        self.i64().const_int(aux, false).into(),
+                    ],
+                    "lmemset",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            if let Some(entry) = member_types.iter_mut().find(|(k, _)| k == member_name) {
+                entry.1 = ty;
+            } else {
+                member_types.push((member_name.clone(), ty));
+            }
+        }
+
+        // Register the type — the shape is shared with plain objects so
+        // member access uses one machinery.
+        let shape = self.register_obj_shape(member_types.clone());
+        self.layer_types.push(LayerTypeInfo {
+            name: name.to_string(),
+            members: member_types,
+            shape,
+        });
+        let lt = self.layer_types.len() - 1;
+        self.layer_type_of.insert(key.clone(), lt);
+
+        // Return the handle as a word — slots drop, the store keeps its clones.
+        let word = self
+            .builder
+            .build_ptr_to_int(instance, self.i64(), "lret")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.emit_drop_all_slots()?;
+        self.builder
+            .build_return(Some(&word))
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.slots = saved_slots;
+        self.scopes = saved_scopes;
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+        self.compiling.pop();
+        Ok(())
+    }
+
+    /// Compile a `run` specialization: the hidden instance is the first word,
+    /// borrowed — the caller keeps ownership. Inside, member and parameter
+    /// names resolve through the store, and assignment to a member writes
+    /// the store, so `w = descend(w, loss, lr)` trains the model (ADR 0004).
+    fn compile_layer_run(
+        &mut self,
+        key: &(String, Vec<Option<ScalarTy>>),
+        lt: usize,
+    ) -> Result<(), CompileError> {
+        let (key_name, types) = key;
+        let stripped = key_name
+            .strip_prefix("run:")
+            .expect("run keys are prefixed");
+        let name = stripped
+            .rsplit_once(':')
+            .map(|(n, _)| n)
+            .expect("run keys carry the layer type index");
+        let Some(info) = self.layer_decls.get(name).cloned() else {
+            return err(format!("`{name}` is not a declared layer"));
+        };
+        let Some((run_params, run_body)) = info.run.clone() else {
+            return err(format!(
+                "layer `{name}` has no `run` block — it cannot be called"
+            ));
+        };
+        let mangled = format!(
+            "galva_run_{}_{}_{}",
+            name,
+            lt,
+            types
+                .iter()
+                .map(|t| match t {
+                    Some(ScalarTy::Int) => "i",
+                    Some(ScalarTy::Float) => "f",
+                    Some(ScalarTy::Bool) => "b",
+                    Some(ScalarTy::Tensor) => "t",
+                    Some(ScalarTy::ListTensor) => "T",
+                    Some(ScalarTy::ListInt) => "I",
+                    Some(ScalarTy::ListFloat) => "F",
+                    Some(ScalarTy::ListBool) => "B",
+                    Some(ScalarTy::ListText) => "x",
+                    Some(ScalarTy::ListEmpty) => "E",
+                    Some(ScalarTy::ListListTensor) => "TT",
+                    Some(ScalarTy::ListListInt) => "II",
+                    Some(ScalarTy::ListListFloat) => "FF",
+                    Some(ScalarTy::ListListBool) => "BB",
+                    Some(ScalarTy::ListListText) => "xx",
+                    Some(ScalarTy::LayerType(lt)) => {
+                        Box::leak(format!("L{lt}").into_boxed_str())
+                    }
+                    Some(ScalarTy::Text) => "s",
+                    Some(ScalarTy::Object) => "o",
+                    Some(ScalarTy::NoneTy) => "n",
+                    None => "d",
+                })
+                .collect::<String>()
+        );
+        let supplied_count = types.iter().flatten().count();
+        // Word zero is the borrowed instance — the rest are supplied args.
+        let fn_type = self
+            .i64()
+            .fn_type(&vec![self.i64().into(); supplied_count + 1], false);
+        let function = self.module.add_function(&mangled, fn_type, None);
+        self.specializations.insert(key.clone(), function);
+        self.compiling.push(key.clone());
+
+        let saved_block = self.builder.get_insert_block();
+        let saved_slots = std::mem::take(&mut self.slots);
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_layer_ctx = self.layer_ctx;
+
+        let entry = self.context.append_basic_block(function, "entry");
+        self.builder.position_at_end(entry);
+        self.begin_scope();
+        let instance_word = function
+            .get_nth_param(0)
+            .ok_or_else(|| CompileError("missing instance value".to_string()))?
+            .into_int_value();
+        let instance = self
+            .builder
+            .build_int_to_ptr(
+                instance_word,
+                self.context.ptr_type(inkwell::AddressSpace::default()),
+                "runinst",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.layer_ctx = Some((instance, lt));
+
+        // Run parameters bind exactly like function parameters — supplied
+        // words unmarshal from index 1, defaults compile in scope.
+        let mut word_index = 1u32;
+        for (i, param) in run_params.iter().enumerate() {
+            let (ty, value) = match types[i] {
+                Some(ty) => {
+                    let word = function
+                        .get_nth_param(word_index)
+                        .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                        .into_int_value();
+                    word_index += 1;
+                    (ty, self.unmarshal_in(word, ty)?)
+                }
+                None => {
+                    let default = param
+                        .default
+                        .clone()
+                        .expect("checked at the call site — unsupplied parameters have defaults");
+                    let v = self.expr(&default)?;
+                    let ty = match v {
+                        Val::Int(_) => ScalarTy::Int,
+                        Val::Float(_) => ScalarTy::Float,
+                        Val::Bool(_) => ScalarTy::Bool,
+                        Val::Tensor(_) => ScalarTy::Tensor,
+                        Val::List(_, lty) => lty,
+                        Val::Text(_) => ScalarTy::Text,
+                        Val::Object(_, _) => ScalarTy::Object,
+                        Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                        Val::NoneLit => ScalarTy::NoneTy,
+                        Val::Holey(_) => ScalarTy::NoneTy,
+                    };
+                    (ty, v)
+                }
+            };
+            let slot = self.alloca(&param.name.name, ty);
+            let stored: inkwell::values::BasicValueEnum = match value {
+                Val::Int(x) | Val::Bool(x) => x.into(),
+                Val::Float(x) => x.into(),
+                Val::Tensor(x) => x.into(),
+                Val::List(x, _) => x.into(),
+                Val::Text(x) => x.into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) => x.into(),
+                Val::Holey(x) => x.into(),
+                Val::NoneLit => self
+                    .context
+                    .ptr_type(inkwell::AddressSpace::default())
+                    .const_null()
+                    .into(),
+            };
+            self.builder
+                .build_store(slot, stored)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+
+        self.block(&run_body)?;
+        // No explicit return — `run` evaluates to none, the zero word.
+        let terminated = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_terminator())
+            .is_some();
+        if !terminated {
+            self.emit_drop_all_slots()?;
+            let zero = self.i64().const_int(0, false);
+            self.builder
+                .build_return(Some(&zero))
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+
+        self.slots = saved_slots;
+        self.scopes = saved_scopes;
+        self.layer_ctx = saved_layer_ctx;
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+        self.compiling.pop();
+        Ok(())
+    }
+
+    /// Dispatch a call on a layer instance: bind arguments by the oracle's
+    /// rules against the `run` parameters, pass the instance as the borrowed
+    /// hidden first word — the caller keeps ownership and drops after.
+    fn call_layer_run(
+        &mut self,
+        instance: inkwell::values::PointerValue<'ctx>,
+        lt: usize,
+        args: Vec<(Option<String>, Val<'ctx>)>,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let Some(type_info) = self.layer_types.get(lt) else {
+            return err("internal: unknown layer type at call".to_string());
+        };
+        let layer_name = type_info.name.clone();
+        let Some(info) = self.layer_decls.get(&layer_name).cloned() else {
+            return err(format!("`{layer_name}` is not a declared layer"));
+        };
+        let Some((run_params, _)) = info.run.clone() else {
+            self.emit_drop_obj(instance)?;
+            return err(format!(
+                "layer `{layer_name}` has no `run` block — it cannot be called"
+            ));
+        };
+        // The oracle's binding — positional in order, named by parameter name.
+        let mut bound: Vec<Option<Val<'ctx>>> = (0..run_params.len()).map(|_| None).collect();
+        let mut position = 0usize;
+        for (arg_name, value) in args {
+            match arg_name {
+                None => {
+                    if position >= run_params.len() {
+                        return err(format!(
+                            "`run` takes {} argument(s) — more were given",
+                            run_params.len()
+                        ));
+                    }
+                    if bound[position].is_some() {
+                        return err(format!(
+                            "`{}` was given twice",
+                            run_params[position].name.name
+                        ));
+                    }
+                    bound[position] = Some(value);
+                    position += 1;
+                }
+                Some(n) => {
+                    let Some(index) = run_params.iter().position(|p| p.name.name == n) else {
+                        return err(format!("`run` has no parameter `{n}`"));
+                    };
+                    if bound[index].is_some() {
+                        return err(format!("`{n}` was given twice"));
+                    }
+                    bound[index] = Some(value);
+                }
+            }
+        }
+        let mut key_types: Vec<Option<ScalarTy>> = Vec::new();
+        let mut supplied: Vec<Val<'ctx>> = Vec::new();
+        for (i, entry) in bound.into_iter().enumerate() {
+            match entry {
+                Some(v) => {
+                    key_types.push(Some(match &v {
+                        Val::Int(_) => ScalarTy::Int,
+                        Val::Float(_) => ScalarTy::Float,
+                        Val::Bool(_) => ScalarTy::Bool,
+                        Val::Tensor(_) => ScalarTy::Tensor,
+                        Val::List(_, lty) => *lty,
+                        Val::Text(_) => ScalarTy::Text,
+                        Val::Object(_, _) => ScalarTy::Object,
+                        Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
+                        Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
+                    }));
+                    supplied.push(v);
+                }
+                None => {
+                    if run_params[i].default.is_none() {
+                        return err(format!("missing argument `{}`", run_params[i].name.name));
+                    }
+                    key_types.push(None);
+                }
+            }
+        }
+        let key = (format!("run:{layer_name}:{lt}"), key_types);
+        if !self.specializations.contains_key(&key) {
+            if self.compiling.contains(&key) {
+                return err(format!(
+                    "layer `{layer_name}` runs itself recursively in a way the compiler cannot yet follow"
+                ));
+            }
+            self.compile_layer_run(&key, lt)?;
+        }
+        let function = self.specializations[&key];
+
+        // Marshal: instance first as a borrowed pointer word — reference
+        // arguments clone exactly like function calls.
+        let mut words: Vec<inkwell::values::BasicMetadataValueEnum> = Vec::new();
+        let inst_word = self
+            .builder
+            .build_ptr_to_int(instance, self.i64(), "instword")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        words.push(inst_word.into());
+        for v in supplied {
+            let v = match v {
+                Val::Tensor(p) => {
+                    let cloned = self.rt_call_tensor("galva_rt_clone", &[p.into()])?;
+                    self.emit_drop(p)?;
+                    Val::Tensor(cloned)
+                }
+                Val::List(p, lty) => {
+                    let cloned = self.rt_call_tensor("galva_rt_list_clone", &[p.into()])?;
+                    self.emit_drop_list(p, lty)?;
+                    Val::List(cloned, lty)
+                }
+                Val::LayerInstance(p, lt) => {
+                    let cloned = self.rt_call_tensor("galva_rt_obj_clone", &[p.into()])?;
+                    self.emit_drop_obj(p)?;
+                    Val::LayerInstance(cloned, lt)
+                }
+                other => other,
+            };
+            words.push(self.marshal_out(v)?.into());
+        }
+        let call = self
+            .builder
+            .build_call(function, &words, "runcall")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        // The caller's own instance handle drops after the call — the callee
+        // only ever borrowed it.
+        self.emit_drop_obj(instance)?;
+        let ret_ty = self.ret_types.get(&key).copied().ok_or_else(|| {
+            CompileError(format!(
+                "`{layer_name}`s run has no `return` — a layer call must produce a value in the compiled subset"
+            ))
+        })?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+            call.try_as_basic_value()
+        else {
+            return err("a layer run did not return a word — internal error");
         };
         self.unmarshal_in(word, ret_ty)
     }
@@ -3273,9 +4209,15 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Float(x) => x.into(),
                     Val::Tensor(x) => x.into(),
                     Val::Text(x) => x.into(),
-                    Val::List(_, _) | Val::Object(_, _) | Val::LayerInstance(_, _) | Val::NoneLit | Val::Holey(_) => {
+                    Val::List(_, _)
+                    | Val::Object(_, _)
+                    | Val::LayerInstance(_, _)
+                    | Val::NoneLit
+                    | Val::Holey(_) => {
                         self.emit_drop_list(handle, lty)?;
-                        return err("lists of lists, objects or layers are not in the compiled subset");
+                        return err(
+                            "lists of lists, objects or layers are not in the compiled subset",
+                        );
                     }
                 };
                 if existing_ty.is_runtime_object() {
@@ -3312,7 +4254,11 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
                 Val::Text(x) => x.into(),
-                Val::List(_, _) | Val::Object(_, _) | Val::LayerInstance(_, _) | Val::NoneLit | Val::Holey(_) => {
+                Val::List(_, _)
+                | Val::Object(_, _)
+                | Val::LayerInstance(_, _)
+                | Val::NoneLit
+                | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
                     return err("lists of lists, objects or layers are not in the compiled subset");
                 }
@@ -3642,7 +4588,11 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(x) => x.into(),
             Val::Tensor(x) => x.into(),
             Val::Text(x) => x.into(),
-            Val::List(_, _) | Val::Object(_, _) | Val::LayerInstance(_, _) | Val::NoneLit | Val::Holey(_) => {
+            Val::List(_, _)
+            | Val::Object(_, _)
+            | Val::LayerInstance(_, _)
+            | Val::NoneLit
+            | Val::Holey(_) => {
                 self.emit_drop_list(list, lty)?;
                 return err("lists of lists, objects or layers are not in the compiled subset");
             }
@@ -3856,7 +4806,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(i) => ("galva_rt_str_from_bool", i.into()),
             Val::Float(f) => ("galva_rt_str_from_f64", f.into()),
             Val::LayerInstance(_, _) => {
-                return err("converting a layer instance to a string is not in the compiled subset yet");
+                return err(
+                    "converting a layer instance to a string is not in the compiled subset yet",
+                );
             }
             Val::Tensor(p) => {
                 let function = self
@@ -4047,9 +4999,25 @@ impl<'ctx> Compiler<'ctx> {
                 }
             };
         }
-        let Val::Object(handle, shape) = v else {
-            self.drop_value(v)?;
-            return err("member access compiles on tensors and objects in the compiled subset");
+        let (handle, shape) = match v {
+            Val::Object(handle, shape) => (handle, shape),
+            // A layer instance reads through its type's member table — the
+            // object store underneath makes the access machinery identical
+            // (ADR 0004).
+            Val::LayerInstance(handle, lt) => {
+                let shape = self.layer_types.get(lt).map(|t| t.shape);
+                let Some(shape) = shape else {
+                    self.emit_drop_obj(handle)?;
+                    return err("internal: unknown layer type at member access".to_string());
+                };
+                (handle, shape)
+            }
+            other => {
+                self.drop_value(other)?;
+                return err(
+                    "member access compiles on tensors, objects and layers in the compiled subset",
+                );
+            }
         };
         let Some((_, ty)) = self
             .obj_shapes
