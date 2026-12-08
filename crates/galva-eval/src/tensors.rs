@@ -591,10 +591,16 @@ impl Interpreter {
             Sub => t_ops::sub(&a, &b),
             Mul => t_ops::mul(&a, &b),
             Div => t_ops::div(&a, &b),
+            Lt => t_ops::cmp_lt(&a, &b),
+            LtEq => t_ops::cmp_lt_eq(&a, &b),
+            Gt => t_ops::cmp_gt(&a, &b),
+            GtEq => t_ops::cmp_gt_eq(&a, &b),
+            Eq => t_ops::cmp_eq(&a, &b),
+            NotEq => t_ops::cmp_not_eq(&a, &b),
             _ => {
                 return Err(RuntimeError::new(
                     span,
-                    "tensors support `+ - * / **` — comparisons and logic come with the checker",
+                    "tensors support arithmetic and comparisons — logic combines masks with multiplication",
                 ));
             }
         }

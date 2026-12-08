@@ -325,6 +325,10 @@ fn backward_node(
             Ok(vec![Some(grad_x), None])
         }
         Op::Argmax { .. } => Ok(vec![None]),
+        // Comparisons are choices — no gradient, like argmax.
+        Op::CmpLt | Op::CmpLtEq | Op::CmpGt | Op::CmpGtEq | Op::CmpEq | Op::CmpNotEq => {
+            Ok(vec![None, None])
+        }
         Op::Narrow { over, start, len } => {
             // The gradient of the input is the output gradient scattered back
             // into its slice, zeros elsewhere.

@@ -132,6 +132,9 @@ fn norm(x: [tokens, dim] f32, eps: f32 = 1e-5) -> [tokens, dim] f32 { … }
 - Element-wise operations (`+ - * / **`, comparisons, math functions) align axes **by name**.
   An axis present in only one operand is broadcast. Axis order in memory is the compiler's
   choice.
+- Comparisons produce mask tensors: 1.0 where true, 0.0 where false. Masks combine with
+  multiplication (`a and b` on masks is `a * b`) and select the same way; NaN compares
+  false everywhere. No gradient flows through a comparison — it is a choice, like `argmax`.
 - Reductions name the axes they remove: `sum(x, over: dim)`, `mean(x, over: tokens)`,
   `softmax(x, over: keys)`.
 - `dot(a, b, over: k)` multiplies and sums over the shared axis `k`. All other shared axes

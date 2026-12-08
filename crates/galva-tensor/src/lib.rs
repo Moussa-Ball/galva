@@ -77,6 +77,14 @@ pub enum Op {
     Mul,
     Div,
     Neg,
+    /// Element-wise comparisons — 1.0 where true, 0.0 where false. Like
+    /// argmax they are choices: no gradient flows through them.
+    CmpLt,
+    CmpLtEq,
+    CmpGt,
+    CmpGtEq,
+    CmpEq,
+    CmpNotEq,
     PowConst(f32),
     Exp,
     Log,
@@ -402,6 +410,12 @@ impl Op {
     /// Stable lowercase name for census reporting.
     pub(crate) fn name(&self) -> &'static str {
         match self {
+            Op::CmpLt => "cmp_lt",
+            Op::CmpLtEq => "cmp_lt_eq",
+            Op::CmpGt => "cmp_gt",
+            Op::CmpGtEq => "cmp_gt_eq",
+            Op::CmpEq => "cmp_eq",
+            Op::CmpNotEq => "cmp_not_eq",
             Op::Add => "add",
             Op::Sub => "sub",
             Op::Mul => "mul",

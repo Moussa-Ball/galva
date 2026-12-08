@@ -135,6 +135,39 @@ pub fn mul(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
     binary(a, b, Op::Mul, |x, y| x * y)
 }
 
+// Element-wise comparisons — 1.0 where true, 0.0 where false, the
+// multiplicative-mask convention. NaN compares false everywhere, exactly
+// the IEEE rule the hardware gives. Axes align by name like every
+// element-wise operation; broadcasting works the same.
+
+fn bit(flag: bool) -> f32 {
+    if flag { 1.0 } else { 0.0 }
+}
+
+pub fn cmp_lt(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    binary(a, b, Op::CmpLt, |x, y| bit(x < y))
+}
+
+pub fn cmp_lt_eq(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    binary(a, b, Op::CmpLtEq, |x, y| bit(x <= y))
+}
+
+pub fn cmp_gt(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    binary(a, b, Op::CmpGt, |x, y| bit(x > y))
+}
+
+pub fn cmp_gt_eq(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    binary(a, b, Op::CmpGtEq, |x, y| bit(x >= y))
+}
+
+pub fn cmp_eq(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    binary(a, b, Op::CmpEq, |x, y| bit(x == y))
+}
+
+pub fn cmp_not_eq(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    binary(a, b, Op::CmpNotEq, |x, y| bit(x != y))
+}
+
 pub fn div(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
     binary(a, b, Op::Div, |x, y| x / y)
 }

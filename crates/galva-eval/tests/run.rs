@@ -243,3 +243,38 @@ fn reductions_remove_several_axes() {
         &["10.0000", "2.5000"],
     );
 }
+
+#[test]
+fn tensor_comparisons_produce_masks() {
+    let out = run(
+        "x = tensor([1.0, 2.0, 3.0, 4.0], axes: [n: 4])\nprint(x < 2.5)\nprint(x == 2.0)\nprint(x >= 3.0)\nprint(x != 2.0)\n",
+    )
+    .expect("runs");
+    assert_eq!(out[0], "tensor(n 4) [1.000, 1.000, 0.000, 0.000]");
+    assert_eq!(out[1], "tensor(n 4) [0.000, 1.000, 0.000, 0.000]");
+    assert_eq!(out[2], "tensor(n 4) [0.000, 0.000, 1.000, 1.000]");
+    assert_eq!(out[3], "tensor(n 4) [1.000, 0.000, 1.000, 1.000]");
+}
+
+#[test]
+fn tensor_comparisons_broadcast_across_named_axes() {
+    let out = run(
+        "a = tensor([[1.0, 2.0], [3.0, 4.0]], axes: [rows: 2, cols: 2])\nb = tensor([2.0, 3.0], axes: [cols: 2])\nprint(a < b)\n",
+    )
+    .expect("runs");
+    assert_eq!(
+        out[0],
+        "tensor(rows 2 × cols 2) [1.000, 1.000, 0.000, 0.000]"
+    );
+}
+
+#[test]
+fn masks_multiply_and_gradients_flow_through() {
+    // y = sum(w * mask) — the comparison is a choice (no gradient), but the
+    // multiplication routes the gradient to w exactly where the mask is one.
+    let out = run(
+        "w = randn([a: 2], seed: 1)\nx = tensor([1.0, 2.0], axes: [a: 2])\nmask = x > 0.5\ny = (w * mask).sum(over: a)\ny.backward()\nprint(w.grad)\n",
+    )
+    .expect("runs");
+    assert_eq!(out[0], "tensor(a 2) [1.000, 1.000]");
+}

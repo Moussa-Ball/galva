@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — tensor comparisons in the reference interpreter
+
+- **Element-wise comparisons produce mask tensors** — 1.0 where true, 0.0
+  where false, axes aligned by name with broadcasting like every element-wise
+  operation. SPEC §6.2 now carries the convention: masks combine and select
+  with multiplication, NaN compares false everywhere, and no gradient flows
+  through a comparison — it is a choice, like argmax, and backward walks
+  through masked computations keep working.
+- Oracle golden tests cover scalar broadcast, tensor-tensor, cross-axis
+  broadcasting and the gradient contract.
+
 ### Added — repeat chains in member position + the weights builtin (oracle)
 
 - **`repeat n as i { … }` in member position builds the chain** — the
