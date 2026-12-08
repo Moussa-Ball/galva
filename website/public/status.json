@@ -1,61 +1,62 @@
 {
-  "project": "galva",
-  "version": "0.0.0",
-  "phase": "early-development",
-  "updated": "2026-12-22",
-  "milestones": {
-    "M0": {
-      "title": "Foundations",
-      "state": "done",
-      "note": "Workspace, CI, EN/FR website, diagnostics style"
-    },
-    "M1": {
-      "title": "Syntax",
-      "state": "done",
-      "note": "Full grammar parses, galva check and galva fmt work"
-    },
-    "M2": {
-      "title": "Checking",
-      "state": "building",
-      "note": "galva check verifies names, types and named-axis shapes before running \u2014 zero false positives on every runnable example"
-    },
-    "M3": {
-      "title": "Reference interpreter",
-      "state": "done",
-      "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
-    },
-    "M4": {
-      "title": "Standard library",
-      "state": "building",
-      "note": "A small GPT written in pure Galva trains on tinyshakespeare with finite-difference-verified gradients (loss 2.63 to 1.69 over 2000 steps) and generates text. The standard library itself (Linear, attention, train as reusable constructs) is still being built."
-    },
-    "M5": {
-      "title": "Native CPU compiler",
-      "state": "planned"
-    },
-    "M6": {
-      "title": "CUDA backend",
-      "state": "planned"
-    },
-    "M7": {
-      "title": "Learning debugger",
-      "state": "planned"
-    },
-    "M8": {
-      "title": "Editor tooling",
-      "state": "planned"
-    },
-    "M9": {
-      "title": "Brain-inspired computation",
-      "state": "planned"
-    },
-    "M10": {
-      "title": "Modalities and deployment",
-      "state": "planned"
-    },
-    "M11": {
-      "title": "Large models",
-      "state": "planned"
+    "project": "galva",
+    "version": "0.0.0",
+    "phase": "early-development",
+    "updated": "2026-12-08",
+    "milestones": {
+        "M0": {
+            "title": "Foundations",
+            "state": "done",
+            "note": "Workspace, CI, EN/FR website, diagnostics style"
+        },
+        "M1": {
+            "title": "Syntax",
+            "state": "done",
+            "note": "Full grammar parses, galva check and galva fmt work"
+        },
+        "M2": {
+            "title": "Checking",
+            "state": "building",
+            "note": "galva check verifies names, types and named-axis shapes before running — zero false positives on every runnable example"
+        },
+        "M3": {
+            "title": "Reference interpreter",
+            "state": "done",
+            "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
+        },
+        "M4": {
+            "title": "Standard library",
+            "state": "building",
+            "note": "A small GPT written in pure Galva trains on tinyshakespeare and generates text. The library has linear, rmsNorm, causalAttention, feedForward and Adam written in plain Galva; convolutions, data sources and train are still missing."
+        },
+        "M5": {
+            "title": "Native CPU compiler",
+            "state": "building",
+            "note": "tiny-gpt compiles and trains natively, byte-identical to the interpreter (diff-verified); tensor-kernel fusion campaign: 2.1x faster training on both sides. The compiled subset is still narrower than the interpreter (break/continue, closures, none, objects, nested lists) and is being completed feature by feature."
+        },
+        "M6": {
+            "title": "CUDA backend",
+            "state": "planned"
+        },
+        "M7": {
+            "title": "Learning debugger",
+            "state": "planned"
+        },
+        "M8": {
+            "title": "Editor tooling",
+            "state": "planned"
+        },
+        "M9": {
+            "title": "Brain-inspired computation",
+            "state": "planned"
+        },
+        "M10": {
+            "title": "Modalities and deployment",
+            "state": "planned"
+        },
+        "M11": {
+            "title": "Large models",
+            "state": "planned"
+        }
     }
-  }
 }

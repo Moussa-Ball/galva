@@ -144,10 +144,25 @@ each validated by parity against the interpreter:
    argmax, gather, crossEntropy, iota, causalMask, narrow, `**`, and the
    method forms `x.dot`/`x.rename`/`x.split`/`x.narrow` — the surface
    `std/nn.gva` is written in. 30/30 parity tests byte-exact.
-7. Next: typed user functions (today they are scalar-only — the structural
-   blocker for real programs), then lists, strings, and modules — the rest of
-   the tiny-gpt surface — then the tensor IR and fusion, the slice that
-   attacks the 75%.
+7. The full tiny-gpt surface compiles — **done**: typed user functions with
+   monomorphized tensor/list/object signatures, module-level globals with the
+   interpreter's write-through semantics, modules (`use galva.nn`) with real
+   isolation, strings with interpolation, lists (push/iterate/destructure),
+   objects with compile-time member shapes, the corpus builtins. tiny-gpt
+   trains natively byte-identical to the interpreter — the M5 exit criterion —
+   45/45 parity tests.
+8. The fusion campaign — **first round done, 2.1× on both sides**: the op
+   census (`GALVA_TENSOR_CENSUS=1`) showed contraction at 46.5% of wall time,
+   not the elementwise chains ADR 0002 expected; the vectorized matmul inner
+   loop carried the win, bit-exact. Compiler-level IR fusion (the tensor IR
+   of decision 2, cross-op fusion, memory planning) remains untouched — the
+   compiled pipeline is still direct AST→LLVM without the IR.
+9. Next: the compiled subset is narrower than the interpreter — measured
+   gaps: break/continue, repeat, const, none/`??`, closures and anonymous
+   functions, object literals, nested lists, lists of strings, single-expression
+   functions. Completing the language comes before further optimization
+   (directive of 2026-12-08); each feature lands interpreter-oracle first,
+   then compiled, with parity tests.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.
