@@ -52,6 +52,35 @@ the zip-add fast path in `binary` already writes fresh memory efficiently and
 the aliasing bookkeeping costs more than the copies save. Measurement beats
 intuition, again.
 
+## `tiny-gpt` end-to-end — native vs interpreter (M5 exit criterion)
+
+`examples/tiny-gpt.gva` compiled with `galva build` and run next to the
+interpreter on the same machine of record, release runtime, full workload
+(2000 adam steps of the multi-head transformer + generation), single run each:
+
+| variant | wall time | max RSS | output |
+|---|---|---|---|
+| interpreter (`galva run`) | 47.4 s | 67 MiB | — |
+| native (`galva build`) | 46.8 s | **20 MiB** | byte-for-byte identical (diff-verified, all 2000 losses + generated text) |
+
+Two honest readings:
+
+- **Speed: par.** The ADR-0002 prediction holds end-to-end — both sides run
+  the same `galva-tensor` kernels, compilation alone does not accelerate a
+  kernel-dominated workload. Fusion remains the unclaimed prize.
+- **Memory: native wins 3.3×.** The compiled binary owns its tensors with
+  exact reference counting instead of interpreter bookkeeping — after fixing
+  the one leak found by measurement (see below), it trains in less memory
+  than the interpreter, not more.
+
+Negative result of record: the first compiled tiny-gpt leaked linearly —
+2 MiB to 790 MiB over a run. Bisection with minimal probes isolated it to one
+line: `list.push(tensor)` cloned the tensor into the list but never dropped
+the caller's handle, leaking one tensor per push (the adam loop pushes three
+lists per step). Fixed in the codegen; the probe suite (`330 MiB → 2 MiB` on
+the reproducer) is the regression evidence. Measurement beats reasoning
+about ownership on paper, again.
+
 ## History
 
 | Date | Commit | Wall time | Note |

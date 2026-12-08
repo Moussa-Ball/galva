@@ -3243,6 +3243,13 @@ impl<'ctx> Compiler<'ctx> {
         let is_tensor = self
             .i64()
             .const_int((elem == ScalarTy::Tensor) as u64, false);
+        // The runtime clones tensor elements into the list — the caller's own
+        // handle is still owned here and must drop after the call, exactly
+        // like the operands of a binary tensor operation.
+        let owned = match v {
+            Val::Tensor(p) => Some(p),
+            _ => None,
+        };
         let word = self.marshal_out(v)?;
         let function = self
             .module
@@ -3255,6 +3262,9 @@ impl<'ctx> Compiler<'ctx> {
                 "lpush",
             )
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        if let Some(p) = owned {
+            self.emit_drop(p)?;
+        }
         Ok(())
     }
 
