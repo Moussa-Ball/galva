@@ -825,8 +825,11 @@ export!(galva_rt_char_tokens(path_handle: *const StrHandle) -> *mut ObjHandle = 
     let handle = wrap_obj(obj);
     let tokens_key = CString::new("tokens").unwrap_or_else(|_| fatal("static key"));
     let vocab_key = CString::new("vocab").unwrap_or_else(|_| fatal("static key"));
-    galva_rt_obj_set(handle, tokens_key.as_ptr(), wrap(tensor) as c_longlong, 1);
-    galva_rt_obj_set(handle, vocab_key.as_ptr(), vocab.len() as c_longlong, 0);
+    // SAFETY: handle is a live object produced above; keys are valid C strings.
+    unsafe {
+        galva_rt_obj_set(handle, tokens_key.as_ptr(), wrap(tensor) as c_longlong, 1);
+        galva_rt_obj_set(handle, vocab_key.as_ptr(), vocab.len() as c_longlong, 0);
+    }
     handle
 });
 

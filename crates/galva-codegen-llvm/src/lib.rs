@@ -1740,7 +1740,7 @@ impl<'ctx> Compiler<'ctx> {
                 .build_ptr_to_int(p, self.i64(), "ms")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
             Val::Object(_, _) => {
-                return err("objects do not cross function boundaries in the compiled subset yet");
+                err("objects do not cross function boundaries in the compiled subset yet")
             }
         }
     }
@@ -2334,24 +2334,6 @@ impl<'ctx> Compiler<'ctx> {
     }
 
     /// Member access on tensors — `.grad` is the one that exists so far.
-    fn tensor_member(&mut self, object: &Expr, name: &str) -> Result<Val<'ctx>, CompileError> {
-        let v = self.expr(object)?;
-        let handle = self.as_tensor_handle(v)?;
-        match name {
-            "grad" => {
-                let result = self.rt_call_tensor("galva_rt_grad", &[handle.into()]);
-                self.emit_drop(handle)?;
-                result.map(Val::Tensor)
-            }
-            _ => {
-                self.emit_drop(handle)?;
-                err(format!(
-                    "the tensor member `.{name}` is not in the compiled subset yet"
-                ))
-            }
-        }
-    }
-
     /// `tensor([[0], [1]], axes: [batch, dimIn])` — nested lists flattened in
     /// row-major order; axis names are the identifiers, sizes their values.
     fn tensor_from_data_call(
