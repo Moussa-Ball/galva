@@ -6,6 +6,28 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 2: tensors in compiled programs
+
+- **`galva build` compiles tensor programs.** `zeros`/`ones`/`randn`/`full`
+  constructors with named axes, tensor arithmetic (`+ - * /`) with automatic
+  scalar wrapping, `print` byte-identical to the interpreter, tensors flowing
+  through variables, copies, loops and branches. Compiled executables are
+  self-contained: the tensor runtime (`galva-runtime-native`, a C ABI over
+  `galva-tensor`) is statically linked in.
+- **Correct memory management by construction.** Every tensor handle is owned
+  and dropped exactly once — loads clone, operations borrow, reassignment
+  drops the overwritten handle, scope exits and every return path drop the
+  rest. Proven by `tensor_loop_memory_discipline`: 2000 iterations of
+  `x = x * 1.0001` on a 100-float tensor in 5.9 MB total (the interpreter
+  takes 49.6 MB on the same program) with bit-identical output.
+- Parity suite: 22 tests compile, link, execute and compare, including the
+  reproducibility promise — `randn(seed: 7)` gives the same values compiled
+  and interpreted, byte for byte.
+- Fixed en route: first tensor assignments dropped the slot's uninitialized
+  content (the drop-on-reassignment logic ran before the first store) —
+  caught by gdb as a drop of a stack address, fixed structurally, covered by
+  the tests now.
+
 ### Added
 
 - **`galva build` — the first native compilation slice (M5).** Programs in the

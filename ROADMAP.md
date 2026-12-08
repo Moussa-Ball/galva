@@ -10,7 +10,7 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 | M2 | Checking: names, types, named axes, units | in progress — next |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | in progress |
-| M5 | Native CPU compiler (LLVM), `galva build` | in progress — slice 1 done: scalar subset compiles natively |
+| M5 | Native CPU compiler (LLVM), `galva build` | in progress — slices 1-2 done: scalars + tensors compile natively |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
@@ -131,8 +131,11 @@ each validated by parity against the interpreter:
    system library) to native executables, 14 parity tests, invalid IR rejected
    by LLVM's verifier at compile time. fib(35): ~18.0 s interpreted, ~0.05 s
    native, byte-identical output (`benches/README.md`).
-4. Next: tensor values in compiled programs (runtime-backed at first), the
-   tensor IR, fusion — the slices that attack the 75%.
+4. Tensor values in compiled programs — **done**: constructors, arithmetic,
+   scalar mixing, print parity, correct ownership (no leaks in loops), the
+   runtime statically linked into every executable. 22/22 parity tests.
+5. Next: `dot`/contractions and reductions in compiled programs, then autodiff
+   (`backward`), then the tensor IR and fusion — the slices that attack the 75%.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.

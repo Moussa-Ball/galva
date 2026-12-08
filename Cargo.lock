@@ -100,6 +100,7 @@ name = "galva-codegen-llvm"
 version = "0.1.0"
 dependencies = [
  "either",
+ "galva-runtime-native",
  "galva-syntax",
  "inkwell",
  "llvm-sys",
@@ -115,6 +116,13 @@ version = "0.1.0"
 dependencies = [
  "galva-diagnostics",
  "galva-syntax",
+ "galva-tensor",
+]
+
+[[package]]
+name = "galva-runtime-native"
+version = "0.1.0"
+dependencies = [
  "galva-tensor",
 ]
 

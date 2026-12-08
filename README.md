@@ -39,10 +39,13 @@ Galva is a language made only for AI:
 
 ### Native compilation
 
-`galva build file.gva -o out` compiles the static scalar subset (integers,
-floats, booleans, arithmetic, `if`/`for`, recursive integer functions) to a
-native executable through LLVM **18** — pinned major version, dynamically
-linked against the system `libLLVM-18.so`. Programs outside the subset are
+`galva build file.gva -o out` compiles to a native executable through LLVM
+**18** — pinned major version, dynamically linked against the system
+`libLLVM-18.so`. The compiled subset today: integers, floats, strict booleans,
+arithmetic, lazy logic, `if`/`for`/`while`, recursive integer functions,
+`print` — and tensors: `zeros`/`ones`/`randn`/`full` with named axes,
+tensor arithmetic with scalar mixing, flowing through variables, loops and
+branches with correct memory management. Programs outside the subset are
 compile-time errors in plain words; the subset grows slice by slice (M5).
 
 ## A taste

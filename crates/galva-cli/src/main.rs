@@ -88,11 +88,26 @@ fn build(args: &[String]) -> ExitCode {
     }
     let exe =
         output.unwrap_or_else(|| path.strip_suffix(".gva").unwrap_or(&path).to_string() + ".out");
-    let link = std::process::Command::new("cc")
-        .arg(&object_path)
-        .arg("-o")
-        .arg(&exe)
-        .output();
+    // The tensor runtime is a static library built with the workspace —
+    // linking it in makes compiled programs self-contained. It lives next to
+    // the galva binary in the target directory.
+    let runtime = std::env::var("GALVA_RUNTIME_NATIVE")
+        .map(std::path::PathBuf::from)
+        .ok()
+        .filter(|p| p.exists())
+        .or_else(|| {
+            std::env::current_exe().ok().and_then(|exe| {
+                exe.parent()
+                    .map(|dir| dir.join("libgalva_runtime_native.a"))
+                    .filter(|p| p.exists())
+            })
+        });
+    let mut command = std::process::Command::new("cc");
+    command.arg(&object_path);
+    if let Some(runtime) = &runtime {
+        command.arg(runtime).arg("-lpthread").arg("-ldl").arg("-lm");
+    }
+    let link = command.arg("-o").arg(&exe).output();
     let _ = std::fs::remove_file(&object_path);
     match link {
         Ok(result) if result.status.success() => {

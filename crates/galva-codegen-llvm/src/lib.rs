@@ -22,6 +22,8 @@ enum ScalarTy {
     Float,
     /// Stored as i64 0/1 — but a distinct type: `if` requires it, arithmetic forbids it.
     Bool,
+    /// An opaque runtime handle owning one tensor clone (M5 slice 2).
+    Tensor,
 }
 
 /// A compiled scalar — the subset's two numeric types, fixed per variable
@@ -31,6 +33,8 @@ enum Val<'ctx> {
     Int(IntValue<'ctx>),
     Float(FloatValue<'ctx>),
     Bool(IntValue<'ctx>),
+    /// An owned tensor handle — the runtime lends it, we drop it exactly once.
+    Tensor(PointerValue<'ctx>),
 }
 
 /// A construct outside the compiled subset — reported with what is missing.
@@ -121,6 +125,151 @@ impl<'ctx> Compiler<'ctx> {
         let i8_ptr = self.context.ptr_type(inkwell::AddressSpace::default());
         let printf_type = self.i64().fn_type(&[i8_ptr.into()], true);
         self.module.add_function("printf", printf_type, None);
+
+        // The native tensor runtime (libgalva_runtime_native.a) — opaque
+        // handles, i64 sizes, doubles for scalar values.
+        let ptr = self.context.ptr_type(inkwell::AddressSpace::default());
+        let i64t = self.i64();
+        let f64t = self.context.f64_type();
+        let ctor_type = ptr.fn_type(&[i8_ptr.into(), ptr.into(), i64t.into()], false);
+        self.module.add_function("galva_rt_zeros", ctor_type, None);
+        self.module.add_function("galva_rt_ones", ctor_type, None);
+        let randn_type = ptr.fn_type(
+            &[i8_ptr.into(), ptr.into(), i64t.into(), i64t.into()],
+            false,
+        );
+        self.module.add_function("galva_rt_randn", randn_type, None);
+        let full_type = ptr.fn_type(
+            &[i8_ptr.into(), ptr.into(), i64t.into(), f64t.into()],
+            false,
+        );
+        self.module.add_function("galva_rt_full", full_type, None);
+        let scalar_type = ptr.fn_type(&[f64t.into()], false);
+        self.module
+            .add_function("galva_rt_scalar", scalar_type, None);
+        let binop_type = ptr.fn_type(&[ptr.into(), ptr.into()], false);
+        self.module.add_function("galva_rt_add", binop_type, None);
+        self.module.add_function("galva_rt_sub", binop_type, None);
+        self.module.add_function("galva_rt_mul", binop_type, None);
+        self.module.add_function("galva_rt_div", binop_type, None);
+        let clone_type = ptr.fn_type(&[ptr.into()], false);
+        self.module.add_function("galva_rt_clone", clone_type, None);
+        let drop_type = i64t.fn_type(&[ptr.into()], false);
+        self.module.add_function("galva_rt_drop", drop_type, None);
+        let print_t_type = i64t.fn_type(&[ptr.into()], false);
+        self.module
+            .add_function("galva_rt_print", print_t_type, None);
+    }
+
+    /// Drop every tensor slot of the current function — end-of-scope and
+    /// return paths both pass through here, so every handle dies exactly once.
+    fn emit_drop_all_slots(&mut self) -> Result<(), CompileError> {
+        let tensors: Vec<PointerValue<'ctx>> = self
+            .slots
+            .values()
+            .filter(|(_, ty)| *ty == ScalarTy::Tensor)
+            .map(|(slot, _)| *slot)
+            .collect();
+        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+        for slot in tensors {
+            let handle = self
+                .builder
+                .build_load(ptr_ty, slot, "scope_drop")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .into_pointer_value();
+            self.emit_drop(handle)?;
+        }
+        Ok(())
+    }
+
+    /// Call a runtime function returning a tensor handle.
+    fn rt_call_tensor(
+        &self,
+        name: &str,
+        args: &[inkwell::values::BasicMetadataValueEnum<'ctx>],
+    ) -> Result<PointerValue<'ctx>, CompileError> {
+        let function = self
+            .module
+            .get_function(name)
+            .ok_or_else(|| CompileError(format!("runtime function `{name}` is missing")))?;
+        let call = self
+            .builder
+            .build_call(function, args, name)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        match call.try_as_basic_value() {
+            either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => Ok(p),
+            _ => err(format!("runtime `{name}` did not return a handle")),
+        }
+    }
+
+    /// Drop one tensor handle — the ownership discipline's atom.
+    fn emit_drop(&self, handle: PointerValue<'ctx>) -> Result<(), CompileError> {
+        let function = self
+            .module
+            .get_function("galva_rt_drop")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(function, &[handle.into()], "drop")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        Ok(())
+    }
+
+    /// Clone one tensor handle — loads produce owned values this way.
+    fn emit_clone(&self, handle: PointerValue<'ctx>) -> Result<PointerValue<'ctx>, CompileError> {
+        self.rt_call_tensor("galva_rt_clone", &[handle.into()])
+    }
+
+    /// Emit a tensor constructor: axis names are compile-time literals,
+    /// sizes are runtime integers in a stack array.
+    fn emit_tensor_ctor(
+        &mut self,
+        func: &str,
+        entries: &[galva_syntax::ast::ListEntry],
+        extra: &[inkwell::values::BasicMetadataValueEnum<'ctx>],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let mut names = Vec::new();
+        let mut sizes = Vec::new();
+        for entry in entries {
+            let Some(label) = &entry.label else {
+                return err("tensor axes need names — `zeros([dim: 3])`, not `zeros([3])`");
+            };
+            names.push(label.name.clone());
+            let v = self.expr(&entry.value)?;
+            sizes.push(self.as_int(v)?);
+        }
+        let joined = names.join(",");
+        let names_ptr = self
+            .builder
+            .build_global_string_ptr(&joined, "axnames")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let array_type = self.i64().array_type(sizes.len() as u32);
+        let arr = self
+            .builder
+            .build_alloca(array_type, "axsizes")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        for (i, size) in sizes.iter().enumerate() {
+            let idx = self.i64().const_int(i as u64, false);
+            let ptr = unsafe {
+                self.builder
+                    .build_gep(
+                        array_type,
+                        arr,
+                        &[self.i64().const_int(0, false), idx],
+                        "axp",
+                    )
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+            };
+            self.builder
+                .build_store(ptr, *size)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        let mut args: Vec<inkwell::values::BasicMetadataValueEnum> = vec![
+            names_ptr.as_pointer_value().into(),
+            arr.into(),
+            self.i64().const_int(sizes.len() as u64, false).into(),
+        ];
+        args.extend_from_slice(extra);
+        self.rt_call_tensor(func, &args).map(Val::Tensor)
     }
 
     fn compile_program(&mut self, program: &Program) -> Result<(), CompileError> {
@@ -154,6 +303,7 @@ impl<'ctx> Compiler<'ctx> {
             .and_then(|b| b.get_terminator())
             .is_some();
         if !terminated {
+            self.emit_drop_all_slots()?;
             let zero = self.i64().const_int(0, false);
             self.builder
                 .build_return(Some(&zero))
@@ -246,6 +396,10 @@ impl<'ctx> Compiler<'ctx> {
         let llvm_ty: inkwell::types::BasicTypeEnum = match ty {
             ScalarTy::Int | ScalarTy::Bool => self.i64().into(),
             ScalarTy::Float => self.context.f64_type().into(),
+            ScalarTy::Tensor => self
+                .context
+                .ptr_type(inkwell::AddressSpace::default())
+                .into(),
         };
         let slot = builder
             .build_alloca(llvm_ty, name)
@@ -283,22 +437,46 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Int(_) => ScalarTy::Int,
                     Val::Float(_) => ScalarTy::Float,
                     Val::Bool(_) => ScalarTy::Bool,
+                    Val::Tensor(_) => ScalarTy::Tensor,
                 };
-                let slot = match self.slots.get(name) {
+                // `preexisting` distinguishes reassignment from first assignment:
+                // only a reassignment drops the slot's previous tensor handle —
+                // a fresh alloca holds garbage that must never be dropped.
+                let (slot, preexisting) = match self.slots.get(name) {
                     Some((slot, existing)) => {
                         if *existing != ty {
                             return err(format!(
                                 "`{name}` changes type — a variable keeps one type in the compiled subset"
                             ));
                         }
-                        *slot
+                        (*slot, true)
                     }
-                    None => self.alloca(name, ty),
+                    None => (self.alloca(name, ty), false),
                 };
                 let raw: inkwell::values::BasicValueEnum = match v {
                     Val::Int(i) | Val::Bool(i) => i.into(),
                     Val::Float(f) => f.into(),
+                    Val::Tensor(p) => p.into(),
                 };
+                // Reassignment: the slot's previous tensor handle is dropped —
+                // the ownership discipline that keeps loops flat in memory.
+                if ty == ScalarTy::Tensor && preexisting {
+                    let (slot, _) = self
+                        .slots
+                        .get(name)
+                        .expect("a preexisting variable always has its slot");
+                    let slot = *slot;
+                    let old = self
+                        .builder
+                        .build_load(
+                            self.context.ptr_type(inkwell::AddressSpace::default()),
+                            slot,
+                            "old",
+                        )
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .into_pointer_value();
+                    self.emit_drop(old)?;
+                }
                 self.builder
                     .build_store(slot, raw)
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
@@ -316,6 +494,7 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     None => self.i64().const_int(0, false),
                 };
+                self.emit_drop_all_slots()?;
                 self.builder
                     .build_return(Some(&v))
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
@@ -511,6 +690,20 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_load(self.context.f64_type(), *slot, name)
                 .map(|v| Val::Float(v.into_float_value())),
+            ScalarTy::Tensor => self
+                .builder
+                .build_load(
+                    self.context.ptr_type(inkwell::AddressSpace::default()),
+                    *slot,
+                    name,
+                )
+                .map(|v| Val::Tensor(v.into_pointer_value())),
+        };
+        // Loading a tensor clones its handle — every compiled value owns its
+        // handle, so dropping after use is always correct.
+        let loaded = match (ty, loaded) {
+            (ScalarTy::Tensor, Ok(Val::Tensor(p))) => self.emit_clone(p).map(Val::Tensor),
+            (_, other) => other.map_err(|e| CompileError(format!("builder error: {e}"))),
         };
         loaded.map_err(|e| CompileError(format!("builder error: {e}")))
     }
@@ -523,6 +716,7 @@ impl<'ctx> Compiler<'ctx> {
                 "a boolean is not an integer — the compiled subset keeps them distinct, like the interpreter",
             ),
             Val::Float(_) => err("expected an integer here, found a float"),
+            Val::Tensor(_) => err("expected an integer here, found a tensor"),
         }
     }
 
@@ -536,6 +730,9 @@ impl<'ctx> Compiler<'ctx> {
             }
             Val::Float(_) => err(
                 "expected true or false here, but found float — Galva does not guess truthiness",
+            ),
+            Val::Tensor(_) => err(
+                "expected true or false here, but found a tensor — Galva does not guess truthiness",
             ),
         }
     }
@@ -605,6 +802,9 @@ impl<'ctx> Compiler<'ctx> {
                     (UnOp::Neg, Val::Bool(_)) => err(
                         "negating a boolean is not in the compiled subset — booleans are their own type",
                     ),
+                    (UnOp::Neg, Val::Tensor(_)) => err(
+                        "negating a tensor is not in the compiled subset yet — write `0 - x` for now",
+                    ),
                 }
             }
             ExprKind::Binary { op, left, right } => {
@@ -630,6 +830,9 @@ impl<'ctx> Compiler<'ctx> {
                     if name == "print" {
                         return self.emit_print(args).map(Val::Int);
                     }
+                    if matches!(name.as_str(), "zeros" | "ones" | "randn" | "full") {
+                        return self.tensor_constructor(name, args);
+                    }
                     let mut values = Vec::new();
                     for arg in args {
                         if arg.name.is_some() {
@@ -648,6 +851,52 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// Arithmetic with at least one tensor operand. Scalars are wrapped by
+    /// the runtime; both input handles are consumed (dropped after the call)
+    /// because loads/ops always produce owned handles.
+    fn tensor_binary(
+        &mut self,
+        op: &BinOp,
+        l: Val<'ctx>,
+        r: Val<'ctx>,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let rt = match op {
+            BinOp::Add => "galva_rt_add",
+            BinOp::Sub => "galva_rt_sub",
+            BinOp::Mul => "galva_rt_mul",
+            BinOp::Div => "galva_rt_div",
+            other => {
+                return err(format!(
+                    "this tensor operator is not in the compiled subset yet: {other:?}"
+                ));
+            }
+        };
+        let lh = self.as_tensor_handle(l)?;
+        let rh = self.as_tensor_handle(r)?;
+        let result = self.rt_call_tensor(rt, &[lh.into(), rh.into()]);
+        // Consumption: both operand handles are dropped right after the call —
+        // the runtime only borrowed them.
+        self.emit_drop(lh)?;
+        self.emit_drop(rh)?;
+        result.map(Val::Tensor)
+    }
+
+    /// A tensor handle for the runtime — scalars are wrapped automatically.
+    fn as_tensor_handle(&mut self, value: Val<'ctx>) -> Result<PointerValue<'ctx>, CompileError> {
+        match value {
+            Val::Tensor(p) => Ok(p),
+            Val::Int(i) => {
+                let f = self
+                    .builder
+                    .build_signed_int_to_float(i, self.context.f64_type(), "tosc")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.rt_call_tensor("galva_rt_scalar", &[f.into()])
+            }
+            Val::Float(f) => self.rt_call_tensor("galva_rt_scalar", &[f.into()]),
+            Val::Bool(_) => err("a boolean cannot become a tensor"),
+        }
+    }
+
     /// Arithmetic and comparison with per-type dispatch. Mixed int/float is a
     /// hard error in this slice — never a silent conversion.
     fn binary(
@@ -659,6 +908,7 @@ impl<'ctx> Compiler<'ctx> {
         match (l, r) {
             (Val::Int(li), Val::Int(ri)) => self.int_binary(op, li, ri),
             (Val::Float(lf), Val::Float(rf)) => self.float_binary(op, lf, rf),
+            (Val::Tensor(_), _) | (_, Val::Tensor(_)) => self.tensor_binary(op, l, r),
             (Val::Bool(_), _) | (_, Val::Bool(_)) => err(
                 "arithmetic on booleans is not in the compiled subset — booleans are their own type",
             ),
@@ -843,6 +1093,65 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// `zeros([dim: 3])`, `randn([dim: 2], seed: 7)` — tensor constructors.
+    fn tensor_constructor(
+        &mut self,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let Some(first) = args.first() else {
+            return err(format!(
+                "`{name}` needs an axes list, like `{name}([dim: 3])`"
+            ));
+        };
+        let ExprKind::List(entries) = &first.value.kind else {
+            return err(format!(
+                "`{name}` takes an axes list first — `{name}([dim: 3])`"
+            ));
+        };
+        match name {
+            "zeros" | "ones" => {
+                let rt = if name == "zeros" {
+                    "galva_rt_zeros"
+                } else {
+                    "galva_rt_ones"
+                };
+                self.emit_tensor_ctor(rt, entries, &[])
+            }
+            "randn" => {
+                let mut seed = self.i64().const_int(0, false);
+                for arg in &args[1..] {
+                    if arg.name.as_ref().map(|i| i.name.as_str()) == Some("seed") {
+                        let v = self.expr(&arg.value)?;
+                        seed = self.as_int(v)?;
+                    }
+                }
+                self.emit_tensor_ctor("galva_rt_randn", entries, &[seed.into()])
+            }
+            "full" => {
+                let mut value = None;
+                for arg in &args[1..] {
+                    if arg.name.as_ref().map(|i| i.name.as_str()) == Some("value") {
+                        value = Some(self.expr(&arg.value)?);
+                    }
+                }
+                let Some(value) = value else {
+                    return err("`full` needs a value — `full([dim: 3], value: 2.0)`");
+                };
+                let v = match value {
+                    Val::Int(i) => self
+                        .builder
+                        .build_signed_int_to_float(i, self.context.f64_type(), "fval")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    Val::Float(f) => f,
+                    _ => return err("`full`'s value must be a number"),
+                };
+                self.emit_tensor_ctor("galva_rt_full", entries, &[v.into()])
+            }
+            _ => unreachable!("filtered by the caller"),
+        }
+    }
+
     fn emit_print(
         &mut self,
         args: &[galva_syntax::ast::Arg],
@@ -855,6 +1164,17 @@ impl<'ctx> Compiler<'ctx> {
             .module
             .get_function("printf")
             .expect("declared in the runtime");
+        if let Val::Tensor(p) = value {
+            let function = self
+                .module
+                .get_function("galva_rt_print")
+                .expect("declared in the runtime");
+            self.builder
+                .build_call(function, &[p.into()], "printt")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            self.emit_drop(p)?;
+            return Ok(self.i64().const_int(0, false));
+        }
         match value {
             Val::Int(v) => {
                 let format = self
@@ -884,6 +1204,7 @@ impl<'ctx> Compiler<'ctx> {
                     )
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
             }
+            Val::Tensor(_) => unreachable!("tensors are handled before this match"),
             Val::Bool(v) => {
                 let true_str = self
                     .builder

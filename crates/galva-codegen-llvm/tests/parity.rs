@@ -11,13 +11,32 @@ fn assert_output(name: &str, source: &str, expected: &str) {
     let exe = std::env::temp_dir().join(format!("galva-test-{unique}"));
     galva_codegen_llvm::compile_to_object(&parsed.program, &object)
         .unwrap_or_else(|e| panic!("{name}: compiles: {e}"));
-    let link = Command::new("cc")
-        .arg(&object)
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .unwrap();
-    assert!(link.status.success(), "{name}: links");
+    // Tensor programs need the native runtime static library, built with the
+    // workspace: the test binary lives in target/debug/deps, the runtime next to it.
+    let mut link_cmd = Command::new("cc");
+    link_cmd.arg(&object);
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|crates| crates.parent())
+        .expect("the crate lives in <workspace>/crates/galva-codegen-llvm")
+        .to_path_buf();
+    let runtime = ["target/debug", "target/release"]
+        .iter()
+        .map(|t| workspace.join(t).join("libgalva_runtime_native.a"))
+        .find(|p| p.exists());
+    if let Some(runtime) = runtime {
+        link_cmd
+            .arg(runtime)
+            .arg("-lpthread")
+            .arg("-ldl")
+            .arg("-lm");
+    }
+    let link = link_cmd.arg("-o").arg(&exe).output().unwrap();
+    assert!(
+        link.status.success(),
+        "{name}: links — {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
     let run = Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_file(&object);
     let _ = std::fs::remove_file(&exe);
@@ -186,5 +205,69 @@ fn while_with_floats_and_nesting() {
         "whilenested",
         "total = 0\ni = 1\nwhile i <= 3 {\n  j = 1\n  while j <= 2 {\n    total = total + i * 10 + j\n    j = j + 1\n  }\n  i = i + 1\n}\nprint(total)\n",
         "129\n",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Tensors — M5 slice 2. Oracles verified against the interpreter.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tensor_creation_and_print() {
+    assert_output(
+        "tensorprint",
+        "z = zeros([dim: 3])\nprint(z)\nprint(z + 1)\n",
+        "tensor(dim 3) [0.000, 0.000, 0.000]\ntensor(dim 3) [1.000, 1.000, 1.000]\n",
+    );
+}
+
+#[test]
+fn tensor_randn_seed_parity() {
+    // Same seed, same values — the interpreter's reproducibility promise
+    // holds in compiled programs, byte for byte.
+    assert_output(
+        "tensorseed",
+        "x = randn([dim: 2], seed: 7)\nprint(x)\n",
+        "tensor(dim 2) [-5.246, -0.737]\n",
+    );
+}
+
+#[test]
+fn tensor_scalar_arithmetic() {
+    assert_output(
+        "tensorarith",
+        "x = randn([dim: 2], seed: 7)\ny = x * 2.0\nprint(y)\nprint(y - x)\n",
+        "tensor(dim 2) [-10.492, -1.475]\ntensor(dim 2) [-5.246, -0.737]\n",
+    );
+}
+
+#[test]
+fn tensor_copy_and_reassignment() {
+    // Copying keeps both variables independent; reassignment drops the old
+    // handle — crashes here would mean the ownership discipline is broken.
+    assert_output(
+        "tensorcopy",
+        "a = ones([dim: 2])\nb = a\nprint(b)\nb = b + 1\nprint(b)\nprint(a)\n",
+        "tensor(dim 2) [1.000, 1.000]\ntensor(dim 2) [2.000, 2.000]\ntensor(dim 2) [1.000, 1.000]\n",
+    );
+}
+
+#[test]
+fn tensor_loop_memory_discipline() {
+    // 2000 reassignment iterations: flat memory by ownership discipline, and
+    // the final value is bit-identical to the interpreter's (verified oracle).
+    assert_output(
+        "tensorloop",
+        "x = randn([dim: 100], seed: 7)\nfor i in 0..2000 {\n  x = x * 1.0001\n}\nprint(x)\n",
+        "tensor(dim 100) [-6.407, -0.901, -0.361, -1.210]\n",
+    );
+}
+
+#[test]
+fn tensor_in_while_loop() {
+    assert_output(
+        "tensorwhile",
+        "x = ones([dim: 2])\ni = 0\nwhile i < 3 {\n  x = x + x\n  i = i + 1\n}\nprint(x)\n",
+        "tensor(dim 2) [8.000, 8.000]\n",
     );
 }
