@@ -340,6 +340,8 @@ impl<'ctx> Compiler<'ctx> {
             false,
         );
         self.module.add_function("galva_rt_randn", randn_type, None);
+        self.module
+            .add_function("galva_rt_weights", randn_type, None);
         let full_type = ptr.fn_type(
             &[i8_ptr.into(), ptr.into(), i64t.into(), f64t.into()],
             false,
@@ -1650,7 +1652,10 @@ impl<'ctx> Compiler<'ctx> {
                     if name == "print" {
                         return self.emit_print(args).map(Val::Int);
                     }
-                    if matches!(name.as_str(), "zeros" | "ones" | "randn" | "full") {
+                    if matches!(
+                        name.as_str(),
+                        "zeros" | "ones" | "randn" | "weights" | "full"
+                    ) {
                         return self.tensor_constructor(name, args);
                     }
                     if matches!(name.as_str(), "dot" | "sum" | "mean") {
@@ -4607,15 +4612,20 @@ impl<'ctx> Compiler<'ctx> {
                 };
                 self.emit_tensor_ctor(rt, entries, &[])
             }
-            "randn" => {
-                let mut seed = self.i64().const_int(0, false);
+            "randn" | "weights" => {
+                let mut seed = self.i64().const_int(42, false);
                 for arg in &args[1..] {
                     if arg.name.as_ref().map(|i| i.name.as_str()) == Some("seed") {
                         let v = self.expr(&arg.value)?;
                         seed = self.as_int(v)?;
                     }
                 }
-                self.emit_tensor_ctor("galva_rt_randn", entries, &[seed.into()])
+                let rt = if name == "randn" {
+                    "galva_rt_randn"
+                } else {
+                    "galva_rt_weights"
+                };
+                self.emit_tensor_ctor(rt, entries, &[seed.into()])
             }
             "full" => {
                 let mut value = None;

@@ -754,3 +754,12 @@ fn print_lists_parity() {
         "[1, 2, 3]\n[1.5, 0, 2.25]\n[true, false]\n[[1, 2], [3]]\n[]\n",
     );
 }
+
+#[test]
+fn weights_constructor_parity() {
+    assert_output(
+        "weights-constructor",
+        "w = weights([dim: 4, rows: 3], seed: 1)\nprint(w)\nw2 = weights([n: 2])\nprint(w2)\nr = randn([n: 2])\nprint(r)\n",
+        "tensor(dim 4 × rows 3) [2.804, 0.517, 0.592, 0.077]\ntensor(n 2) [-2.836, 0.430]\ntensor(n 2) [-4.011, 0.608]\n",
+    );
+}

@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — the weights constructor in the compiled backend
+
+- **`weights(shape, seed: …)` compiles** — scaled-normal trainable
+  initialization, bit-exact with the oracle (scale sqrt(2/(fan-in +
+  fan-out)), first axis fan-in, last fan-out). Reading the constructor for
+  this slice exposed a real divergence: the compiled `randn` defaulted to
+  seed 0 where the oracle uses 42 — fixed in both, verified byte-exact on
+  seedless calls.
+
 ### Added — printing lists in the compiled subset
 
 - **`print` handles whole lists** in the oracle's exact `[a, b]` format —

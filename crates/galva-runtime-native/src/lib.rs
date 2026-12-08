@@ -101,6 +101,22 @@ export!(galva_rt_randn(names: *const c_char, sizes: *const c_longlong, count: us
     wrap(Tensor::randn(axes, seed as u64))
 });
 
+// Trainable values — scaled normal, scale sqrt(2 / (fan-in + fan-out)) with
+// fan-in the first axis and fan-out the last, exactly the oracle's rule so
+// both engines initialize bit-identical weights.
+export!(galva_rt_weights(names: *const c_char, sizes: *const c_longlong, count: usize, seed: c_longlong) -> *mut Handle = {
+    let axes = unsafe { parse_axes(names, sizes, count) };
+    let fan_in = axes.first().map(|a| a.size).unwrap_or(1) as f32;
+    let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
+    let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
+    let base = Tensor::randn(axes.clone(), seed as u64);
+    let data: Vec<f32> = base.data.iter().map(|v| v * scale).collect();
+    match Tensor::from_data(axes, data) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 export!(galva_rt_full(names: *const c_char, sizes: *const c_longlong, count: usize, value: c_double) -> *mut Handle = {
     let axes = unsafe { parse_axes(names, sizes, count) };
     wrap(Tensor::full(axes, value as f32))
