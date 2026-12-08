@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 6: strings compile
+
+- **Strings in compiled programs** — literals, printing, interpolation
+  (`"step {step}  loss {loss}"`) with int/float/bool/string parts rendered
+  exactly the way print renders them. Immutable reference-counted handles
+  with the same ownership discipline as tensors and lists: cloned on load,
+  dropped exactly once, concatenation intermediates dropped as they fold.
+
+
 ### Added — M5 slice 5: lists compile
 
 - **Lists in compiled programs** — the optimizer loop's: empty

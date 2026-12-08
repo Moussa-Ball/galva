@@ -436,26 +436,41 @@ impl<'ctx> Compiler<'ctx> {
             ptr.fn_type(&[ptr.into(), i64t.into()], false),
             None,
         );
-        self.module
-            .add_function("galva_rt_str_clone", ptr.fn_type(&[ptr.into()], false), None);
-        self.module
-            .add_function("galva_rt_str_drop", i64t.fn_type(&[ptr.into()], false), None);
-        self.module
-            .add_function("galva_rt_str_print", i64t.fn_type(&[ptr.into()], false), None);
+        self.module.add_function(
+            "galva_rt_str_clone",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_str_drop",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_str_print",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
         self.module.add_function(
             "galva_rt_str_concat",
             ptr.fn_type(&[ptr.into(), ptr.into()], false),
             None,
         );
-        self.module
-            .add_function("galva_rt_str_from_i64", ptr.fn_type(&[i64t.into()], false), None);
+        self.module.add_function(
+            "galva_rt_str_from_i64",
+            ptr.fn_type(&[i64t.into()], false),
+            None,
+        );
         self.module.add_function(
             "galva_rt_str_from_f64",
             ptr.fn_type(&[self.context.f64_type().into()], false),
             None,
         );
-        self.module
-            .add_function("galva_rt_str_from_bool", ptr.fn_type(&[i64t.into()], false), None);
+        self.module.add_function(
+            "galva_rt_str_from_bool",
+            ptr.fn_type(&[i64t.into()], false),
+            None,
+        );
     }
 
     /// Drop every tensor slot of the current function — end-of-scope and
@@ -2490,9 +2505,9 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Int(x) | Val::Bool(x) => x.into(),
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
-                Val::List(_, _) => {
+                Val::List(_, _) | Val::Text(_) => {
                     self.emit_drop_list(handle, lty)?;
-                    return err("lists of lists are not in the compiled subset");
+                    return err("lists of lists or strings are not in the compiled subset");
                 }
             };
             self.builder
@@ -2633,9 +2648,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::Int(x) | Val::Bool(x) => x.into(),
             Val::Float(x) => x.into(),
             Val::Tensor(x) => x.into(),
-            Val::List(_, _) => {
+            Val::List(_, _) | Val::Text(_) => {
                 self.emit_drop_list(list, lty)?;
-                return err("lists of lists are not in the compiled subset");
+                return err("lists of lists or strings are not in the compiled subset");
             }
         };
         self.builder
@@ -2692,9 +2707,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(_) => ScalarTy::Float,
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
-            Val::List(_, _) => {
+            Val::List(_, _) | Val::Text(_) => {
                 self.drop_value(v)?;
-                return err("lists of lists are not in the compiled subset yet");
+                return err("lists of lists or strings are not in the compiled subset yet");
             }
         };
         // Type check or upgrade — an empty list learns its type exactly once.
@@ -2775,7 +2790,11 @@ impl<'ctx> Compiler<'ctx> {
             .expect("declared in the runtime");
         let call = self
             .builder
-            .build_call(function, &[bytes.as_pointer_value().into(), len.into()], "snew")
+            .build_call(
+                function,
+                &[bytes.as_pointer_value().into(), len.into()],
+                "snew",
+            )
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
@@ -2792,10 +2811,10 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(i) => ("galva_rt_str_from_bool", i.into()),
             Val::Float(f) => ("galva_rt_str_from_f64", f.into()),
             Val::Tensor(_) => {
-                return err("interpolating a tensor is not in the compiled subset yet")
+                return err("interpolating a tensor is not in the compiled subset yet");
             }
             Val::List(_, _) => {
-                return err("interpolating a list is not in the compiled subset yet")
+                return err("interpolating a list is not in the compiled subset yet");
             }
             Val::Text(p) => return Ok(p),
         };
@@ -2881,10 +2900,10 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(_) => ScalarTy::Float,
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
-                Val::List(_, _) => {
+                Val::List(_, _) | Val::Text(_) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
-                    return err("lists of lists are not in the compiled subset yet");
+                    return err("lists of lists or strings are not in the compiled subset yet");
                 }
             };
             match elem_ty {
@@ -3090,6 +3109,7 @@ impl<'ctx> Compiler<'ctx> {
             }
             Val::Bool(_) => err(format!("`{name}` needs a number, not a boolean")),
             Val::List(_, _) => err(format!("`{name}` needs a number or tensor, not a list")),
+            Val::Text(_) => err(format!("`{name}` needs a number or tensor, not a string")),
         }
     }
 
@@ -3376,6 +3396,16 @@ impl<'ctx> Compiler<'ctx> {
             return Ok(self.i64().const_int(0, false));
         }
         match value {
+            Val::Text(p) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_str_print")
+                    .expect("declared in the runtime");
+                self.builder
+                    .build_call(function, &[p.into()], "sprint")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.emit_drop_str(p)?;
+            }
             Val::Int(v) => {
                 // Through the runtime — one stdout for everything, so the
                 // order of mixed scalar/tensor prints is exact.

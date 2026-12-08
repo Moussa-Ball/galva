@@ -133,11 +133,11 @@ fn nested_loops() {
 
 #[test]
 fn outside_the_subset_is_a_clear_error() {
-    let parsed = galva_syntax::parser::parse_str("print(\"hello\")\n");
+    let parsed = galva_syntax::parser::parse_str("x = {a: 1}\n");
     assert!(!parsed.diagnostics.has_errors());
     let result = galva_codegen_llvm::compile_to_ir(&parsed.program);
     let Err(err) = result else {
-        panic!("floats are outside the integer subset — must be a hard error");
+        panic!("objects are outside the compiled subset — must be a hard error");
     };
     let message = err.to_string();
     assert!(
@@ -474,5 +474,31 @@ fn empty_list_reassignment_keeps_type() {
         "listreset",
         "xs = []\nxs.push(7)\nxs = []\nxs.push(8)\nprint(len(xs))\nprint(xs[0])\n",
         "1\n8\n",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Strings — M5 slice 6.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn strings_compile() {
+    // Literals, printing, interpolation with ints/floats/strings/bools —
+    // byte-exact, all output through the one runtime stdout.
+    assert_output(
+        "strings",
+        "print(\"hello galva\")\nstep = 42\nloss = 0.6931\nprint(\"step {step}  loss {loss}\")\nname = \"world\"\nprint(\"hello {name}!\")\nn = 7\nprint(\"n is {n} and twice is {n}\")\nflag = true\nprint(\"compiled: {flag}\")\n",
+        "hello galva\nstep 42  loss 0.6931\nhello world!\nn is 7 and twice is 7\ncompiled: true\n",
+    );
+}
+
+#[test]
+fn strings_in_variables_and_concat() {
+    // Strings stored in variables, reassigned — handles cloned on load,
+    // dropped exactly once.
+    assert_output(
+        "stringvars",
+        "greeting = \"salut\"\nprint(greeting)\ngreeting = \"bonjour\"\nprint(greeting)\nfor i in 1..3 {\n  msg = \"iteration {i}\"\n  print(msg)\n}\n",
+        "salut\nbonjour\niteration 1\niteration 2\n",
     );
 }
