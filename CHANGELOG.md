@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 10: learn-xor compiles and trains natively, byte-exact
+
+- **`w.descend(lr)` compiles** — one gradient-descent step as a fresh leaf,
+  the oracle's exact rule. The runtime primitive zips `w − lr·g` in data
+  order; the method wiring uncovered and fixed a double-free pattern (arms
+  must not drop the receiver — the shared epilogue owns it).
+- **`examples/learn-xor.gva` compiles end to end** — the classic proof of
+  learning runs natively: 2000 steps, loss 2.1022 → 0.0015, every output
+  byte identical to the interpreter. The pieces were already there (nested
+  tensor literals, `relu`/`dot`/`crossEntropy`, backward, holey `none`) —
+  `descend` was the last missing one.
+- Also in this slice: single-expression function bodies, lists of strings
+  with iteration/indexing/destructuring, text concatenation.
+- 60/60 parity tests.
+
 ### Added — M5 slice 9: the compiled catch-up begins — break/continue, repeat, const, none
 
 - **Loop control flow compiles** — `break`/`continue` in `while`, `for` and

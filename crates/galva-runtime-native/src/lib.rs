@@ -251,6 +251,28 @@ export!(galva_rt_grad(x: *const Handle) -> *mut Handle = {
     }
 });
 
+// One gradient-descent step as a fresh leaf — the oracle's exact rule:
+// `w - lr * g` elementwise in data order, never part of the graph.
+export!(galva_rt_descend(x: *const Handle, lr: c_double) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let data: Vec<f32> = {
+        let borrowed = x.grad.borrow();
+        let grad = match borrowed.as_ref() {
+            Some(g) => g,
+            None => fatal("`descend` — no gradient here; call `loss.backward()` first"),
+        };
+        x.data
+            .iter()
+            .zip(grad.data.iter())
+            .map(|(w, g)| w - (lr as f32) * g)
+            .collect()
+    };
+    match Tensor::from_data(x.axes.clone(), data) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 export!(galva_rt_detach(x: *const Handle) -> *mut Handle = {
     let x = unsafe { read(x) };
     // A leaf copy: the value without the history — the evaluator's exact semantics.

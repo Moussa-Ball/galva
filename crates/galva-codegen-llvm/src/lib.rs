@@ -336,6 +336,11 @@ impl<'ctx> Compiler<'ctx> {
         );
         self.module
             .add_function("galva_rt_item", f64t.fn_type(&[ptr.into()], false), None);
+        self.module.add_function(
+            "galva_rt_descend",
+            ptr.fn_type(&[ptr.into(), f64t.into()], false),
+            None,
+        );
         let from_data_type = ptr.fn_type(
             &[
                 i8_ptr.into(),
@@ -2590,6 +2595,33 @@ impl<'ctx> Compiler<'ctx> {
                 return Ok(Val::Int(self.i64().const_int(0, false)));
             }
             ("zerosLike", true) => self.rt_call_tensor("galva_rt_zeros_like", &[handle.into()]),
+            ("descend", false) if args.len() == 1 => {
+                let lr = self.expr(&args[0].value)?;
+                let lr = match lr {
+                    Val::Float(f) => f,
+                    Val::Int(i) => self
+                        .builder
+                        .build_signed_int_to_float(i, self.context.f64_type(), "lrf")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    _ => {
+                        self.emit_drop(handle)?;
+                        return err("`descend` needs a numeric learning rate");
+                    }
+                };
+                let function = self
+                    .module
+                    .get_function("galva_rt_descend")
+                    .expect("declared in the runtime");
+                let call = self
+                    .builder
+                    .build_call(function, &[handle.into(), lr.into()], "descend")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                // No drop here — the shared epilogue consumes the handle.
+                match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => Ok(p),
+                    _ => err("`descend` did not return a tensor — internal error"),
+                }
+            }
             ("detach", true) => self.rt_call_tensor("galva_rt_detach", &[handle.into()]),
             ("item", true) => {
                 let function = self

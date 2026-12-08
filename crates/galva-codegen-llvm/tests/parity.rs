@@ -680,3 +680,12 @@ fn string_concatenation() {
         "hello world\n",
     );
 }
+
+#[test]
+fn descend_steps_as_fresh_leaves() {
+    assert_output(
+        "descend",
+        "batch = 4\npixels = 2\nhidden = 4\nw1 = randn([pixels, hidden], seed: 1) * 0.5\ninputs = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], axes: [batch, pixels])\ntargets = tensor([0, 1, 1, 0], axes: [batch])\nh = relu(dot(inputs, w1, over: pixels))\nloss = crossEntropy(h, targets)\nloss.backward()\nw2 = w1.descend(0.1)\nprint(w2)\n",
+        "tensor(pixels 2 × hidden 4) [2.615, 0.499, 0.552, 0.068]\n",
+    );
+}
