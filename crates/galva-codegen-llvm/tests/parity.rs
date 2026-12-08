@@ -170,3 +170,21 @@ fn mixing_types_is_a_clear_error() {
         "got: {err}"
     );
 }
+
+#[test]
+fn while_loops() {
+    assert_output(
+        "while",
+        "x = 0\nwhile x < 5 {\n  print(x)\n  x = x + 1\n}\nprint(x)\n",
+        "0\n1\n2\n3\n4\n5\n",
+    );
+}
+
+#[test]
+fn while_with_floats_and_nesting() {
+    assert_output(
+        "whilenested",
+        "total = 0\ni = 1\nwhile i <= 3 {\n  j = 1\n  while j <= 2 {\n    total = total + i * 10 + j\n    j = j + 1\n  }\n  i = i + 1\n}\nprint(total)\n",
+        "129\n",
+    );
+}

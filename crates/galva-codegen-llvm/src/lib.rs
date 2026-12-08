@@ -443,6 +443,33 @@ impl<'ctx> Compiler<'ctx> {
                 self.builder.position_at_end(after_block);
                 Ok(())
             }
+            StmtKind::While { cond, body } => {
+                let function = self
+                    .builder
+                    .get_insert_block()
+                    .and_then(|b| b.get_parent())
+                    .expect("inside a function");
+                let cond_block = self.context.append_basic_block(function, "while_cond");
+                let body_block = self.context.append_basic_block(function, "while_body");
+                let after_block = self.context.append_basic_block(function, "while_after");
+                self.builder
+                    .build_unconditional_branch(cond_block)
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+                self.builder.position_at_end(cond_block);
+                let cond_v = self.expr(cond)?;
+                let cond_b = self.as_bool(cond_v)?;
+                let bit = self.bool_bit(cond_b);
+                self.builder
+                    .build_conditional_branch(bit, body_block, after_block)
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+                self.builder.position_at_end(body_block);
+                self.block(body)?;
+                self.jump_unless_terminated(cond_block)?;
+                self.builder.position_at_end(after_block);
+                Ok(())
+            }
             other => err(format!(
                 "this statement is not in the compiled subset yet: {other:?}"
             )),
