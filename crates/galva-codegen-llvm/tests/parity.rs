@@ -644,3 +644,12 @@ fn holey_tensor_filled_in_a_loop() {
         "tensor(a 2 × b 2) [10.491, 1.934, 2.216, 0.288]\n",
     );
 }
+
+#[test]
+fn single_expression_functions() {
+    assert_output(
+        "singlexpr",
+        "fn double(x) = x * 2\nprint(double(21))\nfn average(a, b) = (a + b) / 2.0\nprint(average(3.0, 5.0))\n",
+        "42\n4\n",
+    );
+}

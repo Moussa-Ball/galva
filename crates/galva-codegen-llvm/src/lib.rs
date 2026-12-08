@@ -2479,17 +2479,38 @@ impl<'ctx> Compiler<'ctx> {
                 .build_store(slot, stored)
                 .map_err(|e| CompileError(format!("builder error: {e}")))?;
         }
-        let body = match &decl.body {
-            FnBody::Block(block) => block,
-            _ => {
-                return err(format!(
-                    "`{}` uses an expression body — only block bodies compile for now",
-                    decl.name.name
-                ));
+        match &decl.body {
+            FnBody::Block(block) => self
+                .block(block)
+                .map_err(|e| CompileError(format!("in `{name}`: {}", e.0)))?,
+            FnBody::Expr(e) => {
+                // `fn f(x) = expr` is exactly `fn f(x) { return expr }`.
+                let v = self
+                    .expr(e)
+                    .map_err(|e| CompileError(format!("in `{name}`: {}", e.0)))?;
+                let ty = match v {
+                    Val::Int(_) => ScalarTy::Int,
+                    Val::Float(_) => ScalarTy::Float,
+                    Val::Bool(_) => ScalarTy::Bool,
+                    Val::Tensor(_) => ScalarTy::Tensor,
+                    Val::List(_, lty) => lty,
+                    Val::Text(_) => ScalarTy::Text,
+                    Val::Object(_, _) => ScalarTy::Object,
+                    Val::NoneLit => ScalarTy::NoneTy,
+                    Val::Holey(_) => {
+                        return err(
+                            "copying a variable that is still none everywhere — assign it a value first",
+                        );
+                    }
+                };
+                self.record_return_type(ty)?;
+                let word = self.marshal_out(v)?;
+                self.emit_drop_all_slots()?;
+                self.builder
+                    .build_return(Some(&word))
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
             }
-        };
-        self.block(body)
-            .map_err(|e| CompileError(format!("in `{name}`: {}", e.0)))?;
+        }
         let terminated = self
             .builder
             .get_insert_block()
