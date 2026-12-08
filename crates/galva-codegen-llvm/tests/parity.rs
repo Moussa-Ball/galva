@@ -689,3 +689,23 @@ fn descend_steps_as_fresh_leaves() {
         "tensor(pixels 2 × hidden 4) [2.615, 0.499, 0.552, 0.068]\n",
     );
 }
+
+#[test]
+fn destructuring_reassigns_existing_names() {
+    // The optimizer-loop pattern: `w, b = updated` writes the existing
+    // bindings, exactly the oracle's nearest-binding rule.
+    assert_output(
+        "destrreassign",
+        "w = 1.0\nb = 2.0\npair = [10.0, 20.0]\nw, b = pair\nprint(w)\nprint(b)\n",
+        "10\n20\n",
+    );
+}
+
+#[test]
+fn destructuring_tensors_in_a_loop() {
+    assert_output(
+        "destrtensors",
+        "w = randn([a: 2, b: 2], seed: 1)\nm = randn([a: 2, b: 2], seed: 2)\nfor step in 1..5 {\n  updated = [w * 0.9, m * 0.9]\n  w, m = updated\n}\nprint(w)\n",
+        "tensor(a 2 × b 2) [3.442, 0.634, 0.727, 0.095]\n",
+    );
+}

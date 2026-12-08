@@ -6,6 +6,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 11: destructuring reassignment — learn-linear trains natively, byte-exact
+
+- **`w, b = updated` compiles with the oracle's exact rule** — destructuring
+  writes the nearest existing binding or declares fresh; reassigning a
+  runtime-object binding drops its previous handle. The optimizer-loop
+  pattern (`w, m, v = adam(…)` per parameter, then written back) now works.
+- **`examples/learn-linear.gva` compiles end to end** — linear regression
+  through the standard library (`galva.nn`, `galva.optim`) recovers
+  y = 2x + 1 natively: loss 0.4891 → 0.0000, w → 2, b → 1, byte-identical
+  to the interpreter.
+- 62/62 parity tests.
+
 ### Added — M5 slice 10: learn-xor compiles and trains natively, byte-exact
 
 - **`w.descend(lr)` compiles** — one gradient-descent step as a fresh leaf,

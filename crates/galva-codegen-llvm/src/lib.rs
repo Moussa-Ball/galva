@@ -3046,14 +3046,57 @@ impl<'ctx> Compiler<'ctx> {
                 return err("list read did not return a word — internal error");
             };
             let element = self.unmarshal_in(word, elem)?;
-            // Fresh variable in the current scope — same storage rules as
-            // plain assignment.
-            if self.slots.contains_key(name) {
-                self.drop_value(element)?;
-                self.emit_drop_list(handle, lty)?;
-                return err(format!(
-                    "`{name}` already exists — destructuring declares fresh names in the compiled subset"
-                ));
+            // The oracle's rule: destructuring writes the nearest existing
+            // binding or declares fresh — reassignment is the optimizer-loop
+            // pattern (`w, b = updated`), with the same ownership discipline
+            // as plain assignment.
+            let existing = self
+                .slots
+                .get(name)
+                .copied()
+                .or_else(|| self.globals.get(name).copied());
+            if let Some((slot, existing_ty)) = existing {
+                if existing_ty != elem {
+                    self.drop_value(element)?;
+                    self.emit_drop_list(handle, lty)?;
+                    return err(format!(
+                        "`{name}` changes type through destructuring — a variable keeps one type in the compiled subset"
+                    ));
+                }
+                let stored: inkwell::values::BasicValueEnum = match element {
+                    Val::Int(x) | Val::Bool(x) => x.into(),
+                    Val::Float(x) => x.into(),
+                    Val::Tensor(x) => x.into(),
+                    Val::Text(x) => x.into(),
+                    Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+                        self.emit_drop_list(handle, lty)?;
+                        return err("lists of lists or objects are not in the compiled subset");
+                    }
+                };
+                if existing_ty.is_runtime_object() {
+                    let old = self
+                        .builder
+                        .build_load(
+                            self.context.ptr_type(inkwell::AddressSpace::default()),
+                            slot,
+                            "dest_old",
+                        )
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .into_pointer_value();
+                    if existing_ty == ScalarTy::Tensor {
+                        self.emit_drop(old)?;
+                    } else if existing_ty == ScalarTy::Text {
+                        self.emit_drop_str(old)?;
+                    } else if existing_ty == ScalarTy::Object {
+                        self.emit_drop_obj(old)?;
+                    } else {
+                        self.emit_drop_list(old, existing_ty)?;
+                    }
+                }
+                self.builder
+                    .build_store(slot, stored)
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                continue;
             }
             if let Some(scope) = self.scopes.last_mut() {
                 scope.push(name.clone());
