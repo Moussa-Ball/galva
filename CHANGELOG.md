@@ -6,6 +6,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — repeat chains in member position + the weights builtin (oracle)
+
+- **`repeat n as i { … }` in member position builds the chain** — the
+  gpt-oss pattern works end to end in the interpreter: each iteration
+  evaluates its bare layer lines with `i` bound, and the chain applies every
+  block in order, each block applying its lines in order. `x -> blocks`
+  pipes through the whole stack; a chain of zero blocks is the identity.
+  `repeat` outside a layer stays the plain loop.
+- **`weights(shape, seed: …)` is a builtin** — trainable tensors in layers.
+  Initialization is the standard library's rule generalized to any shape:
+  scaled normal, scale sqrt(2 / (fan-in + fan-out)). EXPERIMENTAL — the
+  init policy firms up with real model training.
+- 15/15 oracle layer tests, including the hand-computed alternation proof.
+- **A user binding shadows a builtin of the same name** — written into SPEC §7.
+  The builtin `weights` revealed the conflict with the standard library's own
+  `weights` function; progressive power means library code is plain Galva the
+  user can replace, so scope wins over builtins uniformly. mlp-std remains
+  byte-identical in both engines.
+
 ### Added — layers in the reference interpreter (ADR 0003)
 
 - **`layer` constructs and runs in the oracle** — the semantics of SPEC §9

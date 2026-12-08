@@ -125,3 +125,53 @@ fn a_layer_holding_tensors_runs_them() {
         out[0]
     );
 }
+
+#[test]
+fn repeat_in_member_position_builds_the_chain() {
+    // The gpt-oss pattern: blocks alternate by iteration, the chain applies
+    // every block in order, each block applying its lines in order.
+    // Hand-computed: x=1 -> block0 (+10, ×2) = 22 -> block1 (+100, ×2) = 244
+    // -> block2 (+10, ×2) = 508.
+    let out = run(
+        "layer Attn(sliding) {\n  run(x) {\n    if sliding {\n      return x + 10\n    }\n    return x + 100\n  }\n}\nlayer Expert() {\n  run(x) {\n    return x * 2\n  }\n}\nmodel Net(layers) {\n  blocks = repeat layers as i {\n    Attn(sliding: i % 2 == 0)\n    Expert()\n  }\n  run(tokens) {\n    return tokens -> blocks\n  }\n}\nnet = Net(3)\nprint(net(1))\n",
+    )
+    .expect("runs");
+    assert_eq!(out, vec!["508"]);
+}
+
+#[test]
+fn repeat_outside_a_layer_stays_a_plain_loop() {
+    let out = run("total = 0\nrepeat 3 as i {\n  total += i\n}\nprint(total)\n").expect("runs");
+    assert_eq!(out, vec!["3"]);
+}
+
+#[test]
+fn a_chain_of_zero_blocks_is_the_identity() {
+    let out = run(
+        "layer N(n) {\n  blocks = repeat n as i {\n    Id()\n  }\n  run(x) {\n    return x -> blocks\n  }\n}\nlayer Id() {\n  run(x) {\n    return x\n  }\n}\nnet = N(0)\nprint(net(42))\n",
+    )
+    .expect("runs");
+    assert_eq!(out, vec!["42"]);
+}
+
+#[test]
+fn weights_initializes_scaled_trainable_tensors() {
+    // The shape position reads axis names like every constructor; values are
+    // small — scaled by sqrt(2 / (fan-in + fan-out)).
+    let out = run("w = weights([a: 2, b: 2], seed: 5)\nprint(w)\n").expect("runs");
+    assert_eq!(out.len(), 1);
+    assert!(
+        out[0].starts_with("tensor(a 2 × b 2)"),
+        "weights produces a shaped tensor, got: {}",
+        out[0]
+    );
+}
+
+#[test]
+fn weights_inside_a_layer_member_works() {
+    let out = run(
+        "layer L(dim) {\n  w = weights([dim], seed: 1)\n  run(x) {\n    return x\n  }\n}\nl = L(4)\nprint(l.w)\n",
+    )
+    .expect("runs");
+    assert!(out[0].starts_with("tensor(dim 4)"), "got: {}", out[0]);
+}

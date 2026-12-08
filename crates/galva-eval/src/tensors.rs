@@ -74,7 +74,7 @@ impl Interpreter {
     ) -> Result<Option<Value>, RuntimeError> {
         let _timer = crate::prof::Timer::tensor();
         match name {
-            "zeros" | "ones" | "randn" => {
+            "zeros" | "ones" | "randn" | "weights" => {
                 let Some(shape_expr) = arg_exprs.first() else {
                     return Err(RuntimeError::new(
                         span,
@@ -85,6 +85,20 @@ impl Interpreter {
                 let tensor = match name {
                     "zeros" => Tensor::zeros(axes),
                     "ones" => Tensor::ones(axes),
+                    "weights" => {
+                        // Trainable values in layers. Initialization is the
+                        // standard library's rule generalized to any shape:
+                        // scaled normal with scale sqrt(2 / (fan-in + fan-out)),
+                        // fan-in the first axis, fan-out the last. EXPERIMENTAL
+                        // — the init policy firms up with real model training.
+                        let seed = named_int(args, "seed").unwrap_or(42) as u64;
+                        let fan_in = axes.first().map(|a| a.size).unwrap_or(1) as f32;
+                        let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
+                        let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
+                        let base = Tensor::randn(axes.clone(), seed);
+                        let data: Vec<f32> = base.data.iter().map(|v| v * scale).collect();
+                        Tensor::from_data(axes, data).map_err(|e| RuntimeError::new(span, e.0))?
+                    }
                     _ => {
                         let seed = named_int(args, "seed").unwrap_or(42) as u64;
                         Tensor::randn(axes, seed)

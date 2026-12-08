@@ -165,6 +165,8 @@ double = x => x * 2                 // anonymous function
 
 - Arguments can be passed by position, then by name: `softmax(x, over: keys)`.
 - Parameters may have defaults. Named arguments may appear in any order.
+- A user binding shadows a builtin of the same name — the standard library is plain
+  Galva, never magic the user cannot replace.
 - Rule 3: an object argument fills the parameters whose names match its fields; explicit
   arguments win over object fields.
 - Functions are values. Closures capture by reference.

@@ -39,6 +39,9 @@ pub enum Value {
     Tensor(Rc<Tensor>),
     LayerDef(Rc<LayerDef>),
     LayerInstance(Rc<LayerInstance>),
+    /// A `repeat` chain built in member position: blocks of callables, each
+    /// block applying its lines in order — `x -> blocks` flows through all.
+    Chain(Vec<Vec<Value>>),
 }
 
 /// A layer declaration as a value: the constructor. Captures the definition
@@ -88,6 +91,7 @@ impl Value {
             Value::Tensor(_) => "tensor",
             Value::LayerDef(_) => "layer",
             Value::LayerInstance(_) => "layer",
+            Value::Chain(_) => "chain",
         }
     }
 
@@ -150,6 +154,7 @@ impl Value {
             Value::Builtin(name) => format!("<builtin {name}>"),
             Value::LayerDef(def) => format!("<layer {}>", def.name),
             Value::LayerInstance(_) => "<layer instance>".to_string(),
+            Value::Chain(blocks) => format!("<chain of {} block(s)>", blocks.len()),
             Value::Tensor(t) => {
                 // A scalar prints as the number itself — `loss` reads like a loss.
                 if t.data.len() == 1 {
@@ -255,6 +260,9 @@ pub struct Interpreter {
     modules: std::collections::HashMap<std::path::PathBuf, Vec<(String, Value)>>,
     /// Files currently being loaded — a cycle is an error in plain words.
     loading: Vec<std::path::PathBuf>,
+    /// True while layer members evaluate — `repeat` reads as the chain
+    /// constructor there, not the plain loop.
+    building_layer_members: bool,
 }
 
 impl Default for Interpreter {
@@ -270,6 +278,7 @@ impl Interpreter {
             base_dir: None,
             modules: std::collections::HashMap::new(),
             loading: Vec::new(),
+            building_layer_members: false,
         }
     }
 
@@ -1017,8 +1026,41 @@ impl Interpreter {
                 env: env.clone(),
             }))),
             ExprKind::Repeat { count, var, body } => {
-                // Statement-position repeat is a plain loop; the chain-constructor
-                // meaning belongs to layers, which arrive later.
+                // In member position `repeat` is the chain constructor: each
+                // iteration evaluates its lines — bare expressions producing
+                // callables — with `i` bound, and the chain applies every
+                // block in order. Everywhere else it is the plain loop.
+                if self.building_layer_members {
+                    let count_value = self.expr(count, env)?;
+                    let Value::Int(n) = count_value else {
+                        return Err(RuntimeError::new(
+                            expr.span,
+                            format!(
+                                "`repeat` needs a whole number, found {}",
+                                count_value.type_name()
+                            ),
+                        ));
+                    };
+                    let mut blocks: Vec<Vec<Value>> = Vec::new();
+                    for i in 0..n {
+                        let iter_scope = new_env(Some(env.clone()));
+                        if let Some(var) = var {
+                            declare(&iter_scope, &var.name, Value::Int(i));
+                        }
+                        let mut lines = Vec::new();
+                        for inner in &body.stmts {
+                            let StmtKind::Expr(line) = &inner.kind else {
+                                return Err(RuntimeError::new(
+                                    inner.span,
+                                    "a repeat chain applies bare layer lines — one per line, no assignments",
+                                ));
+                            };
+                            lines.push(self.expr(line, &iter_scope)?);
+                        }
+                        blocks.push(lines);
+                    }
+                    return Ok(Value::Chain(blocks));
+                }
                 let count = self.expr(count, env)?;
                 let Value::Int(n) = count else {
                     return Err(RuntimeError::new(
@@ -1357,12 +1399,18 @@ impl Interpreter {
         }
         // Constructors and axis-carrying operations read names from the syntax
         // itself (`[batch, dim]`, `over: hidden`) — they hook in before evaluation.
+        // A user binding of the same name shadows the builtin — progressive
+        // power means the library is plain Galva, never magic the user cannot
+        // replace. The standard library's own `weights` is exactly this case.
         if let ExprKind::Ident(name) = &callee.kind
+            && lookup(env, name)
+                .is_none_or(|v| matches!(v, Value::Builtin(n) if n == name.as_str()))
             && matches!(
                 name.as_str(),
                 "zeros"
                     | "ones"
                     | "randn"
+                    | "weights"
                     | "tensor"
                     | "dot"
                     | "sum"
@@ -1378,11 +1426,12 @@ impl Interpreter {
             for (index, arg) in args.iter().enumerate() {
                 // Axis positions are never evaluated (SPEC §6.1): `over:` always,
                 // shape lists of constructors, `axes:` of tensor().
-                let is_shape_position =
-                    matches!(name.as_str(), "zeros" | "ones" | "randn" | "iota")
-                        && index == 0
-                        && arg.name.is_none()
-                        && matches!(arg.value.kind, ExprKind::List(_));
+                let is_shape_position = matches!(
+                    name.as_str(),
+                    "zeros" | "ones" | "randn" | "weights" | "iota"
+                ) && index == 0
+                    && arg.name.is_none()
+                    && matches!(arg.value.kind, ExprKind::List(_));
                 let is_axis_position = arg
                     .name
                     .as_ref()
@@ -1434,6 +1483,21 @@ impl Interpreter {
             }
             Value::LayerDef(def) => self.instantiate_layer(def.clone(), args, span),
             Value::LayerInstance(instance) => self.run_layer_instance(instance.clone(), args, span),
+            Value::Chain(blocks) => {
+                if args.len() != 1 || args[0].0.is_some() {
+                    return Err(RuntimeError::new(
+                        span,
+                        "a chain takes exactly one input — the value flowing through",
+                    ));
+                }
+                let mut x = args.into_iter().next().expect("one argument").1;
+                for block in blocks {
+                    for line in block {
+                        x = self.invoke(line, vec![(None, x)], None, span)?;
+                    }
+                }
+                Ok(x)
+            }
             other => Err(RuntimeError::new(
                 span,
                 format!("cannot call {} — only functions", other.type_name()),
@@ -1453,6 +1517,8 @@ impl Interpreter {
     ) -> Result<Value, RuntimeError> {
         let scope = new_env(Some(def.env.clone()));
         self.bind_params(&def.params, args, &scope, span)?;
+        let saved_building = self.building_layer_members;
+        self.building_layer_members = true;
         for stmt in &def.members {
             let StmtKind::Assign { targets, op, value } = &stmt.kind else {
                 return Err(RuntimeError::new(
@@ -1475,6 +1541,7 @@ impl Interpreter {
             let v = self.expr(value, &scope)?;
             declare(&scope, member, v);
         }
+        self.building_layer_members = saved_building;
         Ok(Value::LayerInstance(Rc::new(LayerInstance {
             def,
             env: scope,
