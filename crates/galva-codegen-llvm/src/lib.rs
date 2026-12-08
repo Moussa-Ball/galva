@@ -217,6 +217,15 @@ struct Compiler<'ctx> {
     /// Lexical scopes: names created in each block level, innermost last.
     /// Mirrors the interpreter — block-created variables die with the block.
     scopes: Vec<Vec<String>>,
+    /// Innermost-first loop contexts for break/continue: (break target,
+    /// continue target, depth of the loop-body scope in `scopes`). Breaking
+    /// or continuing drops every scope down to that depth before branching —
+    /// the same ownership invariant as a return-terminated path.
+    loop_stack: Vec<(
+        inkwell::basic_block::BasicBlock<'ctx>,
+        inkwell::basic_block::BasicBlock<'ctx>,
+        usize,
+    )>,
 }
 
 impl<'ctx> Compiler<'ctx> {
@@ -237,6 +246,7 @@ impl<'ctx> Compiler<'ctx> {
             obj_var_shapes: HashMap::new(),
             obj_shapes: Vec::new(),
             scopes: Vec::new(),
+            loop_stack: Vec::new(),
         }
     }
 
@@ -947,6 +957,56 @@ impl<'ctx> Compiler<'ctx> {
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
                 Ok(())
             }
+            StmtKind::Const { name, value, .. } => {
+                // Constness is enforced by the checker; in codegen a const is
+                // a first assignment like any other.
+                let v = self.expr(value)?;
+                let ty = match v {
+                    Val::Int(_) => ScalarTy::Int,
+                    Val::Float(_) => ScalarTy::Float,
+                    Val::Bool(_) => ScalarTy::Bool,
+                    Val::Tensor(_) => ScalarTy::Tensor,
+                    Val::List(_, lty) => lty,
+                    Val::Text(_) => ScalarTy::Text,
+                    Val::Object(_, _) => ScalarTy::Object,
+                };
+                let at_top_level = self.compiling.is_empty() && self.scopes.is_empty();
+                if at_top_level {
+                    let gslot = self.create_global(&name.name, ty);
+                    self.globals.insert(name.name.clone(), (gslot, ty));
+                    self.slots.insert(name.name.clone(), (gslot, ty));
+                    let raw: inkwell::values::BasicValueEnum = match v {
+                        Val::Int(i) | Val::Bool(i) => i.into(),
+                        Val::Float(f) => f.into(),
+                        Val::Tensor(p) | Val::List(p, _) | Val::Text(p) | Val::Object(p, _) => {
+                            p.into()
+                        }
+                    };
+                    self.builder
+                        .build_store(gslot, raw)
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                } else {
+                    if let Some(scope) = self.scopes.last_mut() {
+                        scope.push(name.name.clone());
+                    }
+                    let slot = self.alloca(&name.name, ty);
+                    self.slots.insert(name.name.clone(), (slot, ty));
+                    if let Val::Object(_, shape) = v {
+                        self.obj_var_shapes.insert(name.name.clone(), shape);
+                    }
+                    let raw: inkwell::values::BasicValueEnum = match v {
+                        Val::Int(i) | Val::Bool(i) => i.into(),
+                        Val::Float(f) => f.into(),
+                        Val::Tensor(p) | Val::List(p, _) | Val::Text(p) | Val::Object(p, _) => {
+                            p.into()
+                        }
+                    };
+                    self.builder
+                        .build_store(slot, raw)
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                }
+                Ok(())
+            }
             StmtKind::Expr(expr) => {
                 self.expr(expr)?;
                 Ok(())
@@ -1052,6 +1112,8 @@ impl<'ctx> Compiler<'ctx> {
                 self.end_scope()?;
                 result
             }
+            StmtKind::Break => self.compile_loop_exit(true),
+            StmtKind::Continue => self.compile_loop_exit(false),
             StmtKind::While { cond, body } => {
                 let function = self
                     .builder
@@ -1074,9 +1136,12 @@ impl<'ctx> Compiler<'ctx> {
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
 
                 self.builder.position_at_end(body_block);
+                let depth = self.scopes.len();
+                self.loop_stack.push((after_block, cond_block, depth));
                 self.begin_scope();
                 self.block(body)?;
                 self.end_scope()?;
+                self.loop_stack.pop();
                 self.jump_unless_terminated(cond_block)?;
                 self.builder.position_at_end(after_block);
                 Ok(())
@@ -1085,6 +1150,49 @@ impl<'ctx> Compiler<'ctx> {
                 "this statement is not in the compiled subset yet: {other:?}"
             )),
         }
+    }
+
+    /// Compile `break` / `continue`: drop every scope down to the loop-body
+    /// scope (included) — the ownership invariant that lets `end_scope` skip
+    /// terminated paths — then branch to the loop's target.
+    fn compile_loop_exit(&mut self, is_break: bool) -> Result<(), CompileError> {
+        let Some((break_bb, continue_bb, depth)) = self.loop_stack.last().copied() else {
+            return err("break/continue outside of a loop");
+        };
+        let target = if is_break { break_bb } else { continue_bb };
+        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+        // Collect first, innermost scope first — drops never interleave with
+        // the bookkeeping they depend on.
+        let mut to_drop: Vec<(PointerValue<'ctx>, ScalarTy)> = Vec::new();
+        for scope in self.scopes[depth..].iter().rev() {
+            for name in scope {
+                if let Some((slot, ty)) = self.slots.get(name).copied()
+                    && ty.is_runtime_object()
+                {
+                    to_drop.push((slot, ty));
+                }
+            }
+        }
+        for (slot, ty) in to_drop {
+            let handle = self
+                .builder
+                .build_load(ptr_ty, slot, "loop_exit_drop")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .into_pointer_value();
+            if ty == ScalarTy::Tensor {
+                self.emit_drop(handle)?;
+            } else if ty == ScalarTy::Text {
+                self.emit_drop_str(handle)?;
+            } else if ty == ScalarTy::Object {
+                self.emit_drop_obj(handle)?;
+            } else {
+                self.emit_drop_list(handle, ty)?;
+            }
+        }
+        self.builder
+            .build_unconditional_branch(target)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        Ok(())
     }
 
     fn jump_unless_terminated(
@@ -1417,6 +1525,7 @@ impl<'ctx> Compiler<'ctx> {
             ExprKind::TextInterp(parts) => self.text_interp(parts),
             ExprKind::List(entries) => self.list_literal(entries),
             ExprKind::Index { object, indices } => self.list_index(object, indices),
+            ExprKind::Repeat { count, var, body } => self.compile_repeat(count, var, body),
             other => err(format!(
                 "this expression is not in the compiled subset yet: {other:?}"
             )),
@@ -2576,6 +2685,100 @@ impl<'ctx> Compiler<'ctx> {
 
     /// `for i in a..b` — the integer range loop, iterating by incrementing
     /// the loop variable slot. The variable dies with the loop's scope.
+    /// `repeat n as i { … }` — a counted loop. The interpreter evaluates it
+    /// to `none`; the compiled subset has no none yet, so the expression
+    /// yields a zero integer — unobservable in statement position, which is
+    /// the only documented use until optionals land.
+    fn compile_repeat(
+        &mut self,
+        count: &Expr,
+        var: &Option<galva_syntax::ast::Ident>,
+        body: &galva_syntax::ast::Block,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let count_val = self.expr(count)?;
+        let count_v = self.as_int(count_val)?;
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("inside a function");
+        self.begin_scope();
+        let idx_slot = self.alloca("repeat_idx", ScalarTy::Int);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push("repeat_idx".to_string());
+        }
+        self.builder
+            .build_store(idx_slot, self.i64().const_zero())
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let var_slot = var.as_ref().map(|v| {
+            let slot = self.alloca(&v.name, ScalarTy::Int);
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.push(v.name.clone());
+            }
+            slot
+        });
+
+        let cond_block = self.context.append_basic_block(function, "rep_cond");
+        let body_block = self.context.append_basic_block(function, "rep_body");
+        let inc_block = self.context.append_basic_block(function, "rep_inc");
+        let after_block = self.context.append_basic_block(function, "rep_after");
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(cond_block);
+        let cur = self
+            .builder
+            .build_load(self.i64(), idx_slot, "rep_cur")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        let keep_going = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, cur, count_v, "rep_cond")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_conditional_branch(keep_going, body_block, after_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(body_block);
+        if let Some(slot) = var_slot {
+            let cur2 = self
+                .builder
+                .build_load(self.i64(), idx_slot, "rep_cur2")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            self.builder
+                .build_store(slot, cur2)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        let depth = self.scopes.len();
+        self.loop_stack.push((after_block, inc_block, depth));
+        self.begin_scope();
+        self.block(body)?;
+        self.end_scope()?;
+        self.loop_stack.pop();
+        self.jump_unless_terminated(inc_block)?;
+
+        self.builder.position_at_end(inc_block);
+        let cur3 = self
+            .builder
+            .build_load(self.i64(), idx_slot, "rep_cur3")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        let next = self
+            .builder
+            .build_int_add(cur3, self.i64().const_int(1, false), "rep_next")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_store(idx_slot, next)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder.position_at_end(after_block);
+        self.end_scope()?;
+        Ok(Val::Int(self.i64().const_zero()))
+    }
+
     fn for_range_loop(
         &mut self,
         var: &str,
@@ -2632,10 +2835,17 @@ impl<'ctx> Compiler<'ctx> {
             .build_conditional_branch(keep_going, body_block, after_block)
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
 
+        let inc_block = self.context.append_basic_block(function, "for_inc");
         self.builder.position_at_end(body_block);
+        let depth = self.scopes.len();
+        self.loop_stack.push((after_block, inc_block, depth));
         self.begin_scope();
         self.block(body)?;
         self.end_scope()?;
+        self.loop_stack.pop();
+        self.jump_unless_terminated(inc_block)?;
+
+        self.builder.position_at_end(inc_block);
         let loaded = self.load(var)?;
         let current = self.as_int(loaded)?;
         let next = self
@@ -2794,9 +3004,16 @@ impl<'ctx> Compiler<'ctx> {
             .build_store(slot, stored)
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
 
+        let inc_block = self.context.append_basic_block(function, "forl_inc");
+        let depth = self.scopes.len();
+        self.loop_stack.push((after_block, inc_block, depth));
         self.begin_scope();
         self.block(body)?;
         self.end_scope()?;
+        self.loop_stack.pop();
+        self.jump_unless_terminated(inc_block)?;
+
+        self.builder.position_at_end(inc_block);
         let cur = self
             .builder
             .build_load(self.i64(), idx_slot, "forl_cur2")

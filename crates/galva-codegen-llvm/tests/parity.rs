@@ -549,3 +549,69 @@ fn tensor_from_list_compiles() {
         "tensor(tokens 2) [1.000, 2.000]\n",
     );
 }
+
+#[test]
+fn break_and_continue_in_while() {
+    assert_output(
+        "brkwhile",
+        "i = 0\nwhile true {\n  i = i + 1\n  if i == 5 { break }\n}\nprint(i)\n",
+        "5\n",
+    );
+}
+
+#[test]
+fn continue_in_for_range() {
+    assert_output(
+        "contfor",
+        "total = 0\nfor x in 1..10 {\n  if x % 2 == 0 { continue }\n  total = total + x\n}\nprint(total)\n",
+        "25\n",
+    );
+}
+
+#[test]
+fn repeat_loop_with_variable() {
+    assert_output(
+        "repeatvar",
+        "repeat 4 as k {\n  print(\"rep {k}\")\n}\n",
+        "rep 0\nrep 1\nrep 2\nrep 3\n",
+    );
+}
+
+#[test]
+fn const_declaration() {
+    assert_output(
+        "constdecl",
+        "const limit = 42\nprint(limit)\nconst half = limit / 2\nprint(half)\n",
+        "42\n21\n",
+    );
+}
+
+#[test]
+fn break_drops_live_tensors_without_crashing() {
+    // Three tensors are alive when `break` fires: they must be dropped exactly
+    // once — a double free would crash, a leak would not show here but the
+    // stress program in benches/ covers the leak side.
+    assert_output(
+        "breaktensor",
+        "total = 0\nfor outer in 1..20 {\n  while true {\n    w = randn([a: 8, b: 8], seed: outer) * 2.0\n    acc = w + 1.0\n    total = total + 1\n    break\n  }\n}\nprint(total)\n",
+        "19\n",
+    );
+}
+
+#[test]
+fn break_exits_only_the_inner_loop() {
+    assert_output(
+        "brkinner",
+        "count = 0\nfor outer in 1..4 {\n  for inner in 1..10 {\n    if inner == 3 { break }\n    count = count + 1\n  }\n}\nprint(count)\n",
+        "6\n",
+    );
+}
+
+#[test]
+fn continue_skips_to_next_iteration_with_tensors() {
+    assert_output(
+        "conttensor",
+        "total = 0\nfor round in 1..8 {\n  w = randn([a: 4, b: 4], seed: round)\n  if round % 2 == 0 { continue }\n  total = total + 1\n}\nprint(total)\n",
+        "4\n",
+    );
+}
