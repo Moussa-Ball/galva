@@ -54,8 +54,20 @@ fn err<T>(message: impl Into<String>) -> Result<T, CompileError> {
 /// Compile a program in the static integer subset into LLVM IR text.
 /// The module is self-contained except for `printf` from the C library.
 pub fn compile_to_ir(program: &Program) -> Result<String, CompileError> {
+    compile_to_ir_in(program, std::path::Path::new("."))
+}
+
+/// Same, rooted at the importing file's directory — module resolution
+/// walks up from there, exactly the interpreter's rule.
+pub fn compile_to_ir_in(
+    program: &Program,
+    base_dir: &std::path::Path,
+) -> Result<String, CompileError> {
     let context = Context::create();
     let mut compiler = Compiler::new(&context);
+    compiler.base_dir = base_dir
+        .canonicalize()
+        .unwrap_or_else(|_| base_dir.to_path_buf());
     compiler.declare_runtime();
     compiler.compile_program(program)?;
     compiler.verify()?;
@@ -64,11 +76,23 @@ pub fn compile_to_ir(program: &Program) -> Result<String, CompileError> {
 
 /// Compile and write an object file for the host target.
 pub fn compile_to_object(program: &Program, path: &std::path::Path) -> Result<(), CompileError> {
+    compile_to_object_in(program, path, std::path::Path::new("."))
+}
+
+/// Same, rooted at the importing file's directory for module resolution.
+pub fn compile_to_object_in(
+    program: &Program,
+    path: &std::path::Path,
+    base_dir: &std::path::Path,
+) -> Result<(), CompileError> {
     use inkwell::targets::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine,
     };
     let context = Context::create();
     let mut compiler = Compiler::new(&context);
+    compiler.base_dir = base_dir
+        .canonicalize()
+        .unwrap_or_else(|_| base_dir.to_path_buf());
     compiler.declare_runtime();
     compiler.compile_program(program)?;
     compiler.verify()?;
@@ -102,13 +126,19 @@ struct Compiler<'ctx> {
     /// the same machine boundary: all values cross as i64 words (ints and
     /// bools as-is, floats bitcast, tensor handles as pointers), so the LLVM
     /// type never depends on inference — recursion included.
-    fn_decls: HashMap<String, galva_syntax::ast::FnDecl>,
+    fn_decls: HashMap<String, (galva_syntax::ast::FnDecl, bool)>,
     specializations: HashMap<(String, Vec<ScalarTy>), FunctionValue<'ctx>>,
     /// Return types recorded as `return` statements compile — recursive
     /// calls use the type known so far and error clearly if there is none.
     ret_types: HashMap<(String, Vec<ScalarTy>), ScalarTy>,
     /// The specialization stack being compiled, with return types so far.
     compiling: Vec<(String, Vec<ScalarTy>)>,
+    /// The directory module resolution starts from — the importing file's.
+    base_dir: std::path::PathBuf,
+    /// Functions compiled from `use`d modules are isolated: they cannot see
+    /// the caller's globals (module isolation is real, says std/nn.gva).
+    /// Depth counter — nested module calls keep the isolation.
+    isolation: usize,
     /// Top-level variables as real LLVM globals — functions read them (and
     /// write through, the evaluator's nearest-binding rule) no matter which
     /// frame they execute in. Registered in `slots` too while main compiles,
@@ -132,6 +162,8 @@ impl<'ctx> Compiler<'ctx> {
             specializations: HashMap::new(),
             ret_types: HashMap::new(),
             compiling: Vec::new(),
+            base_dir: std::path::PathBuf::from("."),
+            isolation: 0,
             globals: HashMap::new(),
             slots: HashMap::new(),
             scopes: Vec::new(),
@@ -438,7 +470,16 @@ impl<'ctx> Compiler<'ctx> {
         // here — nothing is generated for a function nobody calls.
         for stmt in &program.stmts {
             if let StmtKind::Fn(decl) = &stmt.kind {
-                self.fn_decls.insert(decl.name.name.clone(), decl.clone());
+                self.fn_decls
+                    .insert(decl.name.name.clone(), (decl.clone(), false));
+            }
+        }
+        // `use galva.nn` — resolve like the interpreter: std/<name>.gva
+        // walking up from the importing file. Exported functions register as
+        // module-origin — they compile isolated from the caller's globals.
+        for stmt in &program.stmts {
+            if let StmtKind::Use(path) = &stmt.kind {
+                self.load_module(path)?;
             }
         }
         // Top-level statements become main.
@@ -448,7 +489,7 @@ impl<'ctx> Compiler<'ctx> {
         self.builder.position_at_end(entry);
         self.slots.clear();
         for stmt in &program.stmts {
-            if matches!(stmt.kind, StmtKind::Fn(_)) {
+            if matches!(stmt.kind, StmtKind::Fn(_) | StmtKind::Use(_)) {
                 continue;
             }
             self.stmt(stmt)?;
@@ -597,7 +638,9 @@ impl<'ctx> Compiler<'ctx> {
                         (*slot, true)
                     }
                     None => {
-                        if let Some((gslot, existing)) = self.globals.get(name) {
+                        if self.isolation == 0
+                            && let Some((gslot, existing)) = self.globals.get(name)
+                        {
                             if *existing != ty {
                                 return err(format!(
                                     "`{name}` changes type — a variable keeps one type in the compiled subset"
@@ -896,10 +939,15 @@ impl<'ctx> Compiler<'ctx> {
     fn load(&self, name: &str) -> Result<Val<'ctx>, CompileError> {
         // Local slots first — then top-level globals, visible from every
         // function. Anything else is undefined, exactly the interpreter's rule.
+        let visible_globals = if self.isolation > 0 {
+            None
+        } else {
+            self.globals.get(name)
+        };
         let (slot, ty) = self
             .slots
             .get(name)
-            .or_else(|| self.globals.get(name))
+            .or(visible_globals)
             .ok_or_else(|| CompileError(format!("`{name}` is not defined here")))?;
         let (slot, ty) = (*slot, *ty);
         let (slot, ty) = (&slot, &ty);
@@ -1175,12 +1223,25 @@ impl<'ctx> Compiler<'ctx> {
         match (l, r) {
             (Val::Int(li), Val::Int(ri)) => self.int_binary(op, li, ri),
             (Val::Float(lf), Val::Float(rf)) => self.float_binary(op, lf, rf),
+            // Mixed scalar arithmetic coerces the integer — the evaluator's
+            // `as_float` rule, never a silent divergence.
+            (Val::Int(li), Val::Float(rf)) => {
+                let lf = self
+                    .builder
+                    .build_signed_int_to_float(li, self.context.f64_type(), "coerce")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.float_binary(op, lf, rf)
+            }
+            (Val::Float(lf), Val::Int(ri)) => {
+                let rf = self
+                    .builder
+                    .build_signed_int_to_float(ri, self.context.f64_type(), "coerce")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.float_binary(op, lf, rf)
+            }
             (Val::Tensor(_), _) | (_, Val::Tensor(_)) => self.tensor_binary(op, l, r),
             (Val::Bool(_), _) | (_, Val::Bool(_)) => err(
                 "arithmetic on booleans is not in the compiled subset — booleans are their own type",
-            ),
-            _ => err(
-                "mixing integers and floats is not in the compiled subset yet — convert explicitly or keep one type",
             ),
         }
     }
@@ -1496,23 +1557,98 @@ impl<'ctx> Compiler<'ctx> {
         self.unmarshal_in(word, ret_ty)
     }
 
+    /// Resolve and index a `use`d module. Only `export fn` is in the
+    /// compiled subset — modules written in plain Galva, like the std.
+    fn load_module(&mut self, path: &galva_syntax::ast::UsePath) -> Result<(), CompileError> {
+        use galva_syntax::ast::UsePath;
+        let resolved = match path {
+            UsePath::File(rel, _) => self.base_dir.join(rel),
+            UsePath::Module(parts) => {
+                let tail = parts
+                    .iter()
+                    .skip(1)
+                    .map(|p| p.name.clone())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let mut found = None;
+                let mut dir = self.base_dir.clone();
+                loop {
+                    for candidate in [
+                        dir.join("std").join(format!("{tail}.gva")),
+                        dir.join("std").join(&tail).join("mod.gva"),
+                    ] {
+                        if candidate.is_file() {
+                            found = Some(candidate);
+                            break;
+                        }
+                    }
+                    if found.is_some() || !dir.pop() {
+                        break;
+                    }
+                }
+                match found {
+                    Some(f) => f,
+                    None => {
+                        return err(format!(
+                            "there is no module `{tail}` — looked for std/{tail}.gva walking up from the importing file"
+                        ));
+                    }
+                }
+            }
+        };
+        let source = std::fs::read_to_string(&resolved)
+            .map_err(|e| CompileError(format!("cannot read {}: {e}", resolved.display())))?;
+        let parsed = galva_syntax::parser::parse_str(&source);
+        if parsed.diagnostics.has_errors() {
+            return err(format!("the module {} does not parse", resolved.display()));
+        }
+        for stmt in &parsed.program.stmts {
+            match &stmt.kind {
+                StmtKind::Fn(decl) if decl.exported => {
+                    self.fn_decls
+                        .insert(decl.name.name.clone(), (decl.clone(), true));
+                }
+                StmtKind::Use(nested) => self.load_module(nested)?,
+                StmtKind::Fn(_) => {
+                    // Private to its file — invisible, exactly the rule.
+                }
+                other => {
+                    return err(format!(
+                        "this module statement is not in the compiled subset yet: {other:?}"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Compile one monomorphized specialization of a user function.
     fn compile_specialization(
         &mut self,
         key: &(String, Vec<ScalarTy>),
     ) -> Result<(), CompileError> {
         let (name, types) = key;
-        let Some(decl) = self.fn_decls.get(name).cloned() else {
+        let Some((decl, module_origin)) = self.fn_decls.get(name).cloned() else {
             return err(format!(
                 "`{name}` is not a compiled function — builtins are not in the subset yet"
             ));
         };
-        if decl.params.len() != types.len() {
+        if types.len() > decl.params.len() {
             return err(format!(
                 "`{name}` takes {} argument(s), {} given",
                 decl.params.len(),
                 types.len()
             ));
+        }
+        for param in &decl.params[types.len()..] {
+            if param.default.is_none() {
+                return err(format!(
+                    "`{name}` takes {} argument(s), {} given — `{}` has no default",
+                    decl.params.len(),
+                    types.len(),
+                    param.name.name
+                ));
+            }
         }
         let mangled = format!(
             "galva_fn_{}_{}",
@@ -1539,11 +1675,15 @@ impl<'ctx> Compiler<'ctx> {
         let saved_block = self.builder.get_insert_block();
         let saved_slots = std::mem::take(&mut self.slots);
         let saved_scopes = std::mem::take(&mut self.scopes);
+        let saved_isolation = self.isolation;
+        if module_origin {
+            self.isolation += 1;
+        }
 
         let entry = self.context.append_basic_block(function, "entry");
         self.builder.position_at_end(entry);
         self.begin_scope();
-        for (i, param) in decl.params.iter().enumerate() {
+        for (i, param) in decl.params.iter().enumerate().take(types.len()) {
             let ty = types[i];
             let slot = self.alloca(&param.name.name, ty);
             let word = function
@@ -1555,6 +1695,30 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Int(v) | Val::Bool(v) => v.into(),
                 Val::Float(v) => v.into(),
                 Val::Tensor(v) => v.into(),
+            };
+            self.builder
+                .build_store(slot, stored)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        // Unsupplied trailing parameters compile their defaults — in the
+        // callee's frame, after the supplied ones, so a default may use them.
+        for param in decl.params.iter().skip(types.len()) {
+            let default = param
+                .default
+                .clone()
+                .expect("checked above — every unsupplied parameter has a default");
+            let v = self.expr(&default)?;
+            let ty = match v {
+                Val::Int(_) => ScalarTy::Int,
+                Val::Float(_) => ScalarTy::Float,
+                Val::Bool(_) => ScalarTy::Bool,
+                Val::Tensor(_) => ScalarTy::Tensor,
+            };
+            let slot = self.alloca(&param.name.name, ty);
+            let stored: inkwell::values::BasicValueEnum = match v {
+                Val::Int(x) | Val::Bool(x) => x.into(),
+                Val::Float(x) => x.into(),
+                Val::Tensor(x) => x.into(),
             };
             self.builder
                 .build_store(slot, stored)
@@ -1589,6 +1753,7 @@ impl<'ctx> Compiler<'ctx> {
         self.compiling.pop();
         self.slots = saved_slots;
         self.scopes = saved_scopes;
+        self.isolation = saved_isolation;
         if let Some(block) = saved_block {
             self.builder.position_at_end(block);
         }
@@ -2229,18 +2394,29 @@ impl<'ctx> Compiler<'ctx> {
         let mut over: Option<String> = None;
         for arg in args {
             if arg.name.as_ref().map(|i| i.name.as_str()) == Some("over") {
-                let ExprKind::List(entries) = &arg.value.kind else {
-                    return err("`over:` takes a list of axis names, like `over: [dimIn]`");
-                };
-                let mut axes = Vec::new();
-                for entry in entries {
-                    if let ExprKind::Ident(axis) = &entry.value.kind {
-                        axes.push(axis.clone());
-                    } else {
-                        return err("`over:` entries are axis names, not expressions");
+                // `over: [batch, dim]` lists several axes; `over: dim` is the
+                // same with one — both are axis names, never evaluated.
+                match &arg.value.kind {
+                    ExprKind::List(entries) => {
+                        let mut axes = Vec::new();
+                        for entry in entries {
+                            if let ExprKind::Ident(axis) = &entry.value.kind {
+                                axes.push(axis.clone());
+                            } else {
+                                return err("`over:` entries are axis names, not expressions");
+                            }
+                        }
+                        over = Some(axes.join(","));
+                    }
+                    ExprKind::Ident(axis) => {
+                        over = Some(axis.clone());
+                    }
+                    _ => {
+                        return err(
+                            "`over:` takes axis names — `over: dim` or `over: [batch, dim]`",
+                        );
                     }
                 }
-                over = Some(axes.join(","));
             } else {
                 positional.push(arg);
             }

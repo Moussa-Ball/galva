@@ -82,7 +82,13 @@ fn build(args: &[String]) -> ExitCode {
         std::process::id(),
         path.replace('/', "_")
     ));
-    if let Err(err) = galva_codegen_llvm::compile_to_object(&parsed.program, &object_path) {
+    let base_dir = std::path::Path::new(&path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    if let Err(err) =
+        galva_codegen_llvm::compile_to_object_in(&parsed.program, &object_path, &base_dir)
+    {
         eprintln!("cannot compile {path}: {err}");
         return ExitCode::FAILURE;
     }

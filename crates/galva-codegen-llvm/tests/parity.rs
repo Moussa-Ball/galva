@@ -178,16 +178,10 @@ fn float_comparison_is_bool() {
 }
 
 #[test]
-fn mixing_types_is_a_clear_error() {
-    let parsed = galva_syntax::parser::parse_str("print(1 + 1.5)\n");
-    assert!(!parsed.diagnostics.has_errors());
-    let Err(err) = galva_codegen_llvm::compile_to_ir(&parsed.program) else {
-        panic!("int/float mixing is outside the subset — must error clearly");
-    };
-    assert!(
-        err.to_string().contains("mixing integers and floats"),
-        "got: {err}"
-    );
+fn mixed_scalar_arithmetic_coerces_like_the_evaluator() {
+    // Deliberate semantics: the evaluator coerces with as_float — mixing is
+    // not an error, it is a float operation.
+    assert_output("mixedcoerce", "print(2 + 0.5)\n", "2.5\n");
 }
 
 #[test]
@@ -408,5 +402,40 @@ fn functions_close_over_global_weights() {
         "gptpattern",
         "dim = 3\ndimIn = 3\nw = randn([dimIn, dim], seed: 11) * 0.02\ninputs = randn([batch: 2, dimIn], seed: 12)\ntargets = randn([batch: 2, dim], seed: 13)\nfn forward() {\n  return dot(inputs, w, over: [dimIn])\n}\nfor step in 1..100 {\n  pred = forward()\n  diff = pred - targets\n  sq = diff * diff\n  loss = mean(sq, over: [batch, dim])\n  loss.backward()\n  w = (w.detach() - w.grad * 0.1).detach()\n}\npred = forward()\ndiff = pred - targets\nsq = diff * diff\nfinalLoss = mean(sq, over: [batch, dim])\nprint(finalLoss)\n",
         "0.0223\n",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Modules and default parameters — M5 slice 4, part 4.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn std_nn_compiles() {
+    // `use galva.nn` — the library blocks compile isolated, with default
+    // parameter values. Walking up from the test crate finds galva/std.
+    assert_output(
+        "stdnn",
+        "use galva.nn\n\ndim = 4\nx = randn([batch: 2, dim], seed: 7)\nprint(rmsNorm(x))\n\ndimIn = 4\nxin = randn([batch: 2, dimIn], seed: 9)\nw = randn([dimIn, dim], seed: 8)\nprint(linear(xin, w))\n",
+        "tensor(batch 2 × dim 4) [-1.944, -0.273, -0.109, -0.367]\ntensor(batch 2 × dim 4) [28.779, -1.889, -1.846, 0.563]\n",
+    );
+}
+
+#[test]
+fn causal_attention_compiles() {
+    // The whole multi-head causal attention mechanism, byte-exact.
+    assert_output(
+        "attention",
+        "use galva.nn\n\ntokens = 4\ndim = 4\ndimIn = 4\nheads = 2\nheadDim = 2\nx = randn([tokens, dim], seed: 20) * 0.02\nwq = randn([dimIn, dim], seed: 21) * 0.02\nwk = randn([dimIn, dim], seed: 22) * 0.02\nwv = randn([dimIn, dim], seed: 23) * 0.02\nwo = randn([heads, headDim, dim], seed: 24) * 0.02\nprint(causalAttention(x, wq, wk, wv, wo, heads, headDim, tokens))\n",
+        "tensor(tokens 4 × dim 4) [0.003, -0.001, -0.001, 0.001]\n",
+    );
+}
+
+#[test]
+fn mixed_scalar_arithmetic_coerces() {
+    // The evaluator's as_float rule: int and float mix into float.
+    assert_output(
+        "mixed",
+        "print(2 + 0.5)\nprint(3 * 1.5)\nprint(2 ** 0.5)\n",
+        "2.5\n4.5\n1.4142135623730951\n",
     );
 }
