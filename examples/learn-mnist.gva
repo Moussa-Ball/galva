@@ -6,6 +6,7 @@
 // full 10000-digit test set, loss 2.35 -> 0.23 over 1800 steps of SGD.
 // No tuning beyond the learning rate and hidden width you see below.
 
+// Runs in the reference interpreter today; compiles as the remaining M5 slices land.
 batch = 32
 pixels = 784
 hidden = 128

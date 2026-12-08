@@ -1,4 +1,5 @@
 // A custom GPU kernel written in Galva: fused RMS normalization.
+// This file parses today; it runs as the compiler milestones land.
 use galva
 
 kernel fastNorm(x: [tokens, dim], scale: [dim]) -> [tokens, dim] {

@@ -1,4 +1,5 @@
 // A robot arm learning to reach a target in simulation.
+// This file parses today; it runs as the compiler milestones land.
 use galva.robotics
 
 agent Arm {

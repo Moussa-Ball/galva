@@ -1,4 +1,5 @@
 // Image classification pipeline.
+// This file parses today; it runs as the compiler milestones land.
 use galva.vision
 
 data  = images("pets/") -> resize(224) -> batch(32)

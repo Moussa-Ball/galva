@@ -23,12 +23,17 @@ Ce qui existe aujourd’hui :
 - Un lexer et un parser qui comprennent toute la grammaire — chaque exemple de ce site parse.
 - `galva check`, qui signale les problèmes d’un fichier avec des explications écrites pour les humains.
 - `galva fmt`, qui normalise la présentation d’un fichier.
-- `galva run`, qui exécute le sous-ensemble scalaire du langage — nombres, texte, booléens — ainsi que les tenseurs à axes nommés avec différentiation automatique,
-  listes, objets, fonctions, fermetures, pipes et structures de contrôle. FizzBuzz, Fibonacci
-  et les programmes simples tournent aujourd’hui.
+- `galva run`, l’interpréteur de référence : tenseurs à axes nommés avec différentiation
+  automatique, listes, objets, fonctions, fermetures, pipes et structures de contrôle.
+  Un petit GPT s’y entraîne de bout en bout.
+- `galva build`, le compilateur natif : tiny-gpt, learn-xor, learn-linear et mlp-std compilent
+  et s’entraînent en code machine, à l’octet près identiques à l’interpréteur. Le sous-ensemble
+  compilé reste plus étroit que l’interpréteur — les fermetures, les listes imbriquées et la
+  syntaxe déclarative `layer` sont complétées pas à pas.
 
-Ce qui n’existe pas encore : les tenseurs, les couches, l’entraînement — le machine learning
-lui-même. C’est ce que construisent les prochaines étapes.
+Ce qui n’existe pas encore : l’API déclarative `layer` et `model`, les aides à l’entraînement
+de haut niveau (`train`, `every`), CUDA et le débogueur. Le programme de cinq lignes ci-dessous
+est le cap vers lequel les étapes convergent — il parse aujourd’hui et tournera au fil de leur arrivée.
 
 ## La forme d’un programme Galva
 

@@ -1,4 +1,5 @@
 // The smallest Galva program: train a tiny GPT on text files.
+// This file parses today; it runs as the compiler milestones land.
 use galva
 
 model = GPT(vocab: 32000, dim: 512, layers: 8)

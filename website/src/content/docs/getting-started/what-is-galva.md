@@ -23,12 +23,16 @@ What exists today:
 - A lexer and parser that understand the full grammar — every example on this site parses.
 - `galva check`, which reports problems in a file with explanations written for humans.
 - `galva fmt`, which normalizes the layout of a file.
-- `galva run`, which executes the scalar subset of the language — numbers, text, booleans — plus named-axis tensors with autodiff,
-  lists, objects, functions, closures, pipes and control flow. FizzBuzz, Fibonacci and
-  plain programs run today.
+- `galva run`, the reference interpreter: named-axis tensors with autodiff, lists, objects,
+  functions, closures, pipes and control flow. A small GPT trains in it end to end.
+- `galva build`, the native compiler: tiny-gpt, learn-xor, learn-linear and mlp-std compile
+  and train as machine code, byte-identical to the interpreter. The compiled subset is still
+  narrower than the interpreter — closures, nested lists and the declarative `layer` syntax
+  are being completed feature by feature.
 
-What does not exist yet: tensors, layers, training — the machine learning itself. That is
-what the next milestones build.
+What does not exist yet: the declarative `layer` and `model` API, the high-level training
+helpers (`train`, `every`), CUDA, and the debugger. The five-line program below is the design
+the milestones are converging on — it parses today and runs as they land.
 
 ## The shape of a Galva program
 
