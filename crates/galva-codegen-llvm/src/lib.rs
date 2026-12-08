@@ -308,6 +308,16 @@ impl<'ctx> Compiler<'ctx> {
         self.module.add_function("galva_rt_sub", binop_type, None);
         self.module.add_function("galva_rt_mul", binop_type, None);
         self.module.add_function("galva_rt_div", binop_type, None);
+        for cmp in [
+            "galva_rt_cmp_lt",
+            "galva_rt_cmp_lt_eq",
+            "galva_rt_cmp_gt",
+            "galva_rt_cmp_gt_eq",
+            "galva_rt_cmp_eq",
+            "galva_rt_cmp_not_eq",
+        ] {
+            self.module.add_function(cmp, binop_type, None);
+        }
         let clone_type = ptr.fn_type(&[ptr.into()], false);
         self.module.add_function("galva_rt_clone", clone_type, None);
         let drop_type = i64t.fn_type(&[ptr.into()], false);
@@ -1686,6 +1696,12 @@ impl<'ctx> Compiler<'ctx> {
             BinOp::Sub => "galva_rt_sub",
             BinOp::Mul => "galva_rt_mul",
             BinOp::Div => "galva_rt_div",
+            BinOp::Lt => "galva_rt_cmp_lt",
+            BinOp::LtEq => "galva_rt_cmp_lt_eq",
+            BinOp::Gt => "galva_rt_cmp_gt",
+            BinOp::GtEq => "galva_rt_cmp_gt_eq",
+            BinOp::Eq => "galva_rt_cmp_eq",
+            BinOp::NotEq => "galva_rt_cmp_not_eq",
             other => {
                 return err(format!(
                     "this tensor operator is not in the compiled subset yet: {other:?}"

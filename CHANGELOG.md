@@ -6,6 +6,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — tensor comparisons in the compiled backend
+
+- **Both engines now produce mask tensors for element-wise comparisons** —
+  the native runtime exposes the six comparison kernels through the same
+  shared ops module, so parity comes by construction: probe byte-exact,
+  including cross-axis broadcasting and mask multiplication. The
+  stale-archive trap is documented in AGENTS.md: the runtime static library
+  is not a cargo dependency of the CLI, rebuild it explicitly after touching
+  galva-runtime-native.
+
 ### Added — tensor comparisons in the reference interpreter
 
 - **Element-wise comparisons produce mask tensors** — 1.0 where true, 0.0

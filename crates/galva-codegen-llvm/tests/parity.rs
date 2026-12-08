@@ -727,3 +727,12 @@ fn object_literals_and_member_access() {
         "50\n8\n100\n3\n2\n",
     );
 }
+
+#[test]
+fn tensor_comparisons_masks_parity() {
+    assert_output(
+        "tensor-comparisons",
+        "x = tensor([1.0, 2.0, 3.0, 4.0], axes: [n: 4])\nprint(x < 2.5)\nprint(x == 2.0)\nprint(x >= 3.0)\nmask = x < 2.5\nprint(x * mask)\ny = tensor([2.0, 2.0, 2.0, 2.0], axes: [n: 4])\nprint(x != y)\na = tensor([[1.0, 2.0], [3.0, 4.0]], axes: [rows: 2, cols: 2])\nb = tensor([2.0, 3.0], axes: [cols: 2])\nprint(a < b)\n",
+        "tensor(n 4) [1.000, 1.000, 0.000, 0.000]\ntensor(n 4) [0.000, 1.000, 0.000, 0.000]\ntensor(n 4) [0.000, 0.000, 1.000, 1.000]\ntensor(n 4) [1.000, 2.000, 0.000, 0.000]\ntensor(n 4) [1.000, 0.000, 1.000, 1.000]\ntensor(rows 2 × cols 2) [1.000, 1.000, 0.000, 0.000]\n",
+    );
+}

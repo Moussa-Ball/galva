@@ -277,6 +277,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check            # licenses, advisories, duplicate deps
 
+# galva-runtime-native is linked into compiled programs at user-build time, so it
+# is NOT a cargo dependency of galva-cli: `cargo build -p galva-cli` alone can leave
+# a stale libgalva_runtime_native.a in target/. After touching the runtime, rebuild
+# it explicitly (or build the whole workspace) before testing compiled binaries:
+cargo build -p galva-runtime-native --release
+
 # Examples and golden tests (once the CLI exists)
 cargo run -p galva-cli -- check examples/
 

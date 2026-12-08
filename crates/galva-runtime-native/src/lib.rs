@@ -148,6 +148,12 @@ binop!(galva_rt_add, add);
 binop!(galva_rt_sub, sub);
 binop!(galva_rt_mul, mul);
 binop!(galva_rt_div, div);
+binop!(galva_rt_cmp_lt, cmp_lt);
+binop!(galva_rt_cmp_lt_eq, cmp_lt_eq);
+binop!(galva_rt_cmp_gt, cmp_gt);
+binop!(galva_rt_cmp_gt_eq, cmp_gt_eq);
+binop!(galva_rt_cmp_eq, cmp_eq);
+binop!(galva_rt_cmp_not_eq, cmp_not_eq);
 
 // ---------------------------------------------------------------------------
 // printing — byte-identical to the interpreter's format
