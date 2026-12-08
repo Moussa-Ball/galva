@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 12: named arguments — mlp-std trains natively, byte-exact
+
+- **Named arguments compile for user functions** — the oracle's binding
+  (positional fill in order, named fill by parameter name, defaults for the
+  rest) is resolved at compile time into a per-parameter specialization key:
+  supplied arguments are marshalled in declaration order, defaulted
+  parameters compile their defaults inside the callee, where a default may
+  use any parameter before it. `scale(by: 4, x: 5)` binds exactly like the
+  interpreter; unknown names, duplicates and missing arguments are compile
+  errors.
+- **`examples/mlp-std.gva` compiles end to end** — XOR trained through the
+  standard library (`weights`, `linear`, `relu`, `crossEntropy`, `adam`)
+  natively: loss 1.9181 → 0.0001, byte-identical to the interpreter.
+- 63/63 parity tests.
+
 ### Added — M5 slice 11: destructuring reassignment — learn-linear trains natively, byte-exact
 
 - **`w, b = updated` compiles with the oracle's exact rule** — destructuring

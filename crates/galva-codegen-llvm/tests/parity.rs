@@ -709,3 +709,12 @@ fn destructuring_tensors_in_a_loop() {
         "tensor(a 2 × b 2) [3.442, 0.634, 0.727, 0.095]\n",
     );
 }
+
+#[test]
+fn named_arguments_bind_by_parameter_name() {
+    assert_output(
+        "namedargs",
+        "fn scale(x, by = 2) = x * by\nprint(scale(5))\nprint(scale(5, by: 3))\nprint(scale(x: 5, by: 4))\nprint(scale(by: 4, x: 5))\nfn mix(a, b, c = 10) = a + b * c\nprint(mix(1, 2))\nprint(mix(1, c: 2, b: 3))\n",
+        "10\n15\n20\n20\n21\n7\n",
+    );
+}

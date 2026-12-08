@@ -216,12 +216,12 @@ struct Compiler<'ctx> {
     /// bools as-is, floats bitcast, tensor handles as pointers), so the LLVM
     /// type never depends on inference — recursion included.
     fn_decls: HashMap<String, (galva_syntax::ast::FnDecl, bool)>,
-    specializations: HashMap<(String, Vec<ScalarTy>), FunctionValue<'ctx>>,
+    specializations: HashMap<(String, Vec<Option<ScalarTy>>), FunctionValue<'ctx>>,
     /// Return types recorded as `return` statements compile — recursive
     /// calls use the type known so far and error clearly if there is none.
-    ret_types: HashMap<(String, Vec<ScalarTy>), ScalarTy>,
+    ret_types: HashMap<(String, Vec<Option<ScalarTy>>), ScalarTy>,
     /// The specialization stack being compiled, with return types so far.
-    compiling: Vec<(String, Vec<ScalarTy>)>,
+    compiling: Vec<(String, Vec<Option<ScalarTy>>)>,
     /// The directory module resolution starts from — the importing file's.
     base_dir: std::path::PathBuf,
     /// Functions compiled from `use`d modules are isolated: they cannot see
@@ -1561,7 +1561,7 @@ impl<'ctx> Compiler<'ctx> {
                     BinOp::Pipe => {
                         if let ExprKind::Ident(name) = &right.kind {
                             let arg = self.expr(left)?;
-                            return self.call_function_typed(name, vec![arg]);
+                            return self.call_function_typed(name, vec![(None, arg)]);
                         }
                         return err("the right side of `->` must be a plain function name for now");
                     }
@@ -1608,10 +1608,8 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     let mut values = Vec::new();
                     for arg in args {
-                        if arg.name.is_some() {
-                            return err("named arguments are not in the compiled subset yet");
-                        }
-                        values.push(self.expr(&arg.value)?);
+                        let arg_name = arg.name.as_ref().map(|i| i.name.clone());
+                        values.push((arg_name, self.expr(&arg.value)?));
                     }
                     return self.call_function_typed(name, values);
                 }
@@ -2255,22 +2253,74 @@ impl<'ctx> Compiler<'ctx> {
     fn call_function_typed(
         &mut self,
         name: &str,
-        args: Vec<Val<'ctx>>,
+        args: Vec<(Option<String>, Val<'ctx>)>,
     ) -> Result<Val<'ctx>, CompileError> {
-        let types: Vec<ScalarTy> = args
-            .iter()
-            .map(|v| match v {
-                Val::Int(_) => ScalarTy::Int,
-                Val::Float(_) => ScalarTy::Float,
-                Val::Bool(_) => ScalarTy::Bool,
-                Val::Tensor(_) => ScalarTy::Tensor,
-                Val::List(_, lty) => *lty,
-                Val::Text(_) => ScalarTy::Text,
-                Val::Object(_, _) => ScalarTy::Object,
-                Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
-            })
-            .collect();
-        let key = (name.to_string(), types.clone());
+        let Some((decl, _)) = self.fn_decls.get(name).cloned() else {
+            return err(format!(
+                "`{name}` is not a compiled function — builtins are not in the subset yet"
+            ));
+        };
+        // The oracle's binding, computed at compile time: positional
+        // arguments fill parameters in order, named ones fill by name.
+        let mut bound: Vec<Option<Val<'ctx>>> = (0..decl.params.len()).map(|_| None).collect();
+        let mut position = 0usize;
+        for (arg_name, value) in args {
+            match arg_name {
+                None => {
+                    if position >= decl.params.len() {
+                        return err(format!(
+                            "`{name}` takes {} argument(s) — more were given",
+                            decl.params.len()
+                        ));
+                    }
+                    if bound[position].is_some() {
+                        return err(format!(
+                            "`{}` was given twice",
+                            decl.params[position].name.name
+                        ));
+                    }
+                    bound[position] = Some(value);
+                    position += 1;
+                }
+                Some(n) => {
+                    let Some(index) = decl.params.iter().position(|p| p.name.name == n) else {
+                        return err(format!("`{name}` has no parameter `{n}`"));
+                    };
+                    if bound[index].is_some() {
+                        return err(format!("`{n}` was given twice"));
+                    }
+                    bound[index] = Some(value);
+                }
+            }
+        }
+        // The specialization key is per-parameter: supplied arguments carry
+        // their type, defaulted parameters are compiled inside the callee.
+        let mut key_types: Vec<Option<ScalarTy>> = Vec::new();
+        let mut supplied: Vec<Val<'ctx>> = Vec::new();
+        for (i, entry) in bound.into_iter().enumerate() {
+            match entry {
+                Some(v) => {
+                    key_types.push(Some(match &v {
+                        Val::Int(_) => ScalarTy::Int,
+                        Val::Float(_) => ScalarTy::Float,
+                        Val::Bool(_) => ScalarTy::Bool,
+                        Val::Tensor(_) => ScalarTy::Tensor,
+                        Val::List(_, lty) => *lty,
+                        Val::Text(_) => ScalarTy::Text,
+                        Val::Object(_, _) => ScalarTy::Object,
+                        Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
+                    }));
+                    supplied.push(v);
+                }
+                None => {
+                    if decl.params[i].default.is_none() {
+                        return err(format!("missing argument `{}`", decl.params[i].name.name));
+                    }
+                    key_types.push(None);
+                }
+            }
+        }
+        let key = (name.to_string(), key_types);
         if !self.specializations.contains_key(&key) {
             if self.compiling.contains(&key) {
                 // Active recursion — the LLVM function exists already.
@@ -2283,7 +2333,7 @@ impl<'ctx> Compiler<'ctx> {
         // Marshal: tensor arguments are cloned — ownership of the clone
         // passes to the callee, whose parameter slot drops it at exit.
         let mut words: Vec<inkwell::values::BasicMetadataValueEnum> = Vec::new();
-        for v in args {
+        for v in supplied {
             let v = match v {
                 Val::Tensor(p) => {
                     let cloned = self.rt_call_tensor("galva_rt_clone", &[p.into()])?;
@@ -2384,7 +2434,7 @@ impl<'ctx> Compiler<'ctx> {
     /// Compile one monomorphized specialization of a user function.
     fn compile_specialization(
         &mut self,
-        key: &(String, Vec<ScalarTy>),
+        key: &(String, Vec<Option<ScalarTy>>),
     ) -> Result<(), CompileError> {
         let (name, types) = key;
         let Some((decl, module_origin)) = self.fn_decls.get(name).cloned() else {
@@ -2392,19 +2442,15 @@ impl<'ctx> Compiler<'ctx> {
                 "`{name}` is not a compiled function — builtins are not in the subset yet"
             ));
         };
-        if types.len() > decl.params.len() {
-            return err(format!(
-                "`{name}` takes {} argument(s), {} given",
-                decl.params.len(),
-                types.len()
-            ));
-        }
-        for param in &decl.params[types.len()..] {
-            if param.default.is_none() {
+        debug_assert_eq!(
+            types.len(),
+            decl.params.len(),
+            "binding keys are per-parameter — built at the call site"
+        );
+        for (i, param) in decl.params.iter().enumerate() {
+            if types[i].is_none() && param.default.is_none() {
                 return err(format!(
-                    "`{name}` takes {} argument(s), {} given — `{}` has no default",
-                    decl.params.len(),
-                    types.len(),
+                    "`{name}` is missing argument `{}` — it has no default",
                     param.name.name
                 ));
             }
@@ -2415,25 +2461,27 @@ impl<'ctx> Compiler<'ctx> {
             types
                 .iter()
                 .map(|t| match t {
-                    ScalarTy::Int => "i",
-                    ScalarTy::Float => "f",
-                    ScalarTy::Bool => "b",
-                    ScalarTy::Tensor => "t",
-                    ScalarTy::ListTensor => "T",
-                    ScalarTy::ListInt => "I",
-                    ScalarTy::ListFloat => "F",
-                    ScalarTy::ListBool => "B",
-                    ScalarTy::ListText => "x",
-                    ScalarTy::ListEmpty => "E",
-                    ScalarTy::Text => "s",
-                    ScalarTy::Object => "o",
-                    ScalarTy::NoneTy => "n",
+                    Some(ScalarTy::Int) => "i",
+                    Some(ScalarTy::Float) => "f",
+                    Some(ScalarTy::Bool) => "b",
+                    Some(ScalarTy::Tensor) => "t",
+                    Some(ScalarTy::ListTensor) => "T",
+                    Some(ScalarTy::ListInt) => "I",
+                    Some(ScalarTy::ListFloat) => "F",
+                    Some(ScalarTy::ListBool) => "B",
+                    Some(ScalarTy::ListText) => "x",
+                    Some(ScalarTy::ListEmpty) => "E",
+                    Some(ScalarTy::Text) => "s",
+                    Some(ScalarTy::Object) => "o",
+                    Some(ScalarTy::NoneTy) => "n",
+                    None => "d",
                 })
                 .collect::<String>()
         );
+        let supplied_count = types.iter().flatten().count();
         let fn_type = self
             .i64()
-            .fn_type(&vec![self.i64().into(); types.len()], false);
+            .fn_type(&vec![self.i64().into(); supplied_count], false);
         let function = self.module.add_function(&mangled, fn_type, None);
         self.specializations.insert(key.clone(), function);
         self.compiling.push(key.clone());
@@ -2451,53 +2499,43 @@ impl<'ctx> Compiler<'ctx> {
         let entry = self.context.append_basic_block(function, "entry");
         self.builder.position_at_end(entry);
         self.begin_scope();
-        for (i, param) in decl.params.iter().enumerate().take(types.len()) {
-            let ty = types[i];
+        // Parameters bind in declaration order: supplied ones unmarshal a
+        // word (in order of appearance among the supplied), unsupplied ones
+        // compile their default — which may use any parameter before it,
+        // exactly like the oracle evaluating defaults in the callee's scope.
+        let mut word_index = 0u32;
+        for (i, param) in decl.params.iter().enumerate() {
+            let (ty, value) = match types[i] {
+                Some(ty) => {
+                    let word = function
+                        .get_nth_param(word_index)
+                        .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                        .into_int_value();
+                    word_index += 1;
+                    (ty, self.unmarshal_in(word, ty)?)
+                }
+                None => {
+                    let default = param
+                        .default
+                        .clone()
+                        .expect("checked above — every unsupplied parameter has a default");
+                    let v = self.expr(&default)?;
+                    let ty = match v {
+                        Val::Int(_) => ScalarTy::Int,
+                        Val::Float(_) => ScalarTy::Float,
+                        Val::Bool(_) => ScalarTy::Bool,
+                        Val::Tensor(_) => ScalarTy::Tensor,
+                        Val::List(_, lty) => lty,
+                        Val::Text(_) => ScalarTy::Text,
+                        Val::Object(_, _) => ScalarTy::Object,
+                        Val::NoneLit => ScalarTy::NoneTy,
+                        Val::Holey(_) => ScalarTy::NoneTy,
+                    };
+                    (ty, v)
+                }
+            };
             let slot = self.alloca(&param.name.name, ty);
-            let word = function
-                .get_nth_param(i as u32)
-                .ok_or_else(|| CompileError("missing parameter value".to_string()))?
-                .into_int_value();
-            let value = self.unmarshal_in(word, ty)?;
             let stored: inkwell::values::BasicValueEnum = match value {
-                Val::Int(v) | Val::Bool(v) => v.into(),
-                Val::Float(v) => v.into(),
-                Val::Tensor(v) => v.into(),
-                Val::List(v, _) => v.into(),
-                Val::Text(v) => v.into(),
-                Val::Object(v, _) => v.into(),
-                Val::Holey(v) => v.into(),
-                Val::NoneLit => self
-                    .context
-                    .ptr_type(inkwell::AddressSpace::default())
-                    .const_null()
-                    .into(),
-            };
-            self.builder
-                .build_store(slot, stored)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
-        }
-        // Unsupplied trailing parameters compile their defaults — in the
-        // callee's frame, after the supplied ones, so a default may use them.
-        for param in decl.params.iter().skip(types.len()) {
-            let default = param
-                .default
-                .clone()
-                .expect("checked above — every unsupplied parameter has a default");
-            let v = self.expr(&default)?;
-            let ty = match v {
-                Val::Int(_) => ScalarTy::Int,
-                Val::Float(_) => ScalarTy::Float,
-                Val::Bool(_) => ScalarTy::Bool,
-                Val::Tensor(_) => ScalarTy::Tensor,
-                Val::List(_, lty) => lty,
-                Val::Text(_) => ScalarTy::Text,
-                Val::Object(_, _) => ScalarTy::Object,
-                Val::NoneLit => ScalarTy::NoneTy,
-                Val::Holey(_) => ScalarTy::NoneTy,
-            };
-            let slot = self.alloca(&param.name.name, ty);
-            let stored: inkwell::values::BasicValueEnum = match v {
                 Val::Int(x) | Val::Bool(x) => x.into(),
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
