@@ -495,3 +495,101 @@ export!(galva_rt_print_cstr(text: *const c_char) -> i32 = {
     println!("{text}");
     0
 });
+
+// ---------------------------------------------------------------------------
+// lists — M5 slice 5
+// ---------------------------------------------------------------------------
+//
+// A list is a reference type, exactly like the interpreter's
+// Rc<RefCell<Vec<Value>>>: handles clone the reference, mutation through
+// `push` is visible through every alias. Elements cross as i64 words in the
+// compiler's uniform representation — tensors as handle pointers, ints and
+// bools as-is, floats bitcast. The element type is compile-time knowledge;
+// the runtime sees only words.
+//
+// Ownership discipline, mirroring the tensor rules:
+// - pushing a tensor clones the element handle — the list owns that clone;
+// - reading an element hands out a fresh clone — the caller owns it;
+// - dropping the list's last handle drops every element handle it owns.
+
+pub struct NativeList {
+    elems: Vec<c_longlong>,
+}
+
+type ListHandle = Rc<std::cell::RefCell<NativeList>>;
+
+unsafe fn read_list<'a>(handle: *const ListHandle) -> &'a ListHandle {
+    // SAFETY: same contract as tensor handles — produced by this runtime,
+    // valid until galva_rt_list_drop, never used after.
+    unsafe { &*handle }
+}
+
+fn wrap_list(list: ListHandle) -> *mut ListHandle {
+    Box::into_raw(Box::new(list))
+}
+
+export!(galva_rt_list_new() -> *mut ListHandle = {
+    wrap_list(Rc::new(std::cell::RefCell::new(NativeList { elems: Vec::new() })))
+});
+
+export!(galva_rt_list_clone(handle: *const ListHandle) -> *mut ListHandle = {
+    wrap_list(unsafe { read_list(handle) }.clone())
+});
+
+// Drop one handle. `elem_is_tensor` tells whether the words are tensor
+// handles to drop with the list — compile-time type knowledge passed as a
+// flag, because the runtime cannot tell words apart on its own.
+export!(galva_rt_list_drop(handle: *mut ListHandle, elem_is_tensor: c_longlong) -> i32 = {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: produced by wrap_list exactly once per live handle.
+    let rc = unsafe { Box::from_raw(handle) };
+    if Rc::strong_count(&rc) == 1 && elem_is_tensor != 0 {
+        for word in &rc.borrow().elems {
+            let ptr = *word as *mut Handle;
+            if !ptr.is_null() {
+                // SAFETY: every tensor element in a list is a live owned clone.
+                drop(unsafe { Box::from_raw(ptr) });
+            }
+        }
+    }
+    drop(rc);
+    0
+});
+
+// Push one word. For tensor elements the word is a handle the runtime clones
+// first — the list owns the clone, the caller keeps its own handle.
+export!(galva_rt_list_push(handle: *const ListHandle, word: c_longlong, elem_is_tensor: c_longlong) -> i32 = {
+    let list = unsafe { read_list(handle) };
+    let word = if elem_is_tensor != 0 {
+        let tensor = unsafe { read(word as *const Handle) };
+        wrap(tensor.clone()) as c_longlong
+    } else {
+        word
+    };
+    list.borrow_mut().elems.push(word);
+    0
+});
+
+// Read one element — tensor elements come out as fresh owned clones.
+export!(galva_rt_list_get(handle: *const ListHandle, index: c_longlong, elem_is_tensor: c_longlong) -> c_longlong = {
+    let list = unsafe { read_list(handle) };
+    let borrowed = list.borrow();
+    let len = borrowed.elems.len() as c_longlong;
+    if index < 0 || index >= len {
+        fatal(&format!("index {index} is outside a list of {len}"));
+    }
+    let word = borrowed.elems[index as usize];
+    if elem_is_tensor != 0 {
+        let tensor = unsafe { read(word as *const Handle) };
+        wrap(tensor.clone()) as c_longlong
+    } else {
+        word
+    }
+});
+
+export!(galva_rt_list_len(handle: *const ListHandle) -> c_longlong = {
+    let list = unsafe { read_list(handle) };
+    list.borrow().elems.len() as c_longlong
+});

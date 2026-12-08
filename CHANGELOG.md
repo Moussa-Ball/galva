@@ -6,6 +6,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 5: lists compile
+
+- **Lists in compiled programs** — the optimizer loop's: empty
+  creation (`xs = []`, element type learned at the first push), literals,
+  `push` mutation through the reference, `len`, indexing, iteration
+  (`for p in xs`), destructuring (`wNext, mNext, vNext = adam(...)`) and
+  list-returning functions. Tensor elements follow the ownership discipline:
+  cloned in, cloned out, dropped exactly once — 2000 iterations of
+  push-and-reset stay flat in memory. Reassigning `xs = []` adopts the
+  variable's existing element type instead of clashing with it. Homogeneous
+  element types, encoded in the scalar type system so function specialization
+  keys stay simple; lists of lists rejected with a clear compile error.
+
+
 ### Removed
 
 - The GitHub Actions workflow. It ran on every push but could never pass as

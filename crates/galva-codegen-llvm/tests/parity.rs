@@ -439,3 +439,40 @@ fn mixed_scalar_arithmetic_coerces() {
         "2.5\n4.5\n1.4142135623730951\n",
     );
 }
+
+// ---------------------------------------------------------------------------
+// Lists — M5 slice 5.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scalar_lists_compile() {
+    // Empty creation, type learned at the first push, len, indexing,
+    // iteration and literals — byte-exact with the interpreter.
+    assert_output(
+        "lists",
+        "xs = []\nxs.push(10)\nxs.push(20)\nxs.push(30)\nprint(len(xs))\nprint(xs[0])\nprint(xs[2])\ntotal = 0\nfor x in xs {\n  total = total + x\n}\nprint(total)\npairs = [1.5, 2.5, 3.5]\nprint(len(pairs))\nprint(pairs[1])\n",
+        "3\n10\n30\n60\n3\n2.5\n",
+    );
+}
+
+#[test]
+fn tensor_lists_compile() {
+    // Tensor elements: pushed inside loops, indexed, returned from functions
+    // and destructured — ownership crosses exactly once per handle.
+    assert_output(
+        "tensorlists",
+        "ts = []\nfor i in 1..=3 {\n  t = tensor([1.0, 2.0], axes: [n: 2])\n  ts.push(t * i)\n}\nprint(len(ts))\nprint(ts[0])\nprint(ts[2])\nfn firstTwo(ps) {\n  a = ps[0]\n  b = ps[1]\n  return [a, b]\n}\nfa, fb = firstTwo(ts)\nprint(fa)\nprint(fb)\n",
+        "3\ntensor(n 2) [1.000, 2.000]\ntensor(n 2) [3.000, 6.000]\ntensor(n 2) [1.000, 2.000]\ntensor(n 2) [2.000, 4.000]\n",
+    );
+}
+
+#[test]
+fn empty_list_reassignment_keeps_type() {
+    // `xs = []` reassigns an already-typed list — the empty literal adopts
+    // the variable's element type instead of clashing with it.
+    assert_output(
+        "listreset",
+        "xs = []\nxs.push(7)\nxs = []\nxs.push(8)\nprint(len(xs))\nprint(xs[0])\n",
+        "1\n8\n",
+    );
+}
