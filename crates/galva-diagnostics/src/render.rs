@@ -78,7 +78,32 @@ pub fn render(
     ));
     out.push('\n');
 
-    // Location line, from the first primary label if any.
+    // Location line, from the first primary label if any. Spans that point
+    // outside this source — an error raised inside an imported module, whose
+    // spans index the module's own text — degrade to the plain message rather
+    // than slicing the wrong file: a crash on any input is a bug.
+    let spans_in_bounds = diagnostic
+        .labels
+        .iter()
+        .all(|l| l.span.end <= source.len() && l.span.start <= l.span.end);
+    if !spans_in_bounds {
+        out.push_str(&paint(
+            color,
+            BLUE,
+            "  = raised inside an imported module — precise location there is not rendered yet
+",
+        ));
+        for note in &diagnostic.notes {
+            let (tag, text) = match note {
+                Note::Why(text) => (" why", text),
+                Note::Fix(text) => (" fix", text),
+                Note::Info(text) => ("note", text),
+            };
+            let tag = paint(color, CYAN, &format!("{tag}:"));
+            out.push_str(&format!("{tag} {text}\n"));
+        }
+        return Rendered { text: out };
+    }
     if let Some(label) = diagnostic
         .labels
         .iter()

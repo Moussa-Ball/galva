@@ -5,6 +5,12 @@ description: layer et model sont les deux seuls mots-clés de composition de Gal
 
 La composition dans Galva repose sur deux mots-clés : `layer` pour un morceau de réseau, `model` pour l’ensemble. Les deux ont la même forme : paramètres entre parenthèses, sous-parties en assignations, calcul dans `run`.
 
+> **Statut — expérimental.** La construction, `run`, l’accès aux membres et l’imbrication
+> tournent dans l’interpréteur de référence aujourd’hui. `repeat` en position de membre,
+> `copies` / `spread: gpus`, la sauvegarde et le chargement de `model`, ainsi que le backend
+> compilé sont planifiés — les exemples ci-dessous montrent le design complet, et les parties
+> non encore implémentées le disent clairement lorsqu’on les atteint.
+
 ```galva
 layer Experts(dim, hidden, experts, expertsPerToken) {
   norm   = RMSNorm(dim)

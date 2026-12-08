@@ -6,6 +6,29 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — layers in the reference interpreter (ADR 0003)
+
+- **`layer` constructs and runs in the oracle** — the semantics of SPEC §9
+  made precise in ADR 0003: the declaration is a value capturing its
+  definition environment; instantiation binds parameters with the
+  function-call rules then evaluates member declarations in order, each
+  visible to the next; calling the instance evaluates `run` with members and
+  parameters in scope by name. Nesting composes for free.
+- Member access reads members and parameters uniformly; a layer without
+  `run` cannot be called; unknown members, missing arguments and `repeat`
+  in member position are clear errors, never silent misreads.
+- 10 golden oracle tests in `crates/galva-eval/tests/layers.rs` — the
+  contract every backend will be measured against.
+
+### Fixed — diagnostics no longer panic on errors raised inside modules
+
+An error thrown inside an imported module (like `std/nn.gva`) carries spans
+into the module's own text; rendering them against the importing file
+sliced out of bounds and panicked — a compiler crash on user input. The
+renderer now degrades honestly: the plain message plus a note that the
+error was raised inside an imported module. Precise module locations are
+follow-up work.
+
 ### Added — M5 slice 13: object literals — `{ vocab: 100 }` compiles
 
 - **Object literals compile** with the oracle's exact semantics: entries

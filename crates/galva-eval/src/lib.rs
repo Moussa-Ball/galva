@@ -37,6 +37,28 @@ pub enum Value {
     Function(Rc<Closure>),
     Builtin(&'static str),
     Tensor(Rc<Tensor>),
+    LayerDef(Rc<LayerDef>),
+    LayerInstance(Rc<LayerInstance>),
+}
+
+/// A layer declaration as a value: the constructor. Captures the definition
+/// environment, exactly like a closure — member expressions may use whatever
+/// was in scope where the layer was written.
+pub struct LayerDef {
+    pub name: String,
+    pub params: Vec<Param>,
+    /// The member-declaration statements of the body, in order.
+    pub members: Vec<Stmt>,
+    pub run: Option<(Vec<Param>, Block)>,
+    pub env: Env,
+}
+
+/// An instantiated layer: the construction environment holds the parameters
+/// and the members in declaration order, so `run` — and member access from
+/// outside — read them uniformly by name.
+pub struct LayerInstance {
+    pub def: Rc<LayerDef>,
+    pub env: Env,
 }
 
 pub struct Closure {
@@ -64,6 +86,8 @@ impl Value {
             Value::Function(_) => "function",
             Value::Builtin(_) => "function",
             Value::Tensor(_) => "tensor",
+            Value::LayerDef(_) => "layer",
+            Value::LayerInstance(_) => "layer",
         }
     }
 
@@ -124,6 +148,8 @@ impl Value {
             }
             Value::Function(_) => "<function>".to_string(),
             Value::Builtin(name) => format!("<builtin {name}>"),
+            Value::LayerDef(def) => format!("<layer {}>", def.name),
+            Value::LayerInstance(_) => "<layer instance>".to_string(),
             Value::Tensor(t) => {
                 // A scalar prints as the number itself — `loss` reads like a loss.
                 if t.data.len() == 1 {
@@ -509,8 +535,32 @@ impl Interpreter {
                 Ok(Flow::Normal(Value::None))
             }
             StmtKind::Kernel(_) => Err(self.unsupported(stmt.span, "`kernel`")),
-            StmtKind::Layer(_) | StmtKind::Model(_) => {
-                Err(self.unsupported(stmt.span, "`layer` and `model`"))
+            StmtKind::Layer(decl) | StmtKind::Model(decl) => {
+                let mut members = Vec::new();
+                let mut run = None;
+                for inner in &decl.body.stmts {
+                    match &inner.kind {
+                        StmtKind::RunDef { params, body } => {
+                            if run.is_some() {
+                                return Err(RuntimeError::new(
+                                    inner.span,
+                                    "a layer has at most one `run` block",
+                                ));
+                            }
+                            run = Some((params.clone(), body.clone()));
+                        }
+                        _ => members.push(inner.clone()),
+                    }
+                }
+                let def = Rc::new(LayerDef {
+                    name: decl.name.name.clone(),
+                    params: decl.params.clone(),
+                    members,
+                    run,
+                    env: env.clone(),
+                });
+                declare(env, &decl.name.name, Value::LayerDef(def));
+                Ok(Flow::Normal(Value::None))
             }
             StmtKind::Neuron(_) => Err(self.unsupported(stmt.span, "`neuron`")),
             StmtKind::Agent(_) => Err(self.unsupported(stmt.span, "`agent`")),
@@ -1044,6 +1094,12 @@ impl Interpreter {
                         )
                     })
             }
+            Value::LayerInstance(instance) => lookup(&instance.env, &name.name).ok_or_else(|| {
+                RuntimeError::new(
+                    span,
+                    format!("this layer has no member or parameter `{}`", name.name),
+                )
+            }),
             other => Err(RuntimeError::new(
                 span,
                 format!(
@@ -1376,11 +1432,138 @@ impl Interpreter {
                 }
                 self.call_closure(closure.clone(), args, span)
             }
+            Value::LayerDef(def) => self.instantiate_layer(def.clone(), args, span),
+            Value::LayerInstance(instance) => self.run_layer_instance(instance.clone(), args, span),
             other => Err(RuntimeError::new(
                 span,
                 format!("cannot call {} — only functions", other.type_name()),
             )),
         }
+    }
+
+    /// Calling a layer constructor builds an instance: parameters bind in a
+    /// fresh construction environment, then member declarations evaluate in
+    /// order — each one visible to the next, exactly like the spec's reading
+    /// of the body top to bottom.
+    fn instantiate_layer(
+        &mut self,
+        def: Rc<LayerDef>,
+        args: Vec<(Option<String>, Value)>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let scope = new_env(Some(def.env.clone()));
+        self.bind_params(&def.params, args, &scope, span)?;
+        for stmt in &def.members {
+            let StmtKind::Assign { targets, op, value } = &stmt.kind else {
+                return Err(RuntimeError::new(
+                    stmt.span,
+                    "layer bodies declare members with `name = …` — other statements are not supported yet",
+                ));
+            };
+            if *op != galva_syntax::ast::AssignOp::Assign || targets.len() != 1 {
+                return Err(RuntimeError::new(
+                    stmt.span,
+                    "layer members are plain declarations — `name = value`",
+                ));
+            }
+            let ExprKind::Ident(member) = &targets[0].kind else {
+                return Err(RuntimeError::new(
+                    stmt.span,
+                    "layer members are plain names — `name = value`",
+                ));
+            };
+            let v = self.expr(value, &scope)?;
+            declare(&scope, member, v);
+        }
+        Ok(Value::LayerInstance(Rc::new(LayerInstance {
+            def,
+            env: scope,
+        })))
+    }
+
+    /// Calling an instance runs its `run` block: parameters and members are
+    /// in scope by name — there is no `this`.
+    fn run_layer_instance(
+        &mut self,
+        instance: Rc<LayerInstance>,
+        args: Vec<(Option<String>, Value)>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let Some((params, body)) = &instance.def.run else {
+            return Err(RuntimeError::new(
+                span,
+                format!(
+                    "layer `{}` has no `run` block — it cannot be called",
+                    instance.def.name
+                ),
+            ));
+        };
+        let scope = new_env(Some(instance.env.clone()));
+        self.bind_params(params, args, &scope, span)?;
+        match self.block(body, &scope)? {
+            Flow::Return(v) | Flow::Normal(v) => Ok(v),
+            Flow::Break | Flow::Continue => Err(RuntimeError::new(
+                span,
+                "break/continue cannot escape a run block",
+            )),
+        }
+    }
+
+    /// The oracle's argument binding, shared by functions, layer constructors
+    /// and run blocks: positional arguments fill in order, named ones fill by
+    /// parameter name, defaults evaluate in the callee's scope.
+    fn bind_params(
+        &mut self,
+        params: &[Param],
+        evaluated: Vec<(Option<String>, Value)>,
+        scope: &Env,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        let mut position = 0;
+        let mut filled: Vec<bool> = vec![false; params.len()];
+        for (name, value) in &evaluated {
+            match name {
+                None => {
+                    if position >= params.len() {
+                        return Err(RuntimeError::new(
+                            span,
+                            format!("too many arguments — this takes {}", params.len()),
+                        ));
+                    }
+                    declare(scope, &params[position].name.name, value.clone());
+                    filled[position] = true;
+                    position += 1;
+                }
+                Some(name) => {
+                    let Some(index) = params.iter().position(|p| &p.name.name == name) else {
+                        return Err(RuntimeError::new(
+                            span,
+                            format!("there is no parameter `{name}`"),
+                        ));
+                    };
+                    if filled[index] {
+                        return Err(RuntimeError::new(span, format!("`{name}` was given twice")));
+                    }
+                    declare(scope, name, value.clone());
+                    filled[index] = true;
+                }
+            }
+        }
+        for (i, param) in params.iter().enumerate() {
+            if filled[i] {
+                continue;
+            }
+            if let Some(default) = &param.default {
+                let value = self.expr(default, scope)?;
+                declare(scope, &param.name.name, value);
+            } else {
+                return Err(RuntimeError::new(
+                    span,
+                    format!("missing argument `{}`", param.name.name),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn call_closure(

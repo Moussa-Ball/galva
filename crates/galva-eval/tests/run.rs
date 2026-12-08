@@ -173,9 +173,11 @@ fn units_are_honest_about_the_future() {
 
 #[test]
 fn layers_are_honest_about_the_future() {
+    // Layers construct and run — the remaining boundary is `repeat` in
+    // member position, which must fail in clear words, not silently.
     fails(
-        "layer Foo(dim) {\n  run(x) {\n    return x\n  }\n}\n",
-        "not part of the interpreter yet",
+        "layer Foo(dim) {\n  repeat 2 as i {\n    a = i\n  }\n  run(x) {\n    return x\n  }\n}\nf = Foo(1)\n",
+        "layer bodies declare members",
     );
 }
 

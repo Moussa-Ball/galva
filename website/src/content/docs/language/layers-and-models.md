@@ -5,6 +5,11 @@ description: layer and model are the only two composition keywords in Galva — 
 
 Composition in Galva is built from two keywords: `layer` for a piece of a network, `model` for the whole thing. Both are the same shape: parameters in parentheses, sub-parts as assignments, computation in `run`.
 
+> **Status — experimental.** Construction, `run`, member access and nesting run in the
+> reference interpreter today. `repeat` in member position, `copies` / `spread: gpus`,
+> `model` saving and loading, and the compiled backend are planned — the examples below
+> show the full design, and the parts that are not implemented yet say so when reached.
+
 ```galva
 layer Experts(dim, hidden, experts, expertsPerToken) {
   norm   = RMSNorm(dim)
