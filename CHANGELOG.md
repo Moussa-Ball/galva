@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added — M5 slice 2: tensors in compiled programs
 
+- **`dot` contractions and `sum`/`mean` reductions compile** — `over:` axis
+  positions passed as compile-time literals, never evaluated, per SPEC §6.1.
+  `dot(a, w, over: [dimIn])` and multi-axis reductions are bit-identical to
+  the interpreter.
+
 - **`galva build` compiles tensor programs.** `zeros`/`ones`/`randn`/`full`
   constructors with named axes, tensor arithmetic (`+ - * /`) with automatic
   scalar wrapping, `print` byte-identical to the interpreter, tensors flowing

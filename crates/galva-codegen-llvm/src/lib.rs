@@ -159,6 +159,11 @@ impl<'ctx> Compiler<'ctx> {
         let print_t_type = i64t.fn_type(&[ptr.into()], false);
         self.module
             .add_function("galva_rt_print", print_t_type, None);
+        let dot_type = ptr.fn_type(&[ptr.into(), ptr.into(), i8_ptr.into()], false);
+        self.module.add_function("galva_rt_dot", dot_type, None);
+        let red_type = ptr.fn_type(&[ptr.into(), i8_ptr.into()], false);
+        self.module.add_function("galva_rt_sum", red_type, None);
+        self.module.add_function("galva_rt_mean", red_type, None);
     }
 
     /// Drop every tensor slot of the current function — end-of-scope and
@@ -833,6 +838,9 @@ impl<'ctx> Compiler<'ctx> {
                     if matches!(name.as_str(), "zeros" | "ones" | "randn" | "full") {
                         return self.tensor_constructor(name, args);
                     }
+                    if matches!(name.as_str(), "dot" | "sum" | "mean") {
+                        return self.tensor_axis_op(name, args);
+                    }
                     let mut values = Vec::new();
                     for arg in args {
                         if arg.name.is_some() {
@@ -1090,6 +1098,80 @@ impl<'ctx> Compiler<'ctx> {
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::IntValue(v)) => Ok(v),
             _ => err(format!("`{name}` did not return an integer")),
+        }
+    }
+
+    /// `dot(a, b, over: [dimIn])`, `sum(x, over: [batch, dim])` — the `over:`
+    /// names are axis positions, never evaluated (SPEC §6.1).
+    fn tensor_axis_op(
+        &mut self,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let mut positional = Vec::new();
+        let mut over: Option<String> = None;
+        for arg in args {
+            if arg.name.as_ref().map(|i| i.name.as_str()) == Some("over") {
+                let ExprKind::List(entries) = &arg.value.kind else {
+                    return err("`over:` takes a list of axis names, like `over: [dimIn]`");
+                };
+                let mut axes = Vec::new();
+                for entry in entries {
+                    if let ExprKind::Ident(axis) = &entry.value.kind {
+                        axes.push(axis.clone());
+                    } else {
+                        return err("`over:` entries are axis names, not expressions");
+                    }
+                }
+                over = Some(axes.join(","));
+            } else {
+                positional.push(arg);
+            }
+        }
+        let Some(over) = over else {
+            return err(format!(
+                "`{name}` needs its axes — `{name}(…, over: [dimIn])`"
+            ));
+        };
+        let over_ptr = self
+            .builder
+            .build_global_string_ptr(&over, "overnames")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        let consume = |me: &mut Self,
+                       arg: &galva_syntax::ast::Arg|
+         -> Result<PointerValue<'ctx>, CompileError> {
+            let v = me.expr(&arg.value)?;
+            me.as_tensor_handle(v)
+        };
+        match (name, positional.len()) {
+            ("dot", 2) => {
+                let a = consume(self, positional[0])?;
+                let b = consume(self, positional[1])?;
+                let result = self.rt_call_tensor(
+                    "galva_rt_dot",
+                    &[a.into(), b.into(), over_ptr.as_pointer_value().into()],
+                );
+                self.emit_drop(a)?;
+                self.emit_drop(b)?;
+                result.map(Val::Tensor)
+            }
+            ("sum" | "mean", 1) => {
+                let x = consume(self, positional[0])?;
+                let rt = if name == "sum" {
+                    "galva_rt_sum"
+                } else {
+                    "galva_rt_mean"
+                };
+                let result =
+                    self.rt_call_tensor(rt, &[x.into(), over_ptr.as_pointer_value().into()]);
+                self.emit_drop(x)?;
+                result.map(Val::Tensor)
+            }
+            _ => err(format!(
+                "`{name}` takes {} tensor argument(s)",
+                if name == "dot" { "two" } else { "one" }
+            )),
         }
     }
 

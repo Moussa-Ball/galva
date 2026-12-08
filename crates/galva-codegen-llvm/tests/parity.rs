@@ -271,3 +271,21 @@ fn tensor_in_while_loop() {
         "tensor(dim 2) [8.000, 8.000]\n",
     );
 }
+
+#[test]
+fn tensor_dot_contraction() {
+    assert_output(
+        "tensordot",
+        "a = randn([batch: 2, dimIn: 3], seed: 7)\nw = randn([dimIn: 3, dim: 4], seed: 8)\ny = dot(a, w, over: [dimIn])\nprint(y)\n",
+        "tensor(batch 2 × dim 4) [30.592, -3.014, -3.783, -3.532]\n",
+    );
+}
+
+#[test]
+fn tensor_reductions() {
+    assert_output(
+        "tensorreduce",
+        "a = randn([batch: 2, dimIn: 3], seed: 7)\nw = randn([dimIn: 3, dim: 4], seed: 8)\ny = dot(a, w, over: [dimIn])\nprint(sum(y, over: [dim]))\nprint(mean(y, over: [batch, dim]))\n",
+        "tensor(batch 2) [20.263, 3.744]\n3.0010\n",
+    );
+}

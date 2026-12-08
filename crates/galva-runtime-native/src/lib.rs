@@ -180,3 +180,44 @@ export!(galva_rt_write_cstring(text: *const c_char) -> i32 = {
 // Silence unused warnings for helpers the next slices will use.
 #[allow(dead_code)]
 fn _reserve(_: CString) {}
+
+// ---------------------------------------------------------------------------
+// contractions and reductions — `over` axis names are compile-time literals,
+// passed as one comma-joined string
+// ---------------------------------------------------------------------------
+
+fn parse_over(spec: *const c_char) -> Vec<String> {
+    let spec = unsafe { CStr::from_ptr(spec) }
+        .to_str()
+        .unwrap_or_else(|_| fatal("axis names are not valid utf-8"));
+    if spec.is_empty() {
+        Vec::new()
+    } else {
+        spec.split(',').map(|a| a.to_string()).collect()
+    }
+}
+
+export!(galva_rt_dot(a: *const Handle, b: *const Handle, spec: *const c_char) -> *mut Handle = {
+    let a = unsafe { read(a) };
+    let b = unsafe { read(b) };
+    match galva_tensor::ops::contract(a, b, &parse_over(spec)) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_sum(x: *const Handle, spec: *const c_char) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    match galva_tensor::ops::sum(x, &parse_over(spec)) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_mean(x: *const Handle, spec: *const c_char) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    match galva_tensor::ops::mean(x, &parse_over(spec)) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
