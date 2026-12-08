@@ -783,10 +783,25 @@ impl Interpreter {
                         }
                         Ok(())
                     }
+                    Value::LayerInstance(instance) => {
+                        // Writing a member is the same binding write `run`
+                        // performs — the construction environment is the one
+                        // shared place, so the next call reads the update
+                        // (ADR 0003: the optimizer updates these very objects).
+                        if lookup(&instance.env, &name.name).is_some() {
+                            assign(&instance.env, &name.name, value);
+                            Ok(())
+                        } else {
+                            Err(RuntimeError::new(
+                                target.span,
+                                format!("this layer has no member or parameter `{}`", name.name),
+                            ))
+                        }
+                    }
                     other => Err(RuntimeError::new(
                         target.span,
                         format!(
-                            "cannot set a field on {} — only objects have fields",
+                            "cannot set a field on {} — only objects and layers have fields",
                             other.type_name()
                         ),
                     )),

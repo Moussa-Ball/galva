@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — training through layers, byte-exact end to end
+
+- Member-path assignment `mlp.up.w = mlp.up.w.descend(lr)` in both engines:
+  the oracle gained layer member writes (objects already had them), the
+  compiled backend writes through the same obj_set store discipline. A full
+  XOR training loop — forward through composed layers, backward, descend —
+  compiles byte-exact, loss 1.9181 → 0.1557 identical, memory flat at
+  2.5 MB over 3000 steps (descend detaches, the spec's contract holds).
+- Writing an unknown member is a compile error in the native backend where
+  the oracle reports it at runtime — the same semantic surface.
+
 ### Added — examples build byte-exact in CI
 
 - `crates/galva-cli/tests/examples.rs` runs all six compilable examples

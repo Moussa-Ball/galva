@@ -1059,6 +1059,44 @@ impl<'ctx> Compiler<'ctx> {
                 if targets.len() != 1 {
                     return self.destructure_assign(targets, v);
                 }
+                if let ExprKind::Member { object, name } = &targets[0].kind {
+                    // `mlp.up.w = …` — a member write from outside. The object
+                    // expression loads (and thereby clones) the instance
+                    // handle; writing goes into the one shared store, then
+                    // the borrowed handle drops. Layer members must exist —
+                    // the type is known at compile time, so a typo is a
+                    // compile error where the oracle reports it at runtime.
+                    let target_obj = self.expr(object)?;
+                    let instance = match target_obj {
+                        Val::Object(p, _) | Val::LayerInstance(p, _) => p,
+                        other => {
+                            self.drop_value(other)?;
+                            self.drop_value(v)?;
+                            return err(
+                                "cannot set a field on this — only objects and layers have fields",
+                            );
+                        }
+                    };
+                    if let Val::LayerInstance(_, lt) = target_obj {
+                        let known = self
+                            .layer_types
+                            .get(lt)
+                            .is_some_and(|t| t.members.iter().any(|(k, _)| k == &name.name));
+                        if !known {
+                            self.drop_value(v)?;
+                            self.emit_drop_obj(instance)?;
+                            return err(format!(
+                                "this layer has no member or parameter `{}`",
+                                name.name
+                            ));
+                        }
+                    }
+                    // The value was evaluated before the target on purpose —
+                    // `c.w = c.w + x` reads the old member before writing.
+                    self.emit_member_write(instance, &name.name, v)?;
+                    self.emit_drop_obj(instance)?;
+                    return Ok(());
+                }
                 let ExprKind::Ident(name) = &targets[0].kind else {
                     return err("only plain variable assignment compiles for now");
                 };
@@ -1076,64 +1114,12 @@ impl<'ctx> Compiler<'ctx> {
                         .get(lt)
                         .is_some_and(|t| t.members.iter().any(|(k, _)| k == name));
                     if is_member {
-                        let (tag, aux) = match &v {
-                            Val::Int(_) | Val::Float(_) | Val::Bool(_) => (0u64, 0u64),
-                            Val::Tensor(_) => (1u64, 0u64),
-                            Val::List(_, lty) => (2u64, lty.elem_tag()),
-                            Val::Text(_) => (3u64, 0u64),
-                            Val::LayerInstance(_, _) => (4u64, 0u64),
-                            Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
-                                self.drop_value(v)?;
-                                return err("this value cannot be a layer member");
-                            }
-                        };
-                        // The store clones reference values — the
-                        // original drops right after the call, the same
-                        // discipline as list pushes and object literals.
-                        let owned = match &v {
-                            Val::Tensor(p) => Some((*p, 1u8)),
-                            Val::Text(p) => Some((*p, 2u8)),
-                            Val::List(p, _) => Some((*p, 3u8)),
-                            Val::LayerInstance(p, _) => Some((*p, 4u8)),
-                            _ => None,
-                        };
-                        let list_lty = match &v {
-                            Val::List(_, lty) => Some(*lty),
-                            _ => None,
-                        };
-                        let key_cstr = self
-                            .builder
-                            .build_global_string_ptr(name, "lmwrite")
-                            .map_err(|e| CompileError(format!("builder error: {e}")))?;
-                        let word = self.marshal_out(v)?;
-                        let set_fn = self
-                            .module
-                            .get_function("galva_rt_obj_set")
-                            .expect("declared in the runtime");
-                        self.builder
-                            .build_call(
-                                set_fn,
-                                &[
-                                    instance.into(),
-                                    key_cstr.as_pointer_value().into(),
-                                    word.into(),
-                                    self.i64().const_int(tag, false).into(),
-                                    self.i64().const_int(aux, false).into(),
-                                ],
-                                "lmemwrite",
-                            )
-                            .map_err(|e| CompileError(format!("builder error: {e}")))?;
-                        if let Some((p, kind)) = owned {
-                            match kind {
-                                1 => self.emit_drop(p)?,
-                                2 => self.emit_drop_str(p)?,
-                                3 => {
-                                    self.emit_drop_list(p, list_lty.unwrap_or(ScalarTy::ListEmpty))?
-                                }
-                                _ => self.emit_drop_obj(p)?,
-                            }
-                        }
-                        return Ok(());
+                        // Inside `run`, assignment to a construction-environment
+                        // binding writes the member store — never a local. This is
+                        // what makes `w = descend(w, loss, lr)` train the model:
+                        // the optimizer's new tensor replaces the member, the
+                        // previous one drops exactly once inside the store (ADR 0004).
+                        return self.emit_member_write(instance, name, v);
                     }
                 }
                 let mut ty = match v {
@@ -1619,6 +1605,71 @@ impl<'ctx> Compiler<'ctx> {
             }
         }
         self.load(name)
+    }
+
+    /// Write one member of a borrowed instance handle: the store clones
+    /// reference values in and drops the replaced value exactly once, the
+    /// caller's original drops right after — the same discipline as list
+    /// pushes and object literals everywhere.
+    fn emit_member_write(
+        &mut self,
+        instance: inkwell::values::PointerValue<'ctx>,
+        key: &str,
+        v: Val<'ctx>,
+    ) -> Result<(), CompileError> {
+        let (tag, aux) = match &v {
+            Val::Int(_) | Val::Float(_) | Val::Bool(_) => (0u64, 0u64),
+            Val::Tensor(_) => (1u64, 0u64),
+            Val::List(_, lty) => (2u64, lty.elem_tag()),
+            Val::Text(_) => (3u64, 0u64),
+            Val::LayerInstance(_, _) => (4u64, 0u64),
+            Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+                self.drop_value(v)?;
+                return err("this value cannot be a layer member");
+            }
+        };
+        let owned = match &v {
+            Val::Tensor(p) => Some((*p, 1u8)),
+            Val::Text(p) => Some((*p, 2u8)),
+            Val::List(p, _) => Some((*p, 3u8)),
+            Val::LayerInstance(p, _) => Some((*p, 4u8)),
+            _ => None,
+        };
+        let list_lty = match &v {
+            Val::List(_, lty) => Some(*lty),
+            _ => None,
+        };
+        let key_cstr = self
+            .builder
+            .build_global_string_ptr(key, "lmwrite")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let word = self.marshal_out(v)?;
+        let set_fn = self
+            .module
+            .get_function("galva_rt_obj_set")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(
+                set_fn,
+                &[
+                    instance.into(),
+                    key_cstr.as_pointer_value().into(),
+                    word.into(),
+                    self.i64().const_int(tag, false).into(),
+                    self.i64().const_int(aux, false).into(),
+                ],
+                "lmemwrite",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        if let Some((p, kind)) = owned {
+            match kind {
+                1 => self.emit_drop(p)?,
+                2 => self.emit_drop_str(p)?,
+                3 => self.emit_drop_list(p, list_lty.unwrap_or(ScalarTy::ListEmpty))?,
+                _ => self.emit_drop_obj(p)?,
+            }
+        }
+        Ok(())
     }
 
     /// Read one member of a borrowed instance handle — obj_get clones

@@ -56,7 +56,12 @@ both members and parameters are visible uniformly from outside.
   value like any other, and calling it inside `run` composes.
 - The construction environment is shared by reference: members hold their
   values, and a trainable tensor member is the same object the optimizer will
-  update — no copying, no hidden synchronization.
+  update — no copying, no hidden synchronization. Writes are symmetric with
+  reads: `instance.name = value` assigns the nearest binding of the
+  construction environment, exactly what an assignment inside `run` does, so
+  there is precisely one place a member lives. Writing a name the layer does
+  not have is an error — unlike objects, a layer's surface is fixed at
+  construction.
 - Still honestly outside: `repeat n as i` in member position, `copies` /
   `spread` expert parallelism, `model` save/load, `@precision`. These are
   compile-time or runtime errors in clear words, never silent misreads.

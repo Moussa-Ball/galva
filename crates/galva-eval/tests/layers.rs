@@ -175,3 +175,49 @@ fn weights_inside_a_layer_member_works() {
     .expect("runs");
     assert!(out[0].starts_with("tensor(dim 4)"), "got: {}", out[0]);
 }
+
+#[test]
+fn member_write_from_outside_updates_the_construction_environment() {
+    // The optimizer's path: `mlp.up.w = …` writes the one shared store —
+    // the next call reads the update (ADR 0003 consequences).
+    let out = run("layer MemberWrite() {
+  w = weights([n: 2], seed: 1)
+  run(x) { return w + x }
+}
+c = MemberWrite()
+c.w = c.w + tensor([1.0, 1.0], axes: [n: 2])
+print(c.w)
+")
+    .expect("runs");
+    assert_eq!(out, vec!["tensor(n 2) [4.709, 1.684]"]);
+}
+
+#[test]
+fn member_write_to_an_unknown_member_is_an_error() {
+    let err = run("layer Small() {
+  w = weights([n: 2], seed: 1)
+  run(x) { return w }
+}
+c = Small()
+c.nope = 3
+")
+    .expect_err("must fail");
+    assert!(
+        err.contains("no member or parameter `nope`"),
+        "the error names the member: {err}"
+    );
+}
+
+#[test]
+fn member_write_is_visible_inside_run() {
+    let out = run("layer Seen() {
+  w = weights([n: 2], seed: 1)
+  run(x) { return w }
+}
+c = Seen()
+c.w = tensor([9.0, 9.0], axes: [n: 2])
+print(c(tensor([0.0, 0.0], axes: [n: 2])))
+")
+    .expect("runs");
+    assert_eq!(out, vec!["tensor(n 2) [9.000, 9.000]"]);
+}

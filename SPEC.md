@@ -221,6 +221,9 @@ layer Attention(dim, heads, kvHeads, headDim, window, sliding) {
 
 - Members are declared with `name = …` at the top of the body. Inside `run`, members and
   parameters are used by name. There is no `this`.
+- Members are written the way they are read: `mlp.up.w = mlp.up.w.descend(lr)` from outside,
+  or `w = w.descend(lr)` inside `run` — one shared store, so the next call sees the update.
+  This is how optimizers train a model; writing an unknown member is an error.
 - `weights(shape, init: …)` declares trainable values. Default initialization is chosen per
   use and documented in `std/`.
 - Calling a layer runs it: `norm(x)`.
