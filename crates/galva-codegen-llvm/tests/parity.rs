@@ -781,3 +781,12 @@ fn layer_member_writes_persist_parity() {
         "tensor(n 2) [4.709, 1.684]\ntensor(n 2) [5.709, 2.684]\ntensor(n 2) [5.709, 2.684]\n",
     );
 }
+
+#[test]
+fn nested_layer_composition_parity() {
+    assert_output(
+        "layer-nested",
+        "layer Inner(scale) {\n  w = weights([n: 2], seed: 1)\n  run(x) { return x * scale }\n}\nlayer Outer(dim) {\n  up = Inner(3)\n  bias = weights([n: 2], seed: 2)\n  run(x) { return up(x) + bias }\n}\no = Outer(2)\nx = tensor([1.0, 2.0], axes: [n: 2])\nprint(o(x))\nprint(o.up.w)\nprint(o.bias)\n",
+        "tensor(n 2) [5.839, 4.765]\ntensor(n 2) [3.709, 0.684]\ntensor(n 2) [2.839, -1.235]\n",
+    );
+}

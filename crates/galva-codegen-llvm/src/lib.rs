@@ -1910,28 +1910,43 @@ impl<'ctx> Compiler<'ctx> {
             }
             ExprKind::Call { callee, args, .. } => {
                 if let ExprKind::Ident(name) = &callee.kind {
-                    if name == "print" {
+                    // User bindings shadow builtins, exactly like the oracle:
+                    // a program (or the std) that defines `weights` wins over
+                    // the constructor everywhere the binding is visible.
+                    let user_defined = self.fn_decls.contains_key(name.as_str());
+                    if name == "print" && !user_defined {
                         return self.emit_print(args).map(Val::Int);
                     }
-                    if matches!(
-                        name.as_str(),
-                        "zeros" | "ones" | "randn" | "weights" | "full"
-                    ) {
+                    if !user_defined
+                        && matches!(
+                            name.as_str(),
+                            "zeros" | "ones" | "randn" | "weights" | "full"
+                        )
+                    {
                         return self.tensor_constructor(name, args);
                     }
-                    if matches!(name.as_str(), "dot" | "sum" | "mean") {
+                    if !user_defined && matches!(name.as_str(), "dot" | "sum" | "mean") {
                         return self.tensor_axis_op(name, args);
                     }
-                    if matches!(
-                        name.as_str(),
-                        "sqrt" | "exp" | "log" | "tanh" | "relu" | "sigmoid"
-                    ) {
+                    if !user_defined
+                        && matches!(
+                            name.as_str(),
+                            "sqrt" | "exp" | "log" | "tanh" | "relu" | "sigmoid"
+                        )
+                    {
                         return self.math_unary(name, args);
                     }
-                    if matches!(
-                        name.as_str(),
-                        "softmax" | "argmax" | "gather" | "crossEntropy" | "iota" | "causalMask"
-                    ) {
+                    if !user_defined
+                        && matches!(
+                            name.as_str(),
+                            "softmax"
+                                | "argmax"
+                                | "gather"
+                                | "crossEntropy"
+                                | "iota"
+                                | "causalMask"
+                        )
+                    {
                         return self.tensor_vocab_call(name, args);
                     }
                     if name == "len" {

@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — examples build byte-exact in CI
+
+- `crates/galva-cli/tests/examples.rs` runs all six compilable examples
+  through both engines and compares output byte-exact — the regression
+  net AGENTS.md §6 always required, in place after the shadowing bug
+  proved the gap.
+
+### Fixed — user functions shadow builtins in the compiled backend
+
+- A program (or the std) defining `weights` lost to the builtin constructor
+  at every call site — the exact oracle rule the interpreter already
+  enforces. mlp-std stopped compiling the day the `weights` constructor
+  landed; it compiles byte-exact again, and the regression test keeps it
+  that way.
+
 ### Added — layers in the compiled backend (ADR 0004)
 
 - **Layer declarations, instantiation, `run` dispatch and member access
