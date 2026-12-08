@@ -127,9 +127,6 @@ impl<'ctx> Compiler<'ctx> {
 
     fn declare_runtime(&mut self) {
         let i8_ptr = self.context.ptr_type(inkwell::AddressSpace::default());
-        let printf_type = self.i64().fn_type(&[i8_ptr.into()], true);
-        self.module.add_function("printf", printf_type, None);
-
         // The native tensor runtime (libgalva_runtime_native.a) — opaque
         // handles, i64 sizes, doubles for scalar values.
         let ptr = self.context.ptr_type(inkwell::AddressSpace::default());
@@ -199,6 +196,102 @@ impl<'ctx> Compiler<'ctx> {
         self.module.add_function(
             "galva_rt_print_f64",
             i64t.fn_type(&[f64t.into()], false),
+            None,
+        );
+
+        // The math vocabulary — M5 slice 4. Same conventions: tensor handles
+        // are opaque pointers, axis names are comma-joined static strings.
+        let un_type = ptr.fn_type(&[ptr.into()], false);
+        for name in [
+            "galva_rt_exp",
+            "galva_rt_log",
+            "galva_rt_sqrt",
+            "galva_rt_tanh",
+            "galva_rt_relu",
+            "galva_rt_sigmoid",
+            "galva_rt_detach",
+            "galva_rt_zeros_like",
+        ] {
+            if self.module.get_function(name).is_none() {
+                self.module.add_function(name, un_type, None);
+            }
+        }
+        self.module.add_function(
+            "galva_rt_pow_const",
+            ptr.fn_type(&[ptr.into(), f64t.into()], false),
+            None,
+        );
+        let axis1_type = ptr.fn_type(&[ptr.into(), i8_ptr.into()], false);
+        self.module
+            .add_function("galva_rt_softmax", axis1_type, None);
+        self.module
+            .add_function("galva_rt_argmax", axis1_type, None);
+        self.module
+            .add_function("galva_rt_rename", axis1_type, None);
+        self.module.add_function(
+            "galva_rt_gather",
+            ptr.fn_type(&[ptr.into(), ptr.into(), i8_ptr.into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_cross_entropy", binop_type, None);
+        self.module.add_function(
+            "galva_rt_split",
+            ptr.fn_type(
+                &[
+                    ptr.into(),
+                    i8_ptr.into(),
+                    i8_ptr.into(),
+                    ptr.into(),
+                    i64t.into(),
+                ],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_narrow",
+            ptr.fn_type(
+                &[ptr.into(), i8_ptr.into(), i64t.into(), i64t.into()],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function("galva_rt_iota", ctor_type, None);
+        self.module.add_function(
+            "galva_rt_causal_mask",
+            ptr.fn_type(&[i64t.into()], false),
+            None,
+        );
+        let f64un_type = f64t.fn_type(&[f64t.into()], false);
+        for name in [
+            "galva_rt_sqrt_f64",
+            "galva_rt_exp_f64",
+            "galva_rt_log_f64",
+            "galva_rt_tanh_f64",
+            "galva_rt_sigmoid_f64",
+            "galva_rt_relu_f64",
+        ] {
+            self.module.add_function(name, f64un_type, None);
+        }
+        self.module.add_function(
+            "galva_rt_pow_f64",
+            f64t.fn_type(&[f64t.into(), f64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_powi",
+            i64t.fn_type(&[i64t.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_print_i64",
+            i64t.fn_type(&[i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_print_cstr",
+            i64t.fn_type(&[i8_ptr.into()], false),
             None,
         );
     }
@@ -272,10 +365,18 @@ impl<'ctx> Compiler<'ctx> {
         let mut names = Vec::new();
         let mut sizes = Vec::new();
         for entry in entries {
-            let Some(label) = &entry.label else {
-                return err("tensor axes need names — `zeros([dim: 3])`, not `zeros([3])`");
+            // `[dim: 3]` names the axis explicitly; a bare `[dim]` names it
+            // after the variable giving its size — the evaluator's rule 1.
+            let name = if let Some(label) = &entry.label {
+                label.name.clone()
+            } else if let ExprKind::Ident(var) = &entry.value.kind {
+                var.clone()
+            } else {
+                return err(
+                    "axes need names — write `[batch, dim]` with variables, or `[pixels: 784]` with a label",
+                );
             };
-            names.push(label.name.clone());
+            names.push(name);
             let v = self.expr(&entry.value)?;
             sizes.push(self.as_int(v)?);
         }
@@ -931,6 +1032,18 @@ impl<'ctx> Compiler<'ctx> {
                     if matches!(name.as_str(), "dot" | "sum" | "mean") {
                         return self.tensor_axis_op(name, args);
                     }
+                    if matches!(
+                        name.as_str(),
+                        "sqrt" | "exp" | "log" | "tanh" | "relu" | "sigmoid"
+                    ) {
+                        return self.math_unary(name, args);
+                    }
+                    if matches!(
+                        name.as_str(),
+                        "softmax" | "argmax" | "gather" | "crossEntropy" | "iota" | "causalMask"
+                    ) {
+                        return self.tensor_vocab_call(name, args);
+                    }
                     if name == "tensor" {
                         return self.tensor_from_data_call(args);
                     }
@@ -965,6 +1078,27 @@ impl<'ctx> Compiler<'ctx> {
         l: Val<'ctx>,
         r: Val<'ctx>,
     ) -> Result<Val<'ctx>, CompileError> {
+        if matches!(op, BinOp::Pow) {
+            // tensor ** scalar is its own rule — a scalar exponent, matching
+            // the evaluator; tensor ** tensor is rejected in words.
+            if matches!(r, Val::Tensor(_)) {
+                return err(
+                    "tensor ** tensor is not in the compiled subset — raise to a scalar power",
+                );
+            }
+            let base = self.as_tensor_handle(l)?;
+            let exp = match r {
+                Val::Int(i) => self
+                    .builder
+                    .build_signed_int_to_float(i, self.context.f64_type(), "powexp")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                Val::Float(f) => f,
+                _ => return err("a tensor exponent must be a number"),
+            };
+            let result = self.rt_call_tensor("galva_rt_pow_const", &[base.into(), exp.into()]);
+            self.emit_drop(base)?;
+            return result.map(Val::Tensor);
+        }
         let rt = match op {
             BinOp::Add => "galva_rt_add",
             BinOp::Sub => "galva_rt_sub",
@@ -1041,6 +1175,22 @@ impl<'ctx> Compiler<'ctx> {
             BinOp::Mul => build(&|b| b.build_int_mul(l, r, "mul")).map(Val::Int),
             BinOp::Div => build(&|b| b.build_int_signed_div(l, r, "div")).map(Val::Int),
             BinOp::Mod => build(&|b| b.build_int_signed_rem(l, r, "mod")).map(Val::Int),
+            BinOp::Pow => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_powi")
+                    .expect("declared in the runtime");
+                let call = self
+                    .builder
+                    .build_call(function, &[l.into(), r.into()], "powi")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::IntValue(v)) => {
+                        Ok(Val::Int(v))
+                    }
+                    _ => err("`powi` did not return an integer"),
+                }
+            }
             BinOp::Eq => self.compare(IntPredicate::EQ, l, r).map(Val::Bool),
             BinOp::NotEq => self.compare(IntPredicate::NE, l, r).map(Val::Bool),
             BinOp::Lt => self.compare(IntPredicate::SLT, l, r).map(Val::Bool),
@@ -1087,6 +1237,22 @@ impl<'ctx> Compiler<'ctx> {
             BinOp::LtEq => fcmp(FloatPredicate::OLE),
             BinOp::Gt => fcmp(FloatPredicate::OGT),
             BinOp::GtEq => fcmp(FloatPredicate::OGE),
+            BinOp::Pow => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_pow_f64")
+                    .expect("declared in the runtime");
+                let call = self
+                    .builder
+                    .build_call(function, &[l.into(), r.into()], "powf")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::FloatValue(v)) => {
+                        Ok(Val::Float(v))
+                    }
+                    _ => err("`pow` did not return a float"),
+                }
+            }
             other => err(format!(
                 "this float operator is not in the compiled subset yet: {other:?}"
             )),
@@ -1240,14 +1406,200 @@ impl<'ctx> Compiler<'ctx> {
                 };
             }
             _ => {
-                self.emit_drop(handle)?;
-                return err(format!(
-                    "the tensor method `{name}` is not in the compiled subset yet"
-                ));
+                // Methods with arguments get their own compilation — the
+                // no-arg fast path above does not apply.
+                return self.tensor_method_with_args(handle, object, name, args);
             }
         };
         self.emit_drop(handle)?;
         result.map(Val::Tensor)
+    }
+
+    /// Tensor methods that take arguments: `x.dot(w, over:)`, `x.rename(a, b)`,
+    /// `x.split(axis, into:)`, `x.narrow(over, start, len)`. The receiver
+    /// handle is owned here and consumed exactly once.
+    fn tensor_method_with_args(
+        &mut self,
+        handle: PointerValue<'ctx>,
+        _object: &Expr,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        match name {
+            "dot" => {
+                // x.dot(w, over: [dimIn]) — same as the free form with the
+                // receiver first.
+                let mut other: Option<&galva_syntax::ast::Arg> = None;
+                let mut over: Option<String> = None;
+                for arg in args {
+                    if arg.name.as_ref().map(|i| i.name.as_str()) == Some("over") {
+                        let ExprKind::List(entries) = &arg.value.kind else {
+                            return err("`over:` takes a list of axis names, like `over: [dimIn]`");
+                        };
+                        let mut axes = Vec::new();
+                        for entry in entries {
+                            if let ExprKind::Ident(axis) = &entry.value.kind {
+                                axes.push(axis.clone());
+                            } else {
+                                return err("`over:` entries are axis names, not expressions");
+                            }
+                        }
+                        over = Some(axes.join(","));
+                    } else if arg.name.is_none() && other.is_none() {
+                        other = Some(arg);
+                    } else {
+                        self.emit_drop(handle)?;
+                        return err(
+                            "`x.dot` takes one tensor and `over:` — `x.dot(w, over: [dimIn])`",
+                        );
+                    }
+                }
+                let (Some(other), Some(over)) = (other, over) else {
+                    self.emit_drop(handle)?;
+                    return err("`x.dot` takes one tensor and `over:` — `x.dot(w, over: [dimIn])`");
+                };
+                let ov = self
+                    .builder
+                    .build_global_string_ptr(&over, "overnames")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let v = self.expr(&other.value)?;
+                let b = self.as_tensor_handle(v)?;
+                let result = self.rt_call_tensor(
+                    "galva_rt_dot",
+                    &[handle.into(), b.into(), ov.as_pointer_value().into()],
+                );
+                self.emit_drop(handle)?;
+                self.emit_drop(b)?;
+                result.map(Val::Tensor)
+            }
+            "rename" => {
+                // x.rename(tokens, keys) — both names are compile-time axis
+                // literals, never evaluated.
+                if args.len() != 2 {
+                    self.emit_drop(handle)?;
+                    return err("`rename` takes two names: `x.rename(tokens, keys)`");
+                }
+                let from = Self::axis_name_of(&args[0].value)?;
+                let to = Self::axis_name_of(&args[1].value)?;
+                let spec = format!("{from}:{to}");
+                let sp = self
+                    .builder
+                    .build_global_string_ptr(&spec, "renamespec")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let result = self.rt_call_tensor(
+                    "galva_rt_rename",
+                    &[handle.into(), sp.as_pointer_value().into()],
+                );
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
+            "split" => {
+                // x.split(dim, into: [heads, headDim])
+                let mut axis: Option<String> = None;
+                let mut into_entries: Option<&Vec<galva_syntax::ast::ListEntry>> = None;
+                for arg in args {
+                    if arg.name.as_ref().map(|i| i.name.as_str()) == Some("into") {
+                        let ExprKind::List(entries) = &arg.value.kind else {
+                            self.emit_drop(handle)?;
+                            return err(
+                                "`into:` takes a list of axes, like `into: [heads, headDim]`",
+                            );
+                        };
+                        into_entries = Some(entries);
+                    } else if arg.name.is_none() && axis.is_none() {
+                        axis = Some(Self::axis_name_of(&arg.value)?);
+                    }
+                }
+                let (Some(axis), Some(entries)) = (axis, into_entries) else {
+                    self.emit_drop(handle)?;
+                    return err(
+                        "`split` needs the axis and the shape — `x.split(dim, into: [heads, headDim])`",
+                    );
+                };
+                let ax = self
+                    .builder
+                    .build_global_string_ptr(&axis, "splitax")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let (names, sizes, count) = self.compile_axis_specs(entries)?;
+                let result = self.rt_call_tensor(
+                    "galva_rt_split",
+                    &[
+                        handle.into(),
+                        ax.as_pointer_value().into(),
+                        names.into(),
+                        sizes.into(),
+                        self.i64().const_int(count, false).into(),
+                    ],
+                );
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
+            "narrow" => {
+                // x.narrow("positions", start, len) — positional or named.
+                let mut over: Option<String> = None;
+                let mut start: Option<IntValue<'ctx>> = None;
+                let mut len: Option<IntValue<'ctx>> = None;
+                let mut positional: Vec<&galva_syntax::ast::Arg> = Vec::new();
+                for arg in args {
+                    match arg.name.as_ref().map(|i| i.name.as_str()) {
+                        Some("over") => over = Some(Self::axis_name_of(&arg.value)?),
+                        Some("start") => {
+                            let v = self.expr(&arg.value)?;
+                            start = Some(self.as_int(v)?);
+                        }
+                        Some("len") => {
+                            let v = self.expr(&arg.value)?;
+                            len = Some(self.as_int(v)?);
+                        }
+                        Some(_) => {
+                            self.emit_drop(handle)?;
+                            return err(
+                                "`narrow` takes `over:`, `start:`, `len:` — or positional `x.narrow(\"dim\", 0, 32)`",
+                            );
+                        }
+                        None => positional.push(arg),
+                    }
+                }
+                if !positional.is_empty() {
+                    if positional.len() != 3 || over.is_some() || start.is_some() || len.is_some() {
+                        self.emit_drop(handle)?;
+                        return err(
+                            "`narrow` takes `over:`, `start:`, `len:` — or positional `x.narrow(\"dim\", 0, 32)`",
+                        );
+                    }
+                    over = Some(Self::axis_name_of(&positional[0].value)?);
+                    let v = self.expr(&positional[1].value)?;
+                    start = Some(self.as_int(v)?);
+                    let v = self.expr(&positional[2].value)?;
+                    len = Some(self.as_int(v)?);
+                }
+                let (Some(over), Some(start), Some(len)) = (over, start, len) else {
+                    self.emit_drop(handle)?;
+                    return err("`narrow` needs its axis, start and length");
+                };
+                let ov = self
+                    .builder
+                    .build_global_string_ptr(&over, "narrowax")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let result = self.rt_call_tensor(
+                    "galva_rt_narrow",
+                    &[
+                        handle.into(),
+                        ov.as_pointer_value().into(),
+                        start.into(),
+                        len.into(),
+                    ],
+                );
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
+            _ => {
+                self.emit_drop(handle)?;
+                err(format!(
+                    "the tensor method `{name}` is not in the compiled subset yet"
+                ))
+            }
+        }
     }
 
     /// Member access on tensors — `.grad` is the one that exists so far.
@@ -1308,10 +1660,14 @@ impl<'ctx> Compiler<'ctx> {
                 };
                 let mut spec = Vec::new();
                 for entry in entries {
-                    if let ExprKind::Ident(axis) = &entry.value.kind {
+                    // `[n: 3]` names the axis explicitly; a bare `[n]` names it
+                    // after the variable giving its size — the evaluator's rule.
+                    if let Some(label) = &entry.label {
+                        spec.push((label.name.clone(), entry.value.clone()));
+                    } else if let ExprKind::Ident(axis) = &entry.value.kind {
                         spec.push((axis.clone(), entry.value.clone()));
                     } else {
-                        return err("`axes:` entries are axis names");
+                        return err("`axes:` entries are axis names — `[batch, dim]` or `[n: 3]`");
                     }
                 }
                 axes_spec = Some(spec);
@@ -1399,6 +1755,236 @@ impl<'ctx> Compiler<'ctx> {
             ],
         )
         .map(Val::Tensor)
+    }
+
+    /// Compile an axis-spec list like `[batch, dim]` or `[pixels: 784]` into
+    /// the runtime ABI pieces: names pointer, sizes array, count.
+    fn compile_axis_specs(
+        &mut self,
+        entries: &[galva_syntax::ast::ListEntry],
+    ) -> Result<
+        (
+            inkwell::values::PointerValue<'ctx>,
+            inkwell::values::PointerValue<'ctx>,
+            u64,
+        ),
+        CompileError,
+    > {
+        let mut names = Vec::new();
+        let mut sizes = Vec::new();
+        for entry in entries {
+            let name = if let Some(label) = &entry.label {
+                label.name.clone()
+            } else if let ExprKind::Ident(var) = &entry.value.kind {
+                var.clone()
+            } else {
+                return err(
+                    "axes need names — write `[batch, dim]` with variables, or `[pixels: 784]` with a label",
+                );
+            };
+            names.push(name);
+            let v = self.expr(&entry.value)?;
+            sizes.push(self.as_int(v)?);
+        }
+        let joined = names.join(",");
+        let names_ptr = self
+            .builder
+            .build_global_string_ptr(&joined, "axspec")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let array_type = self.i64().array_type(sizes.len() as u32);
+        let arr = self
+            .builder
+            .build_alloca(array_type, "axspecsizes")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        for (i, size) in sizes.iter().enumerate() {
+            let idx = self.i64().const_int(i as u64, false);
+            let ptr = unsafe {
+                self.builder
+                    .build_gep(
+                        array_type,
+                        arr,
+                        &[self.i64().const_int(0, false), idx],
+                        "axspecp",
+                    )
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+            };
+            self.builder
+                .build_store(ptr, *size)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        Ok((names_ptr.as_pointer_value(), arr, sizes.len() as u64))
+    }
+
+    /// One axis name from an argument — a bare word or a text literal, never
+    /// evaluated (the evaluator's `axis_name_of`).
+    fn axis_name_of(expr: &Expr) -> Result<String, CompileError> {
+        match &expr.kind {
+            ExprKind::Ident(name) => Ok(name.clone()),
+            ExprKind::Text(text) => Ok(text.clone()),
+            _ => err("`over:` takes an axis name, like `over: dim`"),
+        }
+    }
+
+    /// The scalar-or-tensor math builtins: `sqrt(x)`, `exp(x)`, …
+    /// Tensor argument → the tensor op; number argument → the f64 scalar form,
+    /// always a float result, exactly the evaluator's rule.
+    fn math_unary(
+        &mut self,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 1 {
+            return err(format!("`{name}` takes exactly one argument"));
+        }
+        let v = self.expr(&args[0].value)?;
+        match v {
+            Val::Tensor(handle) => {
+                let rt = format!("galva_rt_{name}");
+                let result = self.rt_call_tensor(&rt, &[handle.into()]);
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
+            Val::Int(i) => {
+                if name != "sqrt" {
+                    return err(format!(
+                        "scalar `{name}` does not exist in Galva — the math builtins beyond `sqrt` are tensor operations"
+                    ));
+                }
+                let f = self
+                    .builder
+                    .build_signed_int_to_float(i, self.context.f64_type(), "tof")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.scalar_math(name, f)
+            }
+            Val::Float(f) => {
+                if name != "sqrt" {
+                    return err(format!(
+                        "scalar `{name}` does not exist in Galva — the math builtins beyond `sqrt` are tensor operations"
+                    ));
+                }
+                self.scalar_math(name, f)
+            }
+            Val::Bool(_) => err(format!("`{name}` needs a number, not a boolean")),
+        }
+    }
+
+    fn scalar_math(&mut self, name: &str, f: FloatValue<'ctx>) -> Result<Val<'ctx>, CompileError> {
+        let rt = format!("galva_rt_{name}_f64");
+        let function = self
+            .module
+            .get_function(&rt)
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(function, &[f.into()], "scalarmath")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        match call.try_as_basic_value() {
+            either::Either::Left(inkwell::values::BasicValueEnum::FloatValue(v)) => {
+                Ok(Val::Float(v))
+            }
+            _ => err(format!("`{name}` did not return a float")),
+        }
+    }
+
+    /// The tensor vocabulary: `softmax`, `argmax`, `gather`, `crossEntropy`,
+    /// `iota`, `causalMask` — free-function forms.
+    fn tensor_vocab_call(
+        &mut self,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        // Split positional args from the `over:` axis name.
+        let mut positional = Vec::new();
+        let mut over: Option<String> = None;
+        for arg in args {
+            if arg.name.as_ref().map(|i| i.name.as_str()) == Some("over") {
+                over = Some(Self::axis_name_of(&arg.value)?);
+            } else {
+                positional.push(arg);
+            }
+        }
+        let over_ptr =
+            |me: &mut Self| -> Result<inkwell::values::PointerValue<'ctx>, CompileError> {
+                let Some(over) = &over else {
+                    return err("this operation needs its axis — `over: dim`");
+                };
+                Ok(me
+                    .builder
+                    .build_global_string_ptr(over, "axis1")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .as_pointer_value())
+            };
+        let tensor_arg = |me: &mut Self,
+                          arg: &galva_syntax::ast::Arg|
+         -> Result<PointerValue<'ctx>, CompileError> {
+            let v = me.expr(&arg.value)?;
+            me.as_tensor_handle(v)
+        };
+        match name {
+            "softmax" | "argmax" => {
+                if positional.len() != 1 {
+                    return err(format!("`{name}` takes one tensor"));
+                }
+                let x = tensor_arg(self, positional[0])?;
+                let ov = over_ptr(self)?;
+                let rt = format!("galva_rt_{name}");
+                let result = self.rt_call_tensor(&rt, &[x.into(), ov.into()]);
+                self.emit_drop(x)?;
+                result.map(Val::Tensor)
+            }
+            "gather" => {
+                if positional.len() != 2 {
+                    return err("`gather` needs a tensor and indices");
+                }
+                let x = tensor_arg(self, positional[0])?;
+                let idx = tensor_arg(self, positional[1])?;
+                let ov = over_ptr(self)?;
+                let result =
+                    self.rt_call_tensor("galva_rt_gather", &[x.into(), idx.into(), ov.into()]);
+                self.emit_drop(x)?;
+                self.emit_drop(idx)?;
+                result.map(Val::Tensor)
+            }
+            "crossEntropy" => {
+                if positional.len() != 2 {
+                    return err("`crossEntropy` needs logits and targets");
+                }
+                let a = tensor_arg(self, positional[0])?;
+                let b = tensor_arg(self, positional[1])?;
+                let result = self.rt_call_tensor("galva_rt_cross_entropy", &[a.into(), b.into()]);
+                self.emit_drop(a)?;
+                self.emit_drop(b)?;
+                result.map(Val::Tensor)
+            }
+            "iota" => {
+                if positional.len() != 1 {
+                    return err("`iota` needs a shape, like `iota([tokens])`");
+                }
+                let ExprKind::List(entries) = &positional[0].value.kind else {
+                    return err("`iota` takes a shape list, like `iota([tokens])`");
+                };
+                let (names, sizes, count) = self.compile_axis_specs(entries)?;
+                self.rt_call_tensor(
+                    "galva_rt_iota",
+                    &[
+                        names.into(),
+                        sizes.into(),
+                        self.i64().const_int(count, false).into(),
+                    ],
+                )
+                .map(Val::Tensor)
+            }
+            "causalMask" => {
+                if positional.len() != 1 {
+                    return err("`causalMask` needs a size, like `causalMask(tokens)`");
+                }
+                let v = self.expr(&positional[0].value)?;
+                let n = self.as_int(v)?;
+                self.rt_call_tensor("galva_rt_causal_mask", &[n.into()])
+                    .map(Val::Tensor)
+            }
+            _ => unreachable!("filtered by the caller"),
+        }
     }
 
     /// `dot(a, b, over: [dimIn])`, `sum(x, over: [batch, dim])` — the `over:`
@@ -1542,10 +2128,6 @@ impl<'ctx> Compiler<'ctx> {
             return err("`print` takes exactly one argument in the compiled subset");
         }
         let value = self.expr(&args[0].value)?;
-        let printf = self
-            .module
-            .get_function("printf")
-            .expect("declared in the runtime");
         if let Val::Tensor(p) = value {
             let function = self
                 .module
@@ -1559,16 +2141,14 @@ impl<'ctx> Compiler<'ctx> {
         }
         match value {
             Val::Int(v) => {
-                let format = self
-                    .builder
-                    .build_global_string_ptr("%lld\n", "fmt")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                // Through the runtime — one stdout for everything, so the
+                // order of mixed scalar/tensor prints is exact.
+                let function = self
+                    .module
+                    .get_function("galva_rt_print_i64")
+                    .expect("declared in the runtime");
                 self.builder
-                    .build_call(
-                        printf,
-                        &[format.as_pointer_value().into(), v.into()],
-                        "print",
-                    )
+                    .build_call(function, &[v.into()], "printi")
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
             }
             Val::Float(v) => {
@@ -1586,11 +2166,11 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(v) => {
                 let true_str = self
                     .builder
-                    .build_global_string_ptr("true\n", "boolt")
+                    .build_global_string_ptr("true", "boolt")
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
                 let false_str = self
                     .builder
-                    .build_global_string_ptr("false\n", "boolf")
+                    .build_global_string_ptr("false", "boolf")
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
                 let bit = self.bool_bit(v);
                 let chosen = self
@@ -1602,16 +2182,13 @@ impl<'ctx> Compiler<'ctx> {
                         "boolstr",
                     )
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
-                let format = self
-                    .builder
-                    .build_global_string_ptr("%s", "fmts")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                // Through the runtime — one stdout for everything.
+                let function = self
+                    .module
+                    .get_function("galva_rt_print_cstr")
+                    .expect("declared in the runtime");
                 self.builder
-                    .build_call(
-                        printf,
-                        &[format.as_pointer_value().into(), chosen.into()],
-                        "printb",
-                    )
+                    .build_call(function, &[chosen.into()], "printb")
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
             }
         }

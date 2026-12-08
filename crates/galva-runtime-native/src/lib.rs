@@ -302,3 +302,196 @@ export!(galva_rt_print_f64(v: c_double) -> i32 = {
     println!("{text}");
     0
 });
+
+// ---------------------------------------------------------------------------
+// the math vocabulary — M5 slice 4
+// ---------------------------------------------------------------------------
+
+macro_rules! unary {
+    ($name:ident, $method:ident) => {
+        export!($name(x: *const Handle) -> *mut Handle = {
+            let x = unsafe { read(x) };
+            match galva_tensor::ops::$method(x) {
+                Ok(t) => wrap(t),
+                Err(e) => fatal(&e.to_string()),
+            }
+        });
+    };
+}
+
+unary!(galva_rt_exp, exp);
+unary!(galva_rt_log, log);
+unary!(galva_rt_sqrt, sqrt);
+unary!(galva_rt_tanh, tanh);
+unary!(galva_rt_relu, relu);
+unary!(galva_rt_sigmoid, sigmoid);
+
+/// One axis name as a string — `over` for single-axis ops.
+fn parse_one(spec: *const c_char) -> String {
+    unsafe { CStr::from_ptr(spec) }
+        .to_str()
+        .unwrap_or_else(|_| fatal("axis name is not valid utf-8"))
+        .to_string()
+}
+
+export!(galva_rt_pow_const(x: *const Handle, exponent: c_double) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    match galva_tensor::ops::pow_const(x, exponent as f32) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_softmax(x: *const Handle, over: *const c_char) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    match galva_tensor::ops::softmax(x, &parse_one(over)) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_argmax(x: *const Handle, over: *const c_char) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    match galva_tensor::ops::argmax(x, &parse_one(over)) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_gather(x: *const Handle, indices: *const Handle, over: *const c_char) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let indices = unsafe { read(indices) };
+    match galva_tensor::ops::gather(x, indices, &parse_one(over)) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+// crossEntropy(logits, targets) — the classes axis is the one axis the logits
+// have and the targets do not, exactly the evaluator's rule.
+export!(galva_rt_cross_entropy(logits: *const Handle, targets: *const Handle) -> *mut Handle = {
+    let logits = unsafe { read(logits) };
+    let targets = unsafe { read(targets) };
+    let missing: Vec<String> = logits
+        .axes
+        .iter()
+        .filter(|a| targets.axis(&a.name).is_none())
+        .map(|a| a.name.clone())
+        .collect();
+    if missing.len() != 1 {
+        fatal("cannot tell which axis holds the class scores — the logits should have exactly one axis the targets lack");
+    }
+    match galva_tensor::ops::cross_entropy(logits, targets, &missing[0]) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+// rename — pairs come comma-joined as "from:to,from:to"; names are
+// compile-time literals in Galva source.
+export!(galva_rt_rename(x: *const Handle, spec: *const c_char) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let spec = parse_one(spec);
+    let mut pairs = Vec::new();
+    for pair in spec.split(',') {
+        let Some((from, to)) = pair.split_once(':') else {
+            fatal("rename spec is malformed — internal compiler error");
+        };
+        pairs.push((from.to_string(), to.to_string()));
+    }
+    match x.rename(&pairs) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+// split(axis, into: [heads, headDim]) — the axis name is a compile-time
+// literal, the into axes are name+size pairs like constructor axes.
+export!(galva_rt_split(x: *const Handle, axis: *const c_char, names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let into = unsafe { parse_axes(names, sizes, count) };
+    match galva_tensor::ops::split_axis(x, &parse_one(axis), into) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_narrow(x: *const Handle, over: *const c_char, start: c_longlong, len: c_longlong) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    if start < 0 || len < 0 {
+        fatal("`narrow` needs non-negative start and length");
+    }
+    match galva_tensor::ops::narrow(x, &parse_one(over), start as usize, len as usize) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_iota(names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
+    let axes = unsafe { parse_axes(names, sizes, count) };
+    if axes.len() != 1 {
+        fatal("`iota` takes exactly one axis");
+    }
+    wrap(galva_tensor::ops::iota(axes[0].clone()))
+});
+
+export!(galva_rt_causal_mask(size: c_longlong) -> *mut Handle = {
+    if size < 0 {
+        fatal("`causalMask` needs a non-negative size");
+    }
+    wrap(galva_tensor::ops::causal_mask(size as usize, size as usize))
+});
+
+// Scalar helpers — the compiled scalar forms of the math builtins and `**`.
+// Rust computes them with the same libm the interpreter uses, so results
+// match bit for bit.
+macro_rules! f64unary {
+    ($name:ident, $method:ident) => {
+        export!($name(v: c_double) -> c_double = { v.$method() });
+    };
+}
+
+f64unary!(galva_rt_sqrt_f64, sqrt);
+f64unary!(galva_rt_exp_f64, exp);
+f64unary!(galva_rt_log_f64, ln);
+f64unary!(galva_rt_tanh_f64, tanh);
+
+export!(galva_rt_sigmoid_f64(v: c_double) -> c_double = {
+    1.0 / (1.0 + (-v).exp())
+});
+
+export!(galva_rt_relu_f64(v: c_double) -> c_double = {
+    if v > 0.0 { v } else { 0.0 }
+});
+
+export!(galva_rt_pow_f64(base: c_double, exponent: c_double) -> c_double = {
+    base.powf(exponent)
+});
+
+// int ** int — the evaluator's exact rule: exponent in 0..=63, checked
+// arithmetic, overflow is an error in words.
+export!(galva_rt_powi(base: c_longlong, exponent: c_longlong) -> c_longlong = {
+    if !(0..=63).contains(&exponent) {
+        fatal(&format!("{base} ** {exponent} — a whole-number exponent must be between 0 and 63"));
+    }
+    match base.checked_pow(exponent as u32) {
+        Some(v) => v,
+        None => fatal(&format!("{base} ** {exponent} overflows a whole number")),
+    }
+});
+
+// Scalar printing — ALL output goes through Rust's stdout so tensor and
+// scalar prints never interleave across two buffers (libc printf orders
+// differently when piped).
+export!(galva_rt_print_i64(v: c_longlong) -> i32 = {
+    println!("{v}");
+    0
+});
+
+export!(galva_rt_print_cstr(text: *const c_char) -> i32 = {
+    let text = unsafe { CStr::from_ptr(text) }
+        .to_str()
+        .unwrap_or_else(|_| fatal("string is not valid utf-8"));
+    println!("{text}");
+    0
+});

@@ -325,3 +325,35 @@ fn outer_variables_survive_loop_reassignment() {
         "1000\n",
     );
 }
+
+// ---------------------------------------------------------------------------
+// The math vocabulary — M5 slice 4.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tensor_math_vocabulary() {
+    assert_output(
+        "vocabulary",
+        "dim = 4\nx = randn([dim], seed: 7)\nprint(relu(x))\nprint(sigmoid(x))\nprint(softmax(x, over: dim))\nprint(argmax(x, over: dim))\nprint(x ** 2)\nprint(sqrt(2.0))\nprint(2 ** 10)\nprint(2.0 ** 0.5)\nprint(x.narrow(\"dim\", 1, 2))\n",
+        "tensor(dim 4) [0.000, 0.000, 0.000, 0.000]\ntensor(dim 4) [0.005, 0.324, 0.427, 0.271]\ntensor(dim 4) [0.003, 0.299, 0.465, 0.232]\n2.0000\ntensor(dim 4) [27.519, 0.544, 0.087, 0.982]\n1.4142135623730951\n1024\n1.4142135623730951\ntensor(dim 2) [-0.737, -0.295]\n",
+    );
+}
+
+#[test]
+fn method_forms_compile() {
+    // x.dot / x.rename / x.split — the method-call surface of std/nn.gva.
+    assert_output(
+        "methodforms",
+        "dim = 2\ndimOut = 4\nx = randn([dim], seed: 3)\nw = randn([dim, dimOut], seed: 4)\ny = x.dot(w, over: [dim])\nprint(y)\nprint(y.rename(dimOut, out))\nprint(y.split(dimOut, into: [a: 2, b: 2]))\n",
+        "tensor(dimOut 4) [-0.796, 2.437, 3.286, 3.615]\ntensor(out 4) [-0.796, 2.437, 3.286, 3.615]\ntensor(a 2 × b 2) [-0.796, 2.437, 3.286, 3.615]\n",
+    );
+}
+
+#[test]
+fn gather_iota_causal_cross_entropy() {
+    assert_output(
+        "gathercausal",
+        "print(iota([n: 3]))\nprint(causalMask(2))\n",
+        "tensor(n 3) [0.000, 1.000, 2.000]\ntensor(tokens 2 × keys 2) [0.000, -1000000000.000, 0.000, 0.000]\n",
+    );
+}

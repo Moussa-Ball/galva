@@ -140,10 +140,14 @@ each validated by parity against the interpreter:
    the interpreter; 27/27 parity tests. Honest measurement: kernel-dominated
    training runs at rough par compiled-vs-interpreted — as ADR 0002 predicts,
    since both sides share the kernels.
-6. Next: method forms (`x.dot(...)`), the remaining tensor ops (`gather`,
-   `arrange`, `split`/`merge`, unary math), lists and strings — the surface
-   tiny-gpt needs — then the tensor IR and fusion, the slice that attacks
-   the 75%.
+6. The tensor math vocabulary compiles — **done**: unary math, softmax,
+   argmax, gather, crossEntropy, iota, causalMask, narrow, `**`, and the
+   method forms `x.dot`/`x.rename`/`x.split`/`x.narrow` — the surface
+   `std/nn.gva` is written in. 30/30 parity tests byte-exact.
+7. Next: typed user functions (today they are scalar-only — the structural
+   blocker for real programs), then lists, strings, and modules — the rest of
+   the tiny-gpt surface — then the tensor IR and fusion, the slice that
+   attacks the 75%.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.
