@@ -698,35 +698,30 @@ impl<'ctx> Compiler<'ctx> {
     /// Drop every tensor slot of the current function — end-of-scope and
     /// return paths both pass through here, so every handle dies exactly once.
     fn emit_drop_all_slots(&mut self) -> Result<(), CompileError> {
-        let tensors: Vec<PointerValue<'ctx>> = self
+        // Every reference type drops through its own runtime path — missing
+        // one is a leak on every return of a function that holds it.
+        let owned: Vec<(PointerValue<'ctx>, ScalarTy)> = self
             .slots
             .values()
-            .filter(|(_, ty)| *ty == ScalarTy::Tensor)
-            .map(|(slot, _)| *slot)
-            .collect();
-        let lists: Vec<(PointerValue<'ctx>, ScalarTy)> = self
-            .slots
-            .values()
-            .filter(|(_, ty)| ty.is_list())
+            .filter(|(_, ty)| ty.is_runtime_object())
             .map(|(slot, ty)| (*slot, *ty))
             .collect();
         let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
-        for slot in tensors {
+        for (slot, ty) in owned {
             let handle = self
                 .builder
                 .build_load(ptr_ty, slot, "scope_drop")
                 .map_err(|e| CompileError(format!("builder error: {e}")))?
                 .into_pointer_value();
-            self.emit_drop(handle)?;
-        }
-        let ptr_ty2 = self.context.ptr_type(inkwell::AddressSpace::default());
-        for (slot, ty) in lists {
-            let handle = self
-                .builder
-                .build_load(ptr_ty2, slot, "scope_lstdrop")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?
-                .into_pointer_value();
-            self.emit_drop_list(handle, ty)?;
+            if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
+                self.emit_drop(handle)?;
+            } else if ty == ScalarTy::Text {
+                self.emit_drop_str(handle)?;
+            } else if ty == ScalarTy::Object || matches!(ty, ScalarTy::LayerType(_)) {
+                self.emit_drop_obj(handle)?;
+            } else {
+                self.emit_drop_list(handle, ty)?;
+            }
         }
         Ok(())
     }
@@ -968,7 +963,8 @@ impl<'ctx> Compiler<'ctx> {
                     self.emit_drop(handle)?;
                 } else if ty == ScalarTy::Text {
                     self.emit_drop_str(handle)?;
-                } else if ty == ScalarTy::Object {
+                } else if ty == ScalarTy::Object || matches!(ty, ScalarTy::LayerType(_)) {
+                    // Layer instances are the object store underneath (ADR 0004).
                     self.emit_drop_obj(handle)?;
                 } else {
                     self.emit_drop_list(handle, ty)?;
@@ -1008,6 +1004,37 @@ impl<'ctx> Compiler<'ctx> {
             .expect("alloca can always be built");
         self.slots.insert(name.to_string(), (slot, ty));
         slot
+    }
+
+    /// A temporary alloca that is not a user variable: it never enters the
+    /// slots table, so scope-end and return-path drops never touch it. The
+    /// ownership of whatever passes through belongs to the logic that built
+    /// it — coalesce results transfer into the receiving variable exactly
+    /// once, and dropping the temporary as well would double-free.
+    fn temp_alloca(&self, name: &str, ty: ScalarTy) -> PointerValue<'ctx> {
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("inside a function");
+        let first = function.get_first_basic_block().expect("a body");
+        let builder = self.context.create_builder();
+        match first.get_first_instruction() {
+            Some(instr) => builder.position_before(&instr),
+            None => builder.position_at_end(first),
+        }
+        let llvm_ty: inkwell::types::BasicTypeEnum = match ty {
+            ScalarTy::Int | ScalarTy::Bool => self.i64().into(),
+            ScalarTy::Float => self.context.f64_type().into(),
+            _ if ty.is_runtime_object() => self
+                .context
+                .ptr_type(inkwell::AddressSpace::default())
+                .into(),
+            other => unreachable!("no storage for {other:?}"),
+        };
+        builder
+            .build_alloca(llvm_ty, name)
+            .expect("alloca can always be built")
     }
 
     fn block(&mut self, block: &Block) -> Result<(), CompileError> {
@@ -1931,9 +1958,26 @@ impl<'ctx> Compiler<'ctx> {
                             } else {
                                 None
                             }
+                        })
+                        .or_else(|| {
+                            // Inside `run`, a member that is itself a layer
+                            // instance calls the same way — composition.
+                            let (_, outer_lt) = self.layer_ctx?;
+                            let member_ty = self
+                                .layer_types
+                                .get(outer_lt)?
+                                .members
+                                .iter()
+                                .find(|(k, _)| k == name.as_str())?
+                                .1;
+                            if let ScalarTy::LayerType(lt) = member_ty {
+                                Some(lt)
+                            } else {
+                                None
+                            }
                         });
                     if let Some(lt) = callee_layer {
-                        let instance_val = self.load(name)?;
+                        let instance_val = self.load_layered(name)?;
                         let Val::LayerInstance(instance, _) = instance_val else {
                             return err("internal: layer slot did not hold an instance".to_string());
                         };
@@ -2365,7 +2409,7 @@ impl<'ctx> Compiler<'ctx> {
             .expect("inside a function");
         let null_block = self.context.append_basic_block(function, "coalesce_null");
         let merge = self.context.append_basic_block(function, "coalesce_merge");
-        let result = self.alloca("coalesce_result", ty);
+        let result = self.temp_alloca("coalesce_result", ty);
         // The left is present: it is the result. Store its handle raw.
         self.builder
             .build_store(result, ptr)
@@ -2440,7 +2484,7 @@ impl<'ctx> Compiler<'ctx> {
             .expect("inside a function");
         let eval_right = self.context.append_basic_block(function, "and_right");
         let merge = self.context.append_basic_block(function, "and_merge");
-        let result = self.alloca("and_result", ScalarTy::Int);
+        let result = self.temp_alloca("and_result", ScalarTy::Int);
         let li = self.as_bool(l)?;
         self.builder
             .build_store(result, li)
@@ -2474,7 +2518,7 @@ impl<'ctx> Compiler<'ctx> {
             .expect("inside a function");
         let eval_right = self.context.append_basic_block(function, "or_right");
         let merge = self.context.append_basic_block(function, "or_merge");
-        let result = self.alloca("or_result", ScalarTy::Int);
+        let result = self.temp_alloca("or_result", ScalarTy::Int);
         let li = self.as_bool(l)?;
         self.builder
             .build_store(result, li)
@@ -4291,7 +4335,7 @@ impl<'ctx> Compiler<'ctx> {
             .and_then(|b| b.get_parent())
             .expect("inside a function");
         self.begin_scope();
-        let idx_slot = self.alloca("repeat_idx", ScalarTy::Int);
+        let idx_slot = self.temp_alloca("repeat_idx", ScalarTy::Int);
         if let Some(scope) = self.scopes.last_mut() {
             scope.push("repeat_idx".to_string());
         }
