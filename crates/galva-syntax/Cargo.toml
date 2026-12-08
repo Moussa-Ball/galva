@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-galva-diagnostics = { path = "../galva-diagnostics" }
+galva-diagnostics = { version = "0.1.0", path = "../galva-diagnostics" }
 
 [dev-dependencies]
 insta = { version = "1", features = ["filters"] }

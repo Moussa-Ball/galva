@@ -12,8 +12,8 @@ name = "galva"
 path = "src/main.rs"
 
 [dependencies]
-galva-diagnostics = { path = "../galva-diagnostics" }
-galva-codegen-llvm = { path = "../galva-codegen-llvm" }
-galva-eval = { path = "../galva-eval" }
-galva-syntax = { path = "../galva-syntax" }
-galva-types = { path = "../galva-types" }
+galva-diagnostics = { version = "0.1.0", path = "../galva-diagnostics" }
+galva-codegen-llvm = { version = "0.1.0", path = "../galva-codegen-llvm" }
+galva-eval = { version = "0.1.0", path = "../galva-eval" }
+galva-syntax = { version = "0.1.0", path = "../galva-syntax" }
+galva-types = { version = "0.1.0", path = "../galva-types" }

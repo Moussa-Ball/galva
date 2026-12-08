@@ -9,10 +9,10 @@ repository.workspace = true
 
 [dependencies]
 either = "1"
-galva-syntax = { path = "../galva-syntax" }
+galva-syntax = { version = "0.1.0", path = "../galva-syntax" }
 inkwell = { version = "0.5", features = ["llvm18-0"] }
 llvm-sys = { version = "180", features = ["prefer-dynamic"] }
 
 
 [dev-dependencies]
-galva-runtime-native = { path = "../galva-runtime-native" }
+galva-runtime-native = { version = "0.1.0", path = "../galva-runtime-native" }

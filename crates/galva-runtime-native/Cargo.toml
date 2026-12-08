@@ -11,4 +11,4 @@ repository.workspace = true
 crate-type = ["staticlib", "cdylib"]
 
 [dependencies]
-galva-tensor = { path = "../galva-tensor" }
+galva-tensor = { version = "0.1.0", path = "../galva-tensor" }

@@ -8,6 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-galva-tensor = { path = "../galva-tensor" }
-galva-diagnostics = { path = "../galva-diagnostics" }
-galva-syntax = { path = "../galva-syntax" }
+galva-tensor = { version = "0.1.0", path = "../galva-tensor" }
+galva-diagnostics = { version = "0.1.0", path = "../galva-diagnostics" }
+galva-syntax = { version = "0.1.0", path = "../galva-syntax" }
