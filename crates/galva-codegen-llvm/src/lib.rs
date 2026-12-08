@@ -103,6 +103,9 @@ struct Compiler<'ctx> {
     functions: HashMap<String, FunctionValue<'ctx>>,
     /// Variables of the current function: name → stack slot.
     slots: HashMap<String, (PointerValue<'ctx>, ScalarTy)>,
+    /// Lexical scopes: names created in each block level, innermost last.
+    /// Mirrors the interpreter — block-created variables die with the block.
+    scopes: Vec<Vec<String>>,
 }
 
 impl<'ctx> Compiler<'ctx> {
@@ -114,6 +117,7 @@ impl<'ctx> Compiler<'ctx> {
             builder: context.create_builder(),
             functions: HashMap::new(),
             slots: HashMap::new(),
+            scopes: Vec::new(),
         }
     }
 
@@ -164,6 +168,39 @@ impl<'ctx> Compiler<'ctx> {
         let red_type = ptr.fn_type(&[ptr.into(), i8_ptr.into()], false);
         self.module.add_function("galva_rt_sum", red_type, None);
         self.module.add_function("galva_rt_mean", red_type, None);
+        self.module.add_function(
+            "galva_rt_backward",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_grad", ptr.fn_type(&[ptr.into()], false), None);
+        self.module
+            .add_function("galva_rt_detach", ptr.fn_type(&[ptr.into()], false), None);
+        self.module.add_function(
+            "galva_rt_zeros_like",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_item", f64t.fn_type(&[ptr.into()], false), None);
+        let from_data_type = ptr.fn_type(
+            &[
+                i8_ptr.into(),
+                ptr.into(),
+                i64t.into(),
+                ptr.into(),
+                i64t.into(),
+            ],
+            false,
+        );
+        self.module
+            .add_function("galva_rt_from_data", from_data_type, None);
+        self.module.add_function(
+            "galva_rt_print_f64",
+            i64t.fn_type(&[f64t.into()], false),
+            None,
+        );
     }
 
     /// Drop every tensor slot of the current function — end-of-scope and
@@ -349,6 +386,8 @@ impl<'ctx> Compiler<'ctx> {
         let entry = self.context.append_basic_block(function, "entry");
         self.builder.position_at_end(entry);
         self.slots.clear();
+        self.scopes.clear();
+        self.begin_scope();
         for (i, param) in decl.params.iter().enumerate() {
             let slot = self.alloca(&param.name.name, ScalarTy::Int);
             let value = function
@@ -380,6 +419,44 @@ impl<'ctx> Compiler<'ctx> {
             self.builder
                 .build_return(Some(&zero))
                 .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Enter a block scope — variables created inside die at `end_scope`.
+    fn begin_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    /// Leave a block scope: tensor handles of block-created variables are
+    /// dropped right here (inside the block, so loops drop every iteration),
+    /// and the names become undefined — the interpreter's exact semantics.
+    fn end_scope(&mut self) -> Result<(), CompileError> {
+        let terminated = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_terminator())
+            .is_some();
+        let created = self.scopes.pop().unwrap_or_default();
+        for name in created {
+            if let Some((slot, ScalarTy::Tensor)) = self.slots.get(&name) {
+                // A return-terminated path already dropped every slot.
+                if !terminated {
+                    let slot = *slot;
+                    let handle = self
+                        .builder
+                        .build_load(
+                            self.context.ptr_type(inkwell::AddressSpace::default()),
+                            slot,
+                            "scope_exit",
+                        )
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .into_pointer_value();
+                    self.emit_drop(handle)?;
+                }
+                // else: a return already dropped every slot on this path.
+            }
+            self.slots.remove(&name);
         }
         Ok(())
     }
@@ -456,7 +533,12 @@ impl<'ctx> Compiler<'ctx> {
                         }
                         (*slot, true)
                     }
-                    None => (self.alloca(name, ty), false),
+                    None => {
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope.push(name.clone());
+                        }
+                        (self.alloca(name, ty), false)
+                    }
                 };
                 let raw: inkwell::values::BasicValueEnum = match v {
                     Val::Int(i) | Val::Bool(i) => i.into(),
@@ -543,7 +625,9 @@ impl<'ctx> Compiler<'ctx> {
                         .build_conditional_branch(truthy, then_block, else_target)
                         .map_err(|e| CompileError(format!("builder error: {e}")))?;
                     self.builder.position_at_end(then_block);
+                    self.begin_scope();
                     self.block(body)?;
+                    self.end_scope()?;
                     self.jump_unless_terminated(merge)?;
                     if i + 1 < count {
                         self.builder.position_at_end(test_blocks[i]);
@@ -551,7 +635,9 @@ impl<'ctx> Compiler<'ctx> {
                 }
                 if let (Some(else_body), Some(else_block)) = (else_body, else_block) {
                     self.builder.position_at_end(else_block);
+                    self.begin_scope();
                     self.block(else_body)?;
+                    self.end_scope()?;
                     self.jump_unless_terminated(merge)?;
                 }
                 self.builder.position_at_end(merge);
@@ -611,7 +697,9 @@ impl<'ctx> Compiler<'ctx> {
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
 
                 self.builder.position_at_end(body_block);
+                self.begin_scope();
                 self.block(body)?;
+                self.end_scope()?;
                 let loaded = self.load(var)?;
                 let current = self.as_int(loaded)?;
                 let next = self
@@ -649,7 +737,9 @@ impl<'ctx> Compiler<'ctx> {
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
 
                 self.builder.position_at_end(body_block);
+                self.begin_scope();
                 self.block(body)?;
+                self.end_scope()?;
                 self.jump_unless_terminated(cond_block)?;
                 self.builder.position_at_end(after_block);
                 Ok(())
@@ -841,6 +931,9 @@ impl<'ctx> Compiler<'ctx> {
                     if matches!(name.as_str(), "dot" | "sum" | "mean") {
                         return self.tensor_axis_op(name, args);
                     }
+                    if name == "tensor" {
+                        return self.tensor_from_data_call(args);
+                    }
                     let mut values = Vec::new();
                     for arg in args {
                         if arg.name.is_some() {
@@ -851,8 +944,12 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     return self.call_function(name, &values).map(Val::Int);
                 }
+                if let ExprKind::Member { object, name } = &callee.kind {
+                    return self.tensor_method_call(object, &name.name, args);
+                }
                 err("only direct function calls compile for now")
             }
+            ExprKind::Member { object, name } => self.tensor_member(object, &name.name),
             other => err(format!(
                 "this expression is not in the compiled subset yet: {other:?}"
             )),
@@ -1101,6 +1198,209 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// Method calls on tensors: `loss.backward()`, `w.zerosLike()`, …
+    fn tensor_method_call(
+        &mut self,
+        object: &Expr,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let v = self.expr(object)?;
+        let handle = self.as_tensor_handle(v)?;
+        let no_args = args.is_empty();
+        let result = match (name, no_args) {
+            ("backward", true) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_backward")
+                    .expect("declared in the runtime");
+                self.builder
+                    .build_call(function, &[handle.into()], "backward")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.emit_drop(handle)?;
+                return Ok(Val::Int(self.i64().const_int(0, false)));
+            }
+            ("zerosLike", true) => self.rt_call_tensor("galva_rt_zeros_like", &[handle.into()]),
+            ("detach", true) => self.rt_call_tensor("galva_rt_detach", &[handle.into()]),
+            ("item", true) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_item")
+                    .expect("declared in the runtime");
+                let call = self
+                    .builder
+                    .build_call(function, &[handle.into()], "item")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.emit_drop(handle)?;
+                return match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::FloatValue(f)) => {
+                        Ok(Val::Float(f))
+                    }
+                    _ => err("`item` did not return a number"),
+                };
+            }
+            _ => {
+                self.emit_drop(handle)?;
+                return err(format!(
+                    "the tensor method `{name}` is not in the compiled subset yet"
+                ));
+            }
+        };
+        self.emit_drop(handle)?;
+        result.map(Val::Tensor)
+    }
+
+    /// Member access on tensors — `.grad` is the one that exists so far.
+    fn tensor_member(&mut self, object: &Expr, name: &str) -> Result<Val<'ctx>, CompileError> {
+        let v = self.expr(object)?;
+        let handle = self.as_tensor_handle(v)?;
+        match name {
+            "grad" => {
+                let result = self.rt_call_tensor("galva_rt_grad", &[handle.into()]);
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
+            _ => {
+                self.emit_drop(handle)?;
+                err(format!(
+                    "the tensor member `.{name}` is not in the compiled subset yet"
+                ))
+            }
+        }
+    }
+
+    /// `tensor([[0], [1]], axes: [batch, dimIn])` — nested lists flattened in
+    /// row-major order; axis names are the identifiers, sizes their values.
+    fn tensor_from_data_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let Some(data_arg) = args.first() else {
+            return err("`tensor` needs data and axes — `tensor([[1]], axes: [dim])`");
+        };
+        // Flatten nested lists into row-major scalar expressions.
+        fn flatten<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) -> Result<(), CompileError> {
+            match &expr.kind {
+                ExprKind::List(entries) => {
+                    for entry in entries {
+                        if entry.label.is_some() {
+                            return err("tensor data is plain nested lists — no labels");
+                        }
+                        flatten(&entry.value, out)?;
+                    }
+                    Ok(())
+                }
+                _ => {
+                    out.push(expr);
+                    Ok(())
+                }
+            }
+        }
+        let mut scalars = Vec::new();
+        flatten(&data_arg.value, &mut scalars)?;
+
+        // Axes: identifiers give both the name and the size variable.
+        let mut axes_spec: Option<Vec<(String, Expr)>> = None;
+        for arg in &args[1..] {
+            if arg.name.as_ref().map(|i| i.name.as_str()) == Some("axes") {
+                let ExprKind::List(entries) = &arg.value.kind else {
+                    return err("`axes:` takes a list of axis names");
+                };
+                let mut spec = Vec::new();
+                for entry in entries {
+                    if let ExprKind::Ident(axis) = &entry.value.kind {
+                        spec.push((axis.clone(), entry.value.clone()));
+                    } else {
+                        return err("`axes:` entries are axis names");
+                    }
+                }
+                axes_spec = Some(spec);
+            }
+        }
+        let Some(axes_spec) = axes_spec else {
+            return err("`tensor` needs `axes:` — `tensor([[1]], axes: [dim])`");
+        };
+
+        // Sizes array (i64) — reuse the constructor machinery's shape.
+        let names = axes_spec
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect::<Vec<_>>()
+            .join(",");
+        let names_ptr = self
+            .builder
+            .build_global_string_ptr(&names, "fdnames")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let count = axes_spec.len();
+        let i64arr = self.i64().array_type(count as u32);
+        let sizes_arr = self
+            .builder
+            .build_alloca(i64arr, "fdsizes")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        for (i, (_, size_expr)) in axes_spec.iter().enumerate() {
+            let v = self.expr(size_expr)?;
+            let size = self.as_int(v)?;
+            let idx = self.i64().const_int(i as u64, false);
+            let ptr = unsafe {
+                self.builder
+                    .build_gep(
+                        i64arr,
+                        sizes_arr,
+                        &[self.i64().const_int(0, false), idx],
+                        "fdsp",
+                    )
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+            };
+            self.builder
+                .build_store(ptr, size)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+
+        // Data array (f64), row-major flat.
+        let f64arr = self.context.f64_type().array_type(scalars.len() as u32);
+        let data_arr = self
+            .builder
+            .build_alloca(f64arr, "fddata")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        for (i, scalar) in scalars.iter().enumerate() {
+            let v = self.expr(scalar)?;
+            let f = match v {
+                Val::Int(iv) => self
+                    .builder
+                    .build_signed_int_to_float(iv, self.context.f64_type(), "fdv")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                Val::Float(fv) => fv,
+                _ => return err("tensor data entries must be numbers"),
+            };
+            let idx = self.i64().const_int(i as u64, false);
+            let ptr = unsafe {
+                self.builder
+                    .build_gep(
+                        f64arr,
+                        data_arr,
+                        &[self.i64().const_int(0, false), idx],
+                        "fddp",
+                    )
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+            };
+            self.builder
+                .build_store(ptr, f)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+
+        self.rt_call_tensor(
+            "galva_rt_from_data",
+            &[
+                names_ptr.as_pointer_value().into(),
+                sizes_arr.into(),
+                self.i64().const_int(count as u64, false).into(),
+                data_arr.into(),
+                self.i64().const_int(scalars.len() as u64, false).into(),
+            ],
+        )
+        .map(Val::Tensor)
+    }
+
     /// `dot(a, b, over: [dimIn])`, `sum(x, over: [batch, dim])` — the `over:`
     /// names are axis positions, never evaluated (SPEC §6.1).
     fn tensor_axis_op(
@@ -1272,18 +1572,14 @@ impl<'ctx> Compiler<'ctx> {
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
             }
             Val::Float(v) => {
-                // `%g` matches Rust's Display for everyday magnitudes — shortest
-                // round-trip form, trailing zeros stripped (`1`, `1.5`).
-                let format = self
-                    .builder
-                    .build_global_string_ptr("%g\n", "fmtf")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                // Through the runtime: Rust's Display, shortest round-trip —
+                // printf's %g cannot match it on every value.
+                let function = self
+                    .module
+                    .get_function("galva_rt_print_f64")
+                    .expect("declared in the runtime");
                 self.builder
-                    .build_call(
-                        printf,
-                        &[format.as_pointer_value().into(), v.into()],
-                        "printf",
-                    )
+                    .build_call(function, &[v.into()], "printf64")
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
             }
             Val::Tensor(_) => unreachable!("tensors are handled before this match"),

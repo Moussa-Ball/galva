@@ -135,8 +135,15 @@ each validated by parity against the interpreter:
 4. Tensor values in compiled programs — **done**: constructors, arithmetic,
    scalar mixing, print parity, correct ownership (no leaks in loops), the
    runtime statically linked into every executable. 22/22 parity tests.
-5. Next: `dot`/contractions and reductions in compiled programs, then autodiff
-   (`backward`), then the tensor IR and fusion — the slices that attack the 75%.
+5. Autodiff compiles — **done**: backward/grad/detach in compiled programs,
+   a compiled regression converges byte-identically; lexical scoping matches
+   the interpreter; 27/27 parity tests. Honest measurement: kernel-dominated
+   training runs at rough par compiled-vs-interpreted — as ADR 0002 predicts,
+   since both sides share the kernels.
+6. Next: method forms (`x.dot(...)`), the remaining tensor ops (`gather`,
+   `arrange`, `split`/`merge`, unary math), lists and strings — the surface
+   tiny-gpt needs — then the tensor IR and fusion, the slice that attacks
+   the 75%.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.

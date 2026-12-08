@@ -20,7 +20,7 @@ fn assert_output(name: &str, source: &str, expected: &str) {
         .and_then(|crates| crates.parent())
         .expect("the crate lives in <workspace>/crates/galva-codegen-llvm")
         .to_path_buf();
-    let runtime = ["target/debug", "target/release"]
+    let runtime = ["target/release", "target/debug"]
         .iter()
         .map(|t| workspace.join(t).join("libgalva_runtime_native.a"))
         .find(|p| p.exists());
@@ -287,5 +287,41 @@ fn tensor_reductions() {
         "tensorreduce",
         "a = randn([batch: 2, dimIn: 3], seed: 7)\nw = randn([dimIn: 3, dim: 4], seed: 8)\ny = dot(a, w, over: [dimIn])\nprint(sum(y, over: [dim]))\nprint(mean(y, over: [batch, dim]))\n",
         "tensor(batch 2) [20.263, 3.744]\n3.0010\n",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Autodiff and scoping — M5 slice 3.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn compiled_learning_converges() {
+    // The slice-3 proof: a compiled program trains — forward, backward,
+    // descent with detach — and converges to y = 2x + 1 exactly.
+    assert_output(
+        "learning",
+        "batch = 4\ndimIn = 1\ndim = 1\ninputs = tensor([[0], [1], [2], [3]], axes: [batch, dimIn])\ntargets = tensor([[1], [3], [5], [7]], axes: [batch, dim])\nw = zeros([dimIn: 1, dim: 1])\nb = zeros([dim: 1])\nfor step in 1..200 {\n  pred = dot(inputs, w, over: [dimIn]) + b\n  diff = pred - targets\n  sq = diff * diff\n  loss = mean(sq, over: [batch, dim])\n  loss.backward()\n  w = (w.detach() - w.grad * 0.1).detach()\n  b = (b.detach() - b.grad * 0.1).detach()\n}\npred = dot(inputs, w, over: [dimIn]) + b\ndiff = pred - targets\nsq = diff * diff\nfinalLoss = mean(sq, over: [batch, dim])\nprint(finalLoss)\nprint(w)\nprint(b)\n",
+        "0.0000\n2.0000\n1.0000\n",
+    );
+}
+
+#[test]
+fn block_scoping_matches_the_interpreter() {
+    // Variables created in a block die with it — a compile error, exactly
+    // like the interpreter's E0300.
+    let parsed = galva_syntax::parser::parse_str("for i in 0..2 {\n  y = 9\n}\nprint(y)\n");
+    assert!(!parsed.diagnostics.has_errors());
+    let Err(err) = galva_codegen_llvm::compile_to_ir(&parsed.program) else {
+        panic!("using a block-created variable after the block must not compile");
+    };
+    assert!(err.to_string().contains("is not defined"), "got: {err}");
+}
+
+#[test]
+fn outer_variables_survive_loop_reassignment() {
+    assert_output(
+        "loopcarried",
+        "x = 1\nfor i in 0..3 {\n  x = x * 10\n}\nprint(x)\n",
+        "1000\n",
     );
 }

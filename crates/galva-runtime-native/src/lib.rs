@@ -221,3 +221,84 @@ export!(galva_rt_mean(x: *const Handle, spec: *const c_char) -> *mut Handle = {
         Err(e) => fatal(&e.to_string()),
     }
 });
+
+// ---------------------------------------------------------------------------
+// autodiff and data — M5 slice 3
+// ---------------------------------------------------------------------------
+
+export!(galva_rt_backward(loss: *const Handle) -> i32 = {
+    let loss = unsafe { read(loss) };
+    match galva_tensor::backward(loss) {
+        Ok(()) => 0,
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_grad(x: *const Handle) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let borrowed = x.grad.borrow();
+    match borrowed.as_ref() {
+        Some(g) => {
+            let axes = g.axes.clone();
+            let data = g.data.clone();
+            drop(borrowed);
+            match Tensor::from_data(axes, data) {
+                Ok(t) => wrap(t),
+                Err(e) => fatal(&e.to_string()),
+            }
+        }
+        None => fatal("`.grad` — this tensor has no gradient; backward writes grads on the leaves the loss actually used"),
+    }
+});
+
+export!(galva_rt_detach(x: *const Handle) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    // A leaf copy: the value without the history — the evaluator's exact semantics.
+    match Tensor::from_data(x.axes.clone(), x.data.clone()) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_zeros_like(x: *const Handle) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    wrap(Tensor::zeros(x.axes.clone()))
+});
+
+export!(galva_rt_item(x: *const Handle) -> c_double = {
+    let x = unsafe { read(x) };
+    if x.data.len() != 1 {
+        fatal("`.item()` needs a single number — this tensor has more");
+    }
+    x.data[0] as c_double
+});
+
+// `tensor(data, axes:)` — flat row-major data plus the axes spec.
+export!(galva_rt_from_data(names: *const c_char, sizes: *const c_longlong, count: usize, data: *const c_double, len: usize) -> *mut Handle = {
+    let axes = unsafe { parse_axes(names, sizes, count) };
+    let expect: usize = axes.iter().map(|a| a.size).product();
+    if expect != len {
+        fatal(&format!(
+            "the axes describe {expect} values but {len} were given"
+        ));
+    }
+    let raw: Vec<f32> = unsafe { std::slice::from_raw_parts(data, len) }
+        .iter()
+        .map(|v| *v as f32)
+        .collect();
+    match Tensor::from_data(axes, raw) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+// Print an f64 with Rust's own Display formatting — shortest round-trip,
+// exactly what the interpreter prints.
+export!(galva_rt_print_f64(v: c_double) -> i32 = {
+    let mut text = format!("{v}");
+    if text == "-0" {
+        text = "0".to_string();
+    }
+    println!("{text}");
+    0
+});

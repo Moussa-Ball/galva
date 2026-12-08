@@ -37,6 +37,14 @@ scalar microbenchmark; the tensor workloads that dominate real programs are
 the next slices, and the 7.6%-dispatch measurement in ADR 0002 means compile
 alone will not reproduce this ratio there — fusion will be the prize.
 
+Compiled training measurement of record (linear regression, 2000 descent
+steps, release runtime, dev machine): compiled 0.03 s, interpreter 0.05 s —
+**roughly par**, the ADR-0002 prediction confirmed in practice: both sides
+run the same `galva-tensor` kernels, so compilation alone does not accelerate
+kernel-dominated training. Fusion is the prize; it has not been claimed yet.
+(Trap documented: linking the debug runtime makes compiled programs ~7x
+slower than the interpreter — always measure against the release runtime.)
+
 Negative result of record: in-place autodiff accumulation (mutating the
 adjoint tensor when uniquely owned) measured **~20% slower**, not faster —
 interleaved A/B, 4.8 s vs 5.8 s on the standing workload. Reverted unmerged;

@@ -91,15 +91,28 @@ fn build(args: &[String]) -> ExitCode {
     // The tensor runtime is a static library built with the workspace —
     // linking it in makes compiled programs self-contained. It lives next to
     // the galva binary in the target directory.
+    // Prefer the release runtime — the kernels inside do the numeric work,
+    // and debug kernels are an order of magnitude slower. Fall back to
+    // whatever the target directory offers.
     let runtime = std::env::var("GALVA_RUNTIME_NATIVE")
         .map(std::path::PathBuf::from)
         .ok()
         .filter(|p| p.exists())
         .or_else(|| {
             std::env::current_exe().ok().and_then(|exe| {
-                exe.parent()
-                    .map(|dir| dir.join("libgalva_runtime_native.a"))
-                    .filter(|p| p.exists())
+                exe.parent().and_then(|dir| {
+                    let beside = dir.join("libgalva_runtime_native.a");
+                    if beside.exists() {
+                        return Some(beside);
+                    }
+                    let target = dir.parent()?.join(if dir.ends_with("debug") {
+                        "release"
+                    } else {
+                        "debug"
+                    });
+                    let alt = target.join("libgalva_runtime_native.a");
+                    alt.exists().then_some(alt)
+                })
             })
         });
     let mut command = std::process::Command::new("cc");
