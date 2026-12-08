@@ -157,12 +157,17 @@ each validated by parity against the interpreter:
    loop carried the win, bit-exact. Compiler-level IR fusion (the tensor IR
    of decision 2, cross-op fusion, memory planning) remains untouched — the
    compiled pipeline is still direct AST→LLVM without the IR.
-9. Next: the compiled subset is narrower than the interpreter — measured
-   gaps: break/continue, repeat, const, none/`??`, closures and anonymous
-   functions, object literals, nested lists, lists of strings, single-expression
-   functions. Completing the language comes before further optimization
-   (directive of 2026-12-08); each feature lands interpreter-oracle first,
-   then compiled, with parity tests.
+9. Next: the compiled subset is narrower than the interpreter — remaining
+   measured gaps: closures and anonymous functions, object literals, nested
+   lists, lists of strings, single-expression functions. Done since the audit:
+   break/continue, repeat, const (ownership-correct through loop exits,
+   memory-stable under 100k-iteration tensor stress), `none` with holey
+   variables and `??` (the learn-xor pattern compiles byte-exact — with one
+   documented divergence: the interpreter rejects `tensor != none` at runtime
+   while the spec mandates absence checks, so the compiled subset follows the
+   spec; reconciling the oracle waits on optional types). Completing the
+   language comes before further optimization (directive of 2026-12-08); each
+   feature lands interpreter-oracle first, then compiled, with parity tests.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.

@@ -615,3 +615,32 @@ fn continue_skips_to_next_iteration_with_tensors() {
         "4\n",
     );
 }
+
+#[test]
+fn none_literal_and_comparison() {
+    assert_output(
+        "nonelit",
+        "print(none)\nfound = none\nif found == none { print(\"is none\") }\nif found != none { print(\"present\") }\n",
+        "none\nis none\n",
+    );
+}
+
+#[test]
+fn holey_text_variable_and_coalesce() {
+    assert_output(
+        "holeytext",
+        "name = none\nname = \"galva\"\nprint(name)\nfallback = name ?? \"default\"\nprint(fallback)\n",
+        "galva\ngalva\n",
+    );
+}
+
+#[test]
+fn holey_tensor_filled_in_a_loop() {
+    // The learn-xor pattern: declared as none, filled with a tensor inside
+    // the training loop, printed after — ownership crosses the loop boundary.
+    assert_output(
+        "holeytensor",
+        "lossBefore = none\nfor step in 0..10 {\n  loss = randn([a: 2, b: 2], seed: step) * 2.0\n  if step == 0 { lossBefore = loss }\n}\nprint(lossBefore)\n",
+        "tensor(a 2 × b 2) [10.491, 1.934, 2.216, 0.288]\n",
+    );
+}

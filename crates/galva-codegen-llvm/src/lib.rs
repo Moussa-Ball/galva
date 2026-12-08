@@ -35,6 +35,9 @@ enum ScalarTy {
     /// A reference-counted object — the compile-time shape (key types) is
     /// tracked per value in the compiler's shape registry (M5 slice 7).
     Object,
+    /// The pending type of a holey variable (`x = none` before its first
+    /// value assignment) — a pointer-width slot holding null until resolved.
+    NoneTy,
 }
 
 impl ScalarTy {
@@ -74,7 +77,10 @@ impl ScalarTy {
     /// Whether the handle passes through the runtime's drop with ownership —
     /// tensors and every list are reference-counted runtime objects.
     fn is_runtime_object(self) -> bool {
-        matches!(self, ScalarTy::Tensor | ScalarTy::Text | ScalarTy::Object) || self.is_list()
+        matches!(
+            self,
+            ScalarTy::Tensor | ScalarTy::Text | ScalarTy::Object | ScalarTy::NoneTy
+        ) || self.is_list()
     }
 }
 
@@ -96,6 +102,12 @@ enum Val<'ctx> {
     /// An owned object handle — the usize indexes the compiler's shape
     /// registry (which keys exist, with which types).
     Object(PointerValue<'ctx>, usize),
+    /// The `none` literal — no payload, no ownership.
+    NoneLit,
+    /// The loaded handle of a holey variable whose type is not yet resolved
+    /// at this point in the compilation — possibly null at runtime. Owned
+    /// like any handle (load clones).
+    Holey(PointerValue<'ctx>),
 }
 
 /// A construct outside the compiled subset — reported with what is missing.
@@ -774,7 +786,9 @@ impl<'ctx> Compiler<'ctx> {
                     )
                     .map_err(|e| CompileError(format!("builder error: {e}")))?
                     .into_pointer_value();
-                if ty == ScalarTy::Tensor {
+                if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
+                    // NoneTy slots at scope end are virtually always null
+                    // (never resolved) — the runtime guards null drops.
                     self.emit_drop(handle)?;
                 } else if ty == ScalarTy::Text {
                     self.emit_drop_str(handle)?;
@@ -853,6 +867,12 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(_, lty) => lty,
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
+                    Val::NoneLit => ScalarTy::NoneTy,
+                    Val::Holey(_) => {
+                        return err(
+                            "copying a variable that is still none everywhere — assign it a value first",
+                        );
+                    }
                 };
                 // `preexisting` distinguishes reassignment from first assignment:
                 // only a reassignment drops the slot's previous tensor handle —
@@ -879,6 +899,23 @@ impl<'ctx> Compiler<'ctx> {
                     && *existing != ScalarTy::ListEmpty
                 {
                     ty = *existing;
+                }
+                // Holey resolution: a variable born as `none` takes the type
+                // of its first real value — runtime objects only, because the
+                // slot is pointer-width and null-initalized.
+                if ty != ScalarTy::NoneTy
+                    && let Some((slot, existing)) = self.slots.get(name).copied()
+                    && existing == ScalarTy::NoneTy
+                {
+                    if !ty.is_runtime_object() {
+                        return err(format!(
+                            "`{name}` was born none — it can only become a tensor, text, list or object in the compiled subset"
+                        ));
+                    }
+                    self.slots.insert(name.clone(), (slot, ty));
+                    if self.globals.contains_key(name) {
+                        self.globals.insert(name.clone(), (slot, ty));
+                    }
                 }
                 let (slot, preexisting) = match self.slots.get(name) {
                     Some((slot, existing)) => {
@@ -927,6 +964,12 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(p, _) => p.into(),
                     Val::Text(p) => p.into(),
                     Val::Object(p, _) => p.into(),
+                    Val::Holey(p) => p.into(),
+                    Val::NoneLit => self
+                        .context
+                        .ptr_type(inkwell::AddressSpace::default())
+                        .const_null()
+                        .into(),
                 };
                 // Reassignment: the slot's previous runtime-object handle is
                 // dropped — the ownership discipline that keeps loops flat.
@@ -942,7 +985,9 @@ impl<'ctx> Compiler<'ctx> {
                         )
                         .map_err(|e| CompileError(format!("builder error: {e}")))?
                         .into_pointer_value();
-                    if ty == ScalarTy::Tensor {
+                    if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
+                        // NoneTy here is always none-over-pending: the handle
+                        // is certainly null and the runtime drop guards null.
                         self.emit_drop(old)?;
                     } else if ty == ScalarTy::Text {
                         self.emit_drop_str(old)?;
@@ -969,6 +1014,12 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(_, lty) => lty,
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
+                    Val::NoneLit => ScalarTy::NoneTy,
+                    Val::Holey(_) => {
+                        return err(
+                            "a none-born variable cannot be copied before it holds a value",
+                        );
+                    }
                 };
                 let at_top_level = self.compiling.is_empty() && self.scopes.is_empty();
                 if at_top_level {
@@ -978,9 +1029,16 @@ impl<'ctx> Compiler<'ctx> {
                     let raw: inkwell::values::BasicValueEnum = match v {
                         Val::Int(i) | Val::Bool(i) => i.into(),
                         Val::Float(f) => f.into(),
-                        Val::Tensor(p) | Val::List(p, _) | Val::Text(p) | Val::Object(p, _) => {
-                            p.into()
-                        }
+                        Val::Tensor(p)
+                        | Val::List(p, _)
+                        | Val::Text(p)
+                        | Val::Object(p, _)
+                        | Val::Holey(p) => p.into(),
+                        Val::NoneLit => self
+                            .context
+                            .ptr_type(inkwell::AddressSpace::default())
+                            .const_null()
+                            .into(),
                     };
                     self.builder
                         .build_store(gslot, raw)
@@ -997,9 +1055,16 @@ impl<'ctx> Compiler<'ctx> {
                     let raw: inkwell::values::BasicValueEnum = match v {
                         Val::Int(i) | Val::Bool(i) => i.into(),
                         Val::Float(f) => f.into(),
-                        Val::Tensor(p) | Val::List(p, _) | Val::Text(p) | Val::Object(p, _) => {
-                            p.into()
-                        }
+                        Val::Tensor(p)
+                        | Val::List(p, _)
+                        | Val::Text(p)
+                        | Val::Object(p, _)
+                        | Val::Holey(p) => p.into(),
+                        Val::NoneLit => self
+                            .context
+                            .ptr_type(inkwell::AddressSpace::default())
+                            .const_null()
+                            .into(),
                     };
                     self.builder
                         .build_store(slot, raw)
@@ -1027,6 +1092,12 @@ impl<'ctx> Compiler<'ctx> {
                             Val::List(_, lty) => lty,
                             Val::Text(_) => ScalarTy::Text,
                             Val::Object(_, _) => ScalarTy::Object,
+                            Val::NoneLit => ScalarTy::NoneTy,
+                            Val::Holey(_) => {
+                                return err(
+                                    "copying a variable that is still none everywhere — assign it a value first",
+                                );
+                            }
                         };
                         self.record_return_type(ty)?;
                         self.marshal_out(v)?
@@ -1179,7 +1250,7 @@ impl<'ctx> Compiler<'ctx> {
                 .build_load(ptr_ty, slot, "loop_exit_drop")
                 .map_err(|e| CompileError(format!("builder error: {e}")))?
                 .into_pointer_value();
-            if ty == ScalarTy::Tensor {
+            if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
                 self.emit_drop(handle)?;
             } else if ty == ScalarTy::Text {
                 self.emit_drop_str(handle)?;
@@ -1309,6 +1380,14 @@ impl<'ctx> Compiler<'ctx> {
                     name,
                 )
                 .map(|v| Val::List(v.into_pointer_value(), *ty)),
+            ScalarTy::NoneTy => self
+                .builder
+                .build_load(
+                    self.context.ptr_type(inkwell::AddressSpace::default()),
+                    *slot,
+                    name,
+                )
+                .map(|v| Val::Holey(v.into_pointer_value())),
             other => unreachable!("no load for {other:?}"),
         };
         // Loading a tensor clones its handle — every compiled value owns its
@@ -1341,6 +1420,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(_, _) => err("expected an integer here, found a list"),
             Val::Text(_) => err("expected an integer here, found a string"),
             Val::Object(_, _) => err("expected an integer here, found an object"),
+            Val::NoneLit | Val::Holey(_) => err("expected an integer here, found none"),
         }
     }
 
@@ -1367,6 +1447,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::Object(_, _) => err(
                 "expected true or false here, but found an object — Galva does not guess truthiness",
             ),
+            Val::NoneLit | Val::Holey(_) => {
+                err("expected true or false here, but found none — Galva does not guess truthiness")
+            }
         }
     }
 
@@ -1418,6 +1501,10 @@ impl<'ctx> Compiler<'ctx> {
                         .build_float_neg(f, "neg")
                         .map(Val::Float)
                         .map_err(|e| CompileError(format!("builder error: {e}"))),
+                    (UnOp::Neg, Val::NoneLit | Val::Holey(_)) => err("cannot negate none"),
+                    (UnOp::Not, Val::NoneLit | Val::Holey(_)) => {
+                        err("`not` needs true or false — found none")
+                    }
                     (UnOp::Not, Val::Bool(b)) => {
                         let truthy = self.bool_bit(b);
                         let flipped = self
@@ -1453,6 +1540,7 @@ impl<'ctx> Compiler<'ctx> {
                 match op {
                     BinOp::And => return self.lazy_and(left, right).map(Val::Bool),
                     BinOp::Or => return self.lazy_or(left, right).map(Val::Bool),
+                    BinOp::NullCoalesce => return self.null_coalesce(left, right),
                     BinOp::Pipe => {
                         if let ExprKind::Ident(name) = &right.kind {
                             let arg = self.expr(left)?;
@@ -1526,6 +1614,7 @@ impl<'ctx> Compiler<'ctx> {
             ExprKind::List(entries) => self.list_literal(entries),
             ExprKind::Index { object, indices } => self.list_index(object, indices),
             ExprKind::Repeat { count, var, body } => self.compile_repeat(count, var, body),
+            ExprKind::NoneLit => Ok(Val::NoneLit),
             other => err(format!(
                 "this expression is not in the compiled subset yet: {other:?}"
             )),
@@ -1599,6 +1688,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(_, _) => err("a list cannot become a tensor"),
             Val::Text(_) => err("a string cannot become a tensor"),
             Val::Object(_, _) => err("an object cannot become a tensor"),
+            Val::NoneLit | Val::Holey(_) => err("none cannot become a tensor"),
         }
     }
 
@@ -1610,6 +1700,16 @@ impl<'ctx> Compiler<'ctx> {
         l: Val<'ctx>,
         r: Val<'ctx>,
     ) -> Result<Val<'ctx>, CompileError> {
+        // Equality involving `none` intercepts before any typed dispatch —
+        // the oracle's rule: none equals none and nothing else.
+        if matches!(op, BinOp::Eq | BinOp::NotEq)
+            && (matches!(l, Val::NoneLit | Val::Holey(_))
+                || matches!(r, Val::NoneLit | Val::Holey(_)))
+        {
+            return self
+                .eq_with_none(matches!(op, BinOp::Eq), l, r)
+                .map(Val::Bool);
+        }
         match (l, r) {
             (Val::Int(li), Val::Int(ri)) => self.int_binary(op, li, ri),
             (Val::Float(lf), Val::Float(rf)) => self.float_binary(op, lf, rf),
@@ -1739,6 +1839,93 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// `x == none` / `x != none` — the oracle's exact rule: none equals none
+    /// and nothing else. For a runtime object the test is a null check on its
+    /// handle — owned handles are consumed here like any binary operand.
+    fn eq_with_none(
+        &mut self,
+        is_eq: bool,
+        l: Val<'ctx>,
+        r: Val<'ctx>,
+    ) -> Result<IntValue<'ctx>, CompileError> {
+        let constant = |bit: bool| Ok(self.i64().const_int(bit as u64, false));
+        let ptr_of = |v: &Val<'ctx>| match v {
+            Val::Holey(p) | Val::Tensor(p) | Val::Text(p) | Val::Object(p, _) | Val::List(p, _) => {
+                Some(*p)
+            }
+            _ => None,
+        };
+        match (l, r) {
+            (Val::NoneLit, Val::NoneLit) => constant(is_eq),
+            (Val::Holey(_), Val::Holey(_)) => {
+                err("comparing two still-unresolved variables is not in the compiled subset yet")
+            }
+            (Val::NoneLit, other) | (other, Val::NoneLit)
+                if matches!(other, Val::Int(_) | Val::Float(_) | Val::Bool(_)) =>
+            {
+                // A scalar is never none — a constant answer, exactly the oracle.
+                constant(!is_eq)
+            }
+            (Val::NoneLit, other) | (other, Val::NoneLit) if ptr_of(&other).is_some() => {
+                let p = ptr_of(&other).expect("checked above");
+                let is_null = self
+                    .builder
+                    .build_is_null(p, "isnone")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let bit = if is_eq {
+                    is_null
+                } else {
+                    self.builder
+                        .build_not(is_null, "notnone")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                };
+                // Consumption — the compared handle dies here like any operand.
+                self.drop_value(other)?;
+                self.builder
+                    .build_int_z_extend(bit, self.i64(), "nonecmp")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))
+            }
+            (Val::Holey(p), other) | (other, Val::Holey(p)) if ptr_of(&other).is_some() => {
+                // A holey variable against a present object: equal only if both
+                // are none — impossible for the object — so compare the holey
+                // against null on both sides: they are equal exactly when the
+                // holey is null AND the object is none — the object never is,
+                // unless it is itself a null holey-like handle. The honest
+                // runtime semantics: null equality of the two pointers when
+                // both sides can be absent.
+                let q = ptr_of(&other).expect("checked above");
+                let lnull = self
+                    .builder
+                    .build_is_null(p, "lnull")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let rnull = self
+                    .builder
+                    .build_is_null(q, "rnull")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let both_null = self
+                    .builder
+                    .build_and(lnull, rnull, "bothnull")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let bit = if is_eq {
+                    both_null
+                } else {
+                    self.builder
+                        .build_not(both_null, "notboth")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                };
+                self.drop_value(other)?;
+                self.builder
+                    .build_int_z_extend(bit, self.i64(), "holeycmp")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))
+            }
+            (l, r) => {
+                self.drop_value(l)?;
+                self.drop_value(r)?;
+                err("this comparison with none is not in the compiled subset yet")
+            }
+        }
+    }
+
     fn compare(
         &self,
         predicate: IntPredicate,
@@ -1752,6 +1939,109 @@ impl<'ctx> Compiler<'ctx> {
         self.builder
             .build_int_z_extend(cmp, self.i64(), "cmp64")
             .map_err(|e| CompileError(format!("builder error: {e}")))
+    }
+
+    /// `x ?? y` — the oracle's exact semantics: the right side is evaluated
+    /// only when the left is `none` at runtime. Ownership is clean by
+    /// construction: exactly one side becomes the result and the other is
+    /// never evaluated, so nothing is dropped here.
+    fn null_coalesce(&mut self, left: &Expr, right: &Expr) -> Result<Val<'ctx>, CompileError> {
+        let l = self.expr(left)?;
+        // A definitely-present left never evaluates the right — constant
+        // folding, not a compilation of both sides.
+        let ptr = match l {
+            Val::Holey(_) => {
+                // A holey load is a borrow without a clone — handing it to the
+                // result would double-free. Once the variable holds a concrete
+                // type its loads clone and coalescing is sound.
+                return err(
+                    "`??` on a variable that is still none everywhere — assign it a value first",
+                );
+            }
+            Val::Tensor(p) | Val::Text(p) | Val::Object(p, _) => p,
+            Val::List(p, _) => p,
+            Val::NoneLit => return self.expr(right),
+            other => return Ok(other),
+        };
+        let ty = match l {
+            Val::Holey(_) => ScalarTy::NoneTy,
+            Val::Tensor(_) => ScalarTy::Tensor,
+            Val::Text(_) => ScalarTy::Text,
+            Val::Object(_, _) => ScalarTy::Object,
+            Val::List(_, lty) => lty,
+            _ => unreachable!(),
+        };
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("inside a function");
+        let null_block = self.context.append_basic_block(function, "coalesce_null");
+        let merge = self.context.append_basic_block(function, "coalesce_merge");
+        let result = self.alloca("coalesce_result", ty);
+        // The left is present: it is the result. Store its handle raw.
+        self.builder
+            .build_store(result, ptr)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let is_null = self
+            .builder
+            .build_is_null(ptr, "coalesce_is_null")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_conditional_branch(is_null, null_block, merge)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(null_block);
+        // The left was null — its handle owns nothing, so evaluating the
+        // right and taking over its handle is the whole story.
+        self.drop_value(l)?;
+        let r = self.expr(right)?;
+        let rty = match r {
+            Val::Tensor(_) => ScalarTy::Tensor,
+            Val::Text(_) => ScalarTy::Text,
+            Val::Object(_, _) => ScalarTy::Object,
+            Val::List(_, lty) => lty,
+            Val::Holey(_) => ScalarTy::NoneTy,
+            _ => {
+                self.drop_value(r)?;
+                return err("`??` needs two runtime objects or none on both sides for now");
+            }
+        };
+        if ty != ScalarTy::NoneTy && rty != ty {
+            self.drop_value(r)?;
+            return err("`??` arms must have the same type in the compiled subset");
+        }
+        let rptr = match r {
+            Val::Tensor(p) | Val::Text(p) | Val::Holey(p) | Val::Object(p, _) | Val::List(p, _) => {
+                p
+            }
+            _ => unreachable!(),
+        };
+        self.builder
+            .build_store(result, rptr)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_unconditional_branch(merge)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(merge);
+        let merged = self
+            .builder
+            .build_load(
+                self.context.ptr_type(inkwell::AddressSpace::default()),
+                result,
+                "coalesce_value",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_pointer_value();
+        let out_ty = if ty == ScalarTy::NoneTy { rty } else { ty };
+        Ok(match out_ty {
+            ScalarTy::Tensor => Val::Tensor(merged),
+            ScalarTy::Text => Val::Text(merged),
+            ScalarTy::Object => Val::Object(merged, 0),
+            lty if lty.is_list() => Val::List(merged, lty),
+            _ => Val::Holey(merged),
+        })
     }
 
     fn lazy_and(&mut self, left: &Expr, right: &Expr) -> Result<IntValue<'ctx>, CompileError> {
@@ -1840,6 +2130,11 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_ptr_to_int(p, self.i64(), "mt")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
+            Val::Holey(p) => self
+                .builder
+                .build_ptr_to_int(p, self.i64(), "mh")
+                .map_err(|e| CompileError(format!("builder error: {e}"))),
+            Val::NoneLit => Ok(self.i64().const_zero()),
             Val::List(p, _) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ml")
@@ -1937,6 +2232,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::List(_, lty) => *lty,
                 Val::Text(_) => ScalarTy::Text,
                 Val::Object(_, _) => ScalarTy::Object,
+                Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
             })
             .collect();
         let key = (name.to_string(), types.clone());
@@ -2095,6 +2391,7 @@ impl<'ctx> Compiler<'ctx> {
                     ScalarTy::ListEmpty => "E",
                     ScalarTy::Text => "s",
                     ScalarTy::Object => "o",
+                    ScalarTy::NoneTy => "n",
                 })
                 .collect::<String>()
         );
@@ -2133,6 +2430,12 @@ impl<'ctx> Compiler<'ctx> {
                 Val::List(v, _) => v.into(),
                 Val::Text(v) => v.into(),
                 Val::Object(v, _) => v.into(),
+                Val::Holey(v) => v.into(),
+                Val::NoneLit => self
+                    .context
+                    .ptr_type(inkwell::AddressSpace::default())
+                    .const_null()
+                    .into(),
             };
             self.builder
                 .build_store(slot, stored)
@@ -2154,6 +2457,8 @@ impl<'ctx> Compiler<'ctx> {
                 Val::List(_, lty) => lty,
                 Val::Text(_) => ScalarTy::Text,
                 Val::Object(_, _) => ScalarTy::Object,
+                Val::NoneLit => ScalarTy::NoneTy,
+                Val::Holey(_) => ScalarTy::NoneTy,
             };
             let slot = self.alloca(&param.name.name, ty);
             let stored: inkwell::values::BasicValueEnum = match v {
@@ -2163,6 +2468,12 @@ impl<'ctx> Compiler<'ctx> {
                 Val::List(x, _) => x.into(),
                 Val::Text(x) => x.into(),
                 Val::Object(x, _) => x.into(),
+                Val::Holey(x) => x.into(),
+                Val::NoneLit => self
+                    .context
+                    .ptr_type(inkwell::AddressSpace::default())
+                    .const_null()
+                    .into(),
             };
             self.builder
                 .build_store(slot, stored)
@@ -2668,7 +2979,11 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Int(x) | Val::Bool(x) => x.into(),
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
-                Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
+                Val::List(_, _)
+                | Val::Text(_)
+                | Val::Object(_, _)
+                | Val::NoneLit
+                | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
                     return err(
                         "lists of lists, strings or objects are not in the compiled subset",
@@ -2995,7 +3310,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Int(x) | Val::Bool(x) => x.into(),
             Val::Float(x) => x.into(),
             Val::Tensor(x) => x.into(),
-            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
+            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                 self.emit_drop_list(list, lty)?;
                 return err("lists of lists, strings or objects are not in the compiled subset");
             }
@@ -3061,7 +3376,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(_) => ScalarTy::Float,
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
-            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
+            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                 self.drop_value(v)?;
                 return err(
                     "lists of lists, strings or objects are not in the compiled subset yet",
@@ -3172,9 +3487,27 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// A runtime string handle for a compile-time-known literal.
+    fn str_literal_handle(&mut self, text: &str) -> Result<PointerValue<'ctx>, CompileError> {
+        match self.text_literal(text)? {
+            Val::Text(p) => Ok(p),
+            _ => err("string literal did not produce a handle — internal error"),
+        }
+    }
+
     /// One value rendered as a string handle — the print formatting rules.
     fn str_from_value(&mut self, v: Val<'ctx>) -> Result<PointerValue<'ctx>, CompileError> {
+        if let Val::NoneLit = v {
+            // Interpolating the bare literal prints `none`, the oracle's rule.
+            return self.str_literal_handle("none");
+        }
+        if let Val::Holey(_) = v {
+            return err(
+                "interpolating a variable that is still none everywhere — assign it a value first",
+            );
+        }
         let (name, arg): (&str, inkwell::values::BasicValueEnum) = match v {
+            Val::NoneLit | Val::Holey(_) => unreachable!("handled above"),
             Val::Int(i) => ("galva_rt_str_from_i64", i.into()),
             Val::Bool(i) => ("galva_rt_str_from_bool", i.into()),
             Val::Float(f) => ("galva_rt_str_from_f64", f.into()),
@@ -3424,7 +3757,11 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(_) => ScalarTy::Float,
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
-                Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
+                Val::List(_, _)
+                | Val::Text(_)
+                | Val::Object(_, _)
+                | Val::NoneLit
+                | Val::Holey(_) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
                     return err(
@@ -3618,6 +3955,7 @@ impl<'ctx> Compiler<'ctx> {
         }
         let v = self.expr(&args[0].value)?;
         match v {
+            Val::NoneLit | Val::Holey(_) => err(format!("`{name}` does not apply to none")),
             Val::Tensor(handle) => {
                 let rt = format!("galva_rt_{name}");
                 let result = self.rt_call_tensor(&rt, &[handle.into()]);
@@ -3934,6 +4272,22 @@ impl<'ctx> Compiler<'ctx> {
             return Ok(self.i64().const_int(0, false));
         }
         match value {
+            Val::NoneLit => {
+                let handle = self.str_literal_handle("none")?;
+                let function = self
+                    .module
+                    .get_function("galva_rt_str_print")
+                    .expect("declared in the runtime");
+                self.builder
+                    .build_call(function, &[handle.into()], "printn")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.emit_drop_str(handle)?;
+            }
+            Val::Holey(_) => {
+                return err(
+                    "printing a variable that is still none everywhere — assign it a value first",
+                );
+            }
             Val::Object(p, _) => {
                 self.emit_drop_obj(p)?;
                 return err(

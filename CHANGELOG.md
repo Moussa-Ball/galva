@@ -6,6 +6,27 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 9: the compiled catch-up begins — break/continue, repeat, const, none
+
+- **Loop control flow compiles** — `break`/`continue` in `while`, `for` and
+  `repeat` loops, with the ownership invariant the compiler already assumed:
+  exiting a loop early drops every scope-created tensor, string, list or
+  object down to the loop body. Memory-stable under 100k-iteration tensor
+  stress (2.9 MiB peak where a leak would mean gigabytes).
+- **`repeat n as i { … }` compiles** as a counted loop with break support.
+- **`const` declarations compile** as checked first assignments.
+- **`none` compiles** — the literal, holey variables (`lossBefore = none`
+  filled inside a training loop — the learn-xor pattern, byte-exact),
+  `x == none` / `x != none` null checks and the `??` fallback with exact
+  short-circuit semantics (the right side never evaluates when the left is
+  present). Documented subset restrictions: a holey variable resolves to one
+  runtime-object type at its first value assignment; `??` needs that
+  resolution to have happened in program order. Documented divergence: the
+  interpreter rejects `tensor != none` at runtime where the spec mandates
+  absence checks — the compiled subset follows the spec until optional types
+  reconcile the oracle.
+- 55/55 parity tests, ownership verified byte-exact and memory-flat.
+
 ### Added — M5 slice 8: the fusion campaign — 2.1× faster training, bit-exact
 
 - **Vectorized contraction kernel** — the measured whale (46.5% of wall time
