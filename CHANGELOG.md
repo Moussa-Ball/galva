@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — nested lists in the compiled subset
+
+- **Lists of lists compile** — `[[1, 2], [3, 4, 5]]`, pushing typed lists,
+  extraction at both depths, byte-exact with the oracle. The runtime lists
+  became self-describing: the element tag is adopted from the first push
+  and drops recurse with no compile-time help, so ownership is automatic at
+  every level. Memory stress: 30,000 iterations building shared nested
+  lists peak at 2 MiB — no leak, no double-free. Depth 3+ and lists of
+  objects are honestly rejected, as the compiled subset's documented
+  boundary.
+
 ### Added — tensor comparisons in the compiled backend
 
 - **Both engines now produce mask tensors for element-wise comparisons** —

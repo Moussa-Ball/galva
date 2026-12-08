@@ -736,3 +736,12 @@ fn tensor_comparisons_masks_parity() {
         "tensor(n 4) [1.000, 1.000, 0.000, 0.000]\ntensor(n 4) [0.000, 1.000, 0.000, 0.000]\ntensor(n 4) [0.000, 0.000, 1.000, 1.000]\ntensor(n 4) [1.000, 2.000, 0.000, 0.000]\ntensor(n 4) [1.000, 0.000, 1.000, 1.000]\ntensor(rows 2 × cols 2) [1.000, 1.000, 0.000, 0.000]\n",
     );
 }
+
+#[test]
+fn nested_lists_parity() {
+    assert_output(
+        "nested-lists",
+        "rows = [[1, 2], [3, 4, 5]]\nprint(rows[0][0])\nprint(rows[1][2])\nxs = []\nxs.push([10, 20])\nxs.push([30])\nprint(xs[1][0])\nprint(xs[0][1])\ninner = rows[1]\nprint(inner[0])\n",
+        "1\n5\n30\n20\n3\n",
+    );
+}

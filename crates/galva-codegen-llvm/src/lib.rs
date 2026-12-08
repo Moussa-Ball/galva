@@ -31,6 +31,13 @@ enum ScalarTy {
     ListBool,
     ListText,
     ListEmpty,
+    /// Depth-2 nested lists — `[[1, 2], [3]]`. The runtime is self-describing,
+    /// so ownership recurses automatically; depth 3+ is honestly rejected.
+    ListListTensor,
+    ListListInt,
+    ListListFloat,
+    ListListBool,
+    ListListText,
     /// An immutable reference-counted string (M5 slice 6).
     Text,
     /// A reference-counted object — the compile-time shape (key types) is
@@ -51,6 +58,11 @@ impl ScalarTy {
                 | ScalarTy::ListBool
                 | ScalarTy::ListText
                 | ScalarTy::ListEmpty
+                | ScalarTy::ListListTensor
+                | ScalarTy::ListListInt
+                | ScalarTy::ListListFloat
+                | ScalarTy::ListListBool
+                | ScalarTy::ListListText
         )
     }
 
@@ -62,6 +74,11 @@ impl ScalarTy {
             ScalarTy::ListFloat => Some(ScalarTy::Float),
             ScalarTy::ListBool => Some(ScalarTy::Bool),
             ScalarTy::ListText => Some(ScalarTy::Text),
+            ScalarTy::ListListTensor => Some(ScalarTy::ListTensor),
+            ScalarTy::ListListInt => Some(ScalarTy::ListInt),
+            ScalarTy::ListListFloat => Some(ScalarTy::ListFloat),
+            ScalarTy::ListListBool => Some(ScalarTy::ListBool),
+            ScalarTy::ListListText => Some(ScalarTy::ListText),
             _ => None,
         }
     }
@@ -73,6 +90,11 @@ impl ScalarTy {
         match self {
             ScalarTy::ListTensor => 1,
             ScalarTy::ListText => 2,
+            ScalarTy::ListListTensor
+            | ScalarTy::ListListInt
+            | ScalarTy::ListListFloat
+            | ScalarTy::ListListBool
+            | ScalarTy::ListListText => 3,
             _ => 0,
         }
     }
@@ -84,6 +106,11 @@ impl ScalarTy {
             ScalarTy::Float => ScalarTy::ListFloat,
             ScalarTy::Bool => ScalarTy::ListBool,
             ScalarTy::Text => ScalarTy::ListText,
+            ScalarTy::ListTensor => ScalarTy::ListListTensor,
+            ScalarTy::ListInt => ScalarTy::ListListInt,
+            ScalarTy::ListFloat => ScalarTy::ListListFloat,
+            ScalarTy::ListBool => ScalarTy::ListListBool,
+            ScalarTy::ListText => ScalarTy::ListListText,
             other => unreachable!("lists of {other:?} are not in the compiled subset"),
         }
     }
@@ -2502,6 +2529,11 @@ impl<'ctx> Compiler<'ctx> {
                     Some(ScalarTy::ListBool) => "B",
                     Some(ScalarTy::ListText) => "x",
                     Some(ScalarTy::ListEmpty) => "E",
+                    Some(ScalarTy::ListListTensor) => "TT",
+                    Some(ScalarTy::ListListInt) => "II",
+                    Some(ScalarTy::ListListFloat) => "FF",
+                    Some(ScalarTy::ListListBool) => "BB",
+                    Some(ScalarTy::ListListText) => "xx",
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -3573,9 +3605,18 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
             Val::Text(_) => ScalarTy::Text,
-            Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+            Val::List(_, lty) => {
+                if lty.list_elem().is_some_and(|e| e.is_list()) || lty == ScalarTy::ListEmpty {
+                    self.drop_value(v)?;
+                    return err(
+                        "pushing lists nested deeper than two levels is not in the compiled subset yet",
+                    );
+                }
+                lty
+            }
+            Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                 self.drop_value(v)?;
-                return err("lists of lists or objects are not in the compiled subset yet");
+                return err("lists of objects or none are not in the compiled subset yet");
             }
         };
         // Type check or upgrade — an empty list learns its type exactly once.
@@ -4067,10 +4108,25 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::Text(_) => ScalarTy::Text,
-                Val::List(_, _) | Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+                Val::List(_, lty) => {
+                    if lty.list_elem().is_some_and(|e| e.is_list()) {
+                        self.drop_value(v)?;
+                        self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
+                        return err(
+                            "lists nested deeper than two levels are not in the compiled subset yet",
+                        );
+                    }
+                    if lty == ScalarTy::ListEmpty {
+                        self.drop_value(v)?;
+                        self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
+                        return err("a list element must be a typed list, not an empty one");
+                    }
+                    lty
+                }
+                Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
-                    return err("lists of lists or objects are not in the compiled subset yet");
+                    return err("lists of objects or none are not in the compiled subset yet");
                 }
             };
             match elem_ty {
@@ -4105,8 +4161,9 @@ impl<'ctx> Compiler<'ctx> {
         // handle is still owned here and must drop after the call, exactly
         // like the operands of a binary tensor operation.
         let owned = match v {
-            Val::Tensor(p) => Some((p, false)),
-            Val::Text(p) => Some((p, true)),
+            Val::Tensor(p) => Some((p, 1u8)),
+            Val::Text(p) => Some((p, 2)),
+            Val::List(p, _) => Some((p, 3)),
             _ => None,
         };
         let word = self.marshal_out(v)?;
@@ -4121,11 +4178,11 @@ impl<'ctx> Compiler<'ctx> {
                 "lpush",
             )
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
-        if let Some((p, is_text)) = owned {
-            if is_text {
-                self.emit_drop_str(p)?;
-            } else {
-                self.emit_drop(p)?;
+        if let Some((p, kind)) = owned {
+            match kind {
+                1 => self.emit_drop(p)?,
+                2 => self.emit_drop_str(p)?,
+                _ => self.emit_drop_list(p, ScalarTy::ListEmpty)?,
             }
         }
         Ok(())

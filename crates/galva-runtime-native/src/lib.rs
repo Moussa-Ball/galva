@@ -542,6 +542,10 @@ export!(galva_rt_print_cstr(text: *const c_char) -> i32 = {
 
 pub struct NativeList {
     elems: Vec<c_longlong>,
+    /// What the words are — compile-time type knowledge frozen at creation:
+    /// 0 scalars (no ownership), 1 tensor handles, 2 string handles,
+    /// 3 list handles (which carry their own tag, so drops recurse).
+    elem_tag: c_longlong,
 }
 
 type ListHandle = Rc<std::cell::RefCell<NativeList>>;
@@ -557,7 +561,10 @@ fn wrap_list(list: ListHandle) -> *mut ListHandle {
 }
 
 export!(galva_rt_list_new() -> *mut ListHandle = {
-    wrap_list(Rc::new(std::cell::RefCell::new(NativeList { elems: Vec::new() })))
+    wrap_list(Rc::new(std::cell::RefCell::new(NativeList {
+        elems: Vec::new(),
+        elem_tag: 0,
+    })))
 });
 
 export!(galva_rt_list_clone(handle: *const ListHandle) -> *mut ListHandle = {
@@ -567,13 +574,14 @@ export!(galva_rt_list_clone(handle: *const ListHandle) -> *mut ListHandle = {
 // Drop one handle. `elem_tag` tells what the words are — compile-time type
 // knowledge passed as a tag, because the runtime cannot tell words apart on
 // its own: 0 scalars (no ownership), 1 tensor handles, 2 string handles.
-export!(galva_rt_list_drop(handle: *mut ListHandle, elem_tag: c_longlong) -> i32 = {
+export!(galva_rt_list_drop(handle: *mut ListHandle, _elem_tag: c_longlong) -> i32 = {
     if handle.is_null() {
         return 0;
     }
     // SAFETY: produced by wrap_list exactly once per live handle.
     let rc = unsafe { Box::from_raw(handle) };
     if Rc::strong_count(&rc) == 1 {
+        let elem_tag = rc.borrow().elem_tag;
         for word in &rc.borrow().elems {
             if elem_tag == 1 {
                 let ptr = *word as *mut Handle;
@@ -587,6 +595,11 @@ export!(galva_rt_list_drop(handle: *mut ListHandle, elem_tag: c_longlong) -> i32
                     // SAFETY: every string element in a list is a live owned clone.
                     drop(unsafe { Box::from_raw(ptr) });
                 }
+            } else if elem_tag == 3 {
+                // A nested list carries its own element tag — the drop
+                // recurses with no compile-time knowledge needed.
+                // SAFETY: every list element in a list is a live owned clone.
+                unsafe { galva_rt_list_drop(*word as *mut ListHandle, 0) };
             }
         }
     }
@@ -604,10 +617,16 @@ export!(galva_rt_list_push(handle: *const ListHandle, word: c_longlong, elem_tag
     } else if elem_tag == 2 {
         let text = unsafe { read_str(word as *const StrHandle) };
         wrap_str(text.clone()) as c_longlong
+    } else if elem_tag == 3 {
+        wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
     } else {
         word
     };
-    list.borrow_mut().elems.push(word);
+    let mut borrowed = list.borrow_mut();
+    if borrowed.elems.is_empty() {
+        borrowed.elem_tag = elem_tag;
+    }
+    borrowed.elems.push(word);
     0
 });
 
@@ -626,6 +645,8 @@ export!(galva_rt_list_get(handle: *const ListHandle, index: c_longlong, elem_tag
     } else if elem_tag == 2 {
         let text = unsafe { read_str(word as *const StrHandle) };
         wrap_str(text.clone()) as c_longlong
+    } else if elem_tag == 3 {
+        wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
     } else {
         word
     }
