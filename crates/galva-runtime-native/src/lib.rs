@@ -667,3 +667,184 @@ export!(galva_rt_str_from_f64(v: c_double) -> *mut StrHandle = {
 export!(galva_rt_str_from_bool(v: c_longlong) -> *mut StrHandle = {
     wrap_str(Rc::new(if v != 0 { "true" } else { "false" }.to_string()))
 });
+
+// Tensor formatting mirrors print exactly: single values bare, larger
+// tensors as shape plus preview.
+export!(galva_rt_str_from_tensor(handle: *const Handle) -> *mut StrHandle = {
+    let t = unsafe { read(handle) };
+    let text = if t.data.len() == 1 {
+        format!("{:.4}", t.data[0])
+    } else {
+        let preview: Vec<String> =
+            t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
+        format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
+    };
+    wrap_str(Rc::new(text))
+});
+
+// ---------------------------------------------------------------------------
+// objects and the corpus builtins — M5 slice 7
+// ---------------------------------------------------------------------------
+//
+// An object is a reference type of named, tagged words. The tag tells the
+// runtime which elements are handles it owns on drop — the same discipline
+// as lists, but heterogeneous. Tags: 0 plain word, 1 tensor, 2 list, 3 string.
+
+type ObjHandle = Rc<std::cell::RefCell<Vec<(String, c_longlong, c_longlong)>>>;
+
+unsafe fn read_obj<'a>(handle: *const ObjHandle) -> &'a ObjHandle {
+    // SAFETY: same contract as every runtime handle.
+    unsafe { &*handle }
+}
+
+fn wrap_obj(obj: ObjHandle) -> *mut ObjHandle {
+    Box::into_raw(Box::new(obj))
+}
+
+export!(galva_rt_obj_new() -> *mut ObjHandle = {
+    wrap_obj(Rc::new(std::cell::RefCell::new(Vec::new())))
+});
+
+export!(galva_rt_obj_clone(handle: *const ObjHandle) -> *mut ObjHandle = {
+    wrap_obj(unsafe { read_obj(handle) }.clone())
+});
+
+// Insert or replace a key. Tensor elements are cloned — the object owns the
+// clone, the caller keeps its own handle.
+export!(galva_rt_obj_set(handle: *const ObjHandle, key: *const c_char, word: c_longlong, tag: c_longlong) -> i32 = {
+    let obj = unsafe { read_obj(handle) };
+    let key = unsafe { CStr::from_ptr(key) }
+        .to_str()
+        .unwrap_or_else(|_| fatal("object key is not valid utf-8"))
+        .to_string();
+    let word = if tag == 1 {
+        let tensor = unsafe { read(word as *const Handle) };
+        wrap(tensor.clone()) as c_longlong
+    } else {
+        word
+    };
+    let mut entries = obj.borrow_mut();
+    if let Some(entry) = entries.iter_mut().find(|(k, _, _)| *k == key) {
+        entry.1 = word;
+        entry.2 = tag;
+    } else {
+        entries.push((key, word, tag));
+    }
+    0
+});
+
+// Read a key — tensor elements come out as fresh owned clones. A missing key
+// is a hard error in words, like every runtime contract violation.
+export!(galva_rt_obj_get(handle: *const ObjHandle, key: *const c_char) -> c_longlong = {
+    let obj = unsafe { read_obj(handle) };
+    let key = unsafe { CStr::from_ptr(key) }
+        .to_str()
+        .unwrap_or_else(|_| fatal("object key is not valid utf-8"));
+    let entries = obj.borrow();
+    let Some((_, word, tag)) = entries.iter().find(|(k, _, _)| k == key) else {
+        fatal(&format!("object has no key `{key}`"));
+    };
+    if *tag == 1 {
+        let tensor = unsafe { read(*word as *const Handle) };
+        wrap(tensor.clone()) as c_longlong
+    } else {
+        *word
+    }
+});
+
+export!(galva_rt_obj_drop(handle: *mut ObjHandle) -> i32 = {
+    if handle.is_null() {
+        return 0;
+    }
+    // SAFETY: produced by wrap_obj exactly once per live handle.
+    let rc = unsafe { Box::from_raw(handle) };
+    if Rc::strong_count(&rc) == 1 {
+        for (_, word, tag) in rc.borrow().iter() {
+            if *tag == 1 {
+                let ptr = *word as *mut Handle;
+                if !ptr.is_null() {
+                    // SAFETY: tensor elements in objects are live owned clones.
+                    drop(unsafe { Box::from_raw(ptr) });
+                }
+            }
+        }
+    }
+    drop(rc);
+    0
+});
+
+// charTokens(path) — the corpus builtin. The vocabulary is the sorted set of
+// characters of the file, exactly like the interpreter; ids are the index of
+// each character in that vocabulary. Returns an object {tokens, vocab}.
+// tensor(list, axes:) — the data comes from a compiled list of numbers.
+// elem_tag: 0 int words, 1 float-bitcast words.
+export!(galva_rt_tensor_from_list(list_handle: *const ListHandle, elem_tag: c_longlong, names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
+    let axes = unsafe { parse_axes(names, sizes, count) };
+    let list = unsafe { read_list(list_handle) };
+    let borrowed = list.borrow();
+    let expect: usize = axes.iter().map(|a| a.size).product();
+    if expect != borrowed.elems.len() {
+        fatal(&format!(
+            "the axes describe {expect} values but the list holds {}",
+            borrowed.elems.len()
+        ));
+    }
+    let raw: Vec<f32> = borrowed
+        .elems
+        .iter()
+        .map(|word| {
+            if elem_tag == 1 {
+                f64::from_bits(*word as u64) as f32
+            } else {
+                *word as f32
+            }
+        })
+        .collect();
+    match Tensor::from_data(axes, raw) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_char_tokens(path_handle: *const StrHandle) -> *mut ObjHandle = {
+    let path = unsafe { read_str(path_handle) }.clone();
+    let text = std::fs::read_to_string(path.as_str())
+        .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
+    let mut chars: Vec<char> = text.chars().collect();
+    let mut vocab: Vec<char> = chars.clone();
+    vocab.sort_unstable();
+    vocab.dedup();
+    let ids: Vec<f32> = chars
+        .drain(..)
+        .map(|c| vocab.iter().position(|v| *v == c).unwrap_or(0) as f32)
+        .collect();
+    let len = ids.len();
+    let tensor = Tensor::from_data(vec![Axis::new("positions", len)], ids)
+        .unwrap_or_else(|e| fatal(&format!("charTokens tensor: {}", e.0)));
+    let obj = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let handle = wrap_obj(obj);
+    let tokens_key = CString::new("tokens").unwrap_or_else(|_| fatal("static key"));
+    let vocab_key = CString::new("vocab").unwrap_or_else(|_| fatal("static key"));
+    galva_rt_obj_set(handle, tokens_key.as_ptr(), wrap(tensor) as c_longlong, 1);
+    galva_rt_obj_set(handle, vocab_key.as_ptr(), vocab.len() as c_longlong, 0);
+    handle
+});
+
+// detokenize(ids, path) — ids back to text with the same vocabulary rule.
+export!(galva_rt_detokenize(ids_handle: *const Handle, path_handle: *const StrHandle) -> *mut StrHandle = {
+    let path = unsafe { read_str(path_handle) }.clone();
+    let text = std::fs::read_to_string(path.as_str())
+        .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
+    let mut vocab: Vec<char> = text.chars().collect();
+    vocab.sort_unstable();
+    vocab.dedup();
+    let ids = unsafe { read(ids_handle) };
+    let mut out = String::new();
+    for raw in ids.data.iter() {
+        let idx = *raw as usize;
+        if idx < vocab.len() {
+            out.push(vocab[idx]);
+        }
+    }
+    wrap_str(Rc::new(out))
+});

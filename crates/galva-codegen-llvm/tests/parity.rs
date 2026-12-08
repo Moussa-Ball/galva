@@ -502,3 +502,50 @@ fn strings_in_variables_and_concat() {
         "salut\nbonjour\niteration 1\niteration 2\n",
     );
 }
+
+// ---------------------------------------------------------------------------
+// Objects and the corpus builtins — M5 slice 7.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn objects_and_corpus_compile() {
+    // charTokens builds the deterministic sorted-character vocabulary;
+    // member access types at compile time, detokenize inverts the ids. The
+    // corpus path is absolute — the test binary does not run from the
+    // workspace root. Oracle values measured from the committed corpus.
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|crates| crates.parent())
+        .expect("the crate lives in <workspace>/crates/galva-codegen-llvm");
+    let corpus = workspace.join("data/tinyshakespeare.txt");
+    let source = format!(
+        "corpus = charTokens(\"{path}\")\nprint(corpus.vocab)\nstream = corpus.tokens\nprint(stream.narrow(\"positions\", 0, 5))\nprint(detokenize(stream.narrow(\"positions\", 0, 5), \"{path}\"))\n",
+        path = corpus.display()
+    );
+    assert_output(
+        "corpus",
+        &source,
+        "65\ntensor(positions 5) [18.000, 47.000, 56.000, 57.000]\nFirst\n",
+    );
+}
+
+#[test]
+fn tensor_interpolation_compiles() {
+    // A tensor inside interpolation renders exactly the way print does.
+    assert_output(
+        "tinterp",
+        "loss = mean(tensor([1.0, 2.0], axes: [n: 2]), over: n)\nprint(\"loss {loss}\")\n",
+        "loss 1.5000\n",
+    );
+}
+
+#[test]
+fn tensor_from_list_compiles() {
+    // `tensor(window, axes:)` — data from a list variable, the generation
+    // loop's construction.
+    assert_output(
+        "tensorlist",
+        "window = []\nwindow.push(1.0)\nwindow.push(2.0)\ntokens = 2\nt = tensor(window, axes: [tokens])\nprint(t)\n",
+        "tensor(tokens 2) [1.000, 2.000]\n",
+    );
+}

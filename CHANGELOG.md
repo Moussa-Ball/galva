@@ -6,6 +6,31 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 7: tiny-gpt compiles and trains natively, byte-exact
+
+- **The M5 exit criterion is met.** `examples/tiny-gpt.gva` compiles to a
+  native executable: 2000 adam steps of the full multi-head transformer —
+  charTokens corpus loading, embedding gathers, causal attention, the
+  optimizer's list destructuring — loss 2.6276 → 2.0248, then text
+  generation. Output is **byte-identical** to the interpreter, verified by
+  diff: same losses at every step, same generated characters.
+- **Objects in compiled programs** — reference-counted, heterogeneous with
+  per-element type tags; compile-time shapes in a registry so `corpus.vocab`
+  and `corpus.tokens` type-check statically. Member access unifies tensor
+  members and object keys behind one dispatch.
+- **The corpus builtins** — `charTokens(path)` and `detokenize(ids, path)`
+  in the native runtime, same deterministic sorted-character vocabulary as
+  the interpreter.
+- **Tensor interpolation** — `"loss {loss}"` renders tensors exactly the
+  way print does.
+- **`tensor(list, axes:)`** — tensor construction from a list variable,
+  the generation loop's window construction.
+- **Loop-variable scoping matches the interpreter** — the variable dies
+  with the loop, so repeated `for p in …` loops compile; a real divergence
+  found by tiny-gpt itself.
+- 45/45 parity tests byte-exact.
+
+
 ### Added — M5 slice 6: strings compile
 
 - **Strings in compiled programs** — literals, printing, interpolation

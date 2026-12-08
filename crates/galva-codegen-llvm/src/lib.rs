@@ -32,6 +32,9 @@ enum ScalarTy {
     ListEmpty,
     /// An immutable reference-counted string (M5 slice 6).
     Text,
+    /// A reference-counted object — the compile-time shape (key types) is
+    /// tracked per value in the compiler's shape registry (M5 slice 7).
+    Object,
 }
 
 impl ScalarTy {
@@ -71,7 +74,7 @@ impl ScalarTy {
     /// Whether the handle passes through the runtime's drop with ownership —
     /// tensors and every list are reference-counted runtime objects.
     fn is_runtime_object(self) -> bool {
-        matches!(self, ScalarTy::Tensor | ScalarTy::Text) || self.is_list()
+        matches!(self, ScalarTy::Tensor | ScalarTy::Text | ScalarTy::Object) || self.is_list()
     }
 }
 
@@ -90,6 +93,9 @@ enum Val<'ctx> {
     List(PointerValue<'ctx>, ScalarTy),
     /// An owned string handle — cloned on load, dropped exactly once.
     Text(PointerValue<'ctx>),
+    /// An owned object handle — the usize indexes the compiler's shape
+    /// registry (which keys exist, with which types).
+    Object(PointerValue<'ctx>, usize),
 }
 
 /// A construct outside the compiled subset — reported with what is missing.
@@ -203,6 +209,11 @@ struct Compiler<'ctx> {
     globals: HashMap<String, (PointerValue<'ctx>, ScalarTy)>,
     /// Variables of the current function: name → stack slot.
     slots: HashMap<String, (PointerValue<'ctx>, ScalarTy)>,
+    /// Which object shape each object-typed variable holds.
+    obj_var_shapes: HashMap<String, usize>,
+    /// Object shapes — each entry is the ordered key/type list of one object
+    /// shape known at compile time. Values carry the index.
+    obj_shapes: Vec<Vec<(String, ScalarTy)>>,
     /// Lexical scopes: names created in each block level, innermost last.
     /// Mirrors the interpreter — block-created variables die with the block.
     scopes: Vec<Vec<String>>,
@@ -223,6 +234,8 @@ impl<'ctx> Compiler<'ctx> {
             isolation: 0,
             globals: HashMap::new(),
             slots: HashMap::new(),
+            obj_var_shapes: HashMap::new(),
+            obj_shapes: Vec::new(),
             scopes: Vec::new(),
         }
     }
@@ -471,6 +484,48 @@ impl<'ctx> Compiler<'ctx> {
             ptr.fn_type(&[i64t.into()], false),
             None,
         );
+
+        // Objects and the corpus builtins (M5 slice 7).
+        self.module
+            .add_function("galva_rt_obj_new", ptr.fn_type(&[], false), None);
+        self.module.add_function(
+            "galva_rt_obj_clone",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_obj_drop",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_obj_get",
+            i64t.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_str_from_tensor",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_tensor_from_list",
+            ptr.fn_type(
+                &[ptr.into(), i64t.into(), ptr.into(), ptr.into(), i64t.into()],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_char_tokens",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_detokenize",
+            ptr.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
     }
 
     /// Drop every tensor slot of the current function — end-of-scope and
@@ -713,6 +768,8 @@ impl<'ctx> Compiler<'ctx> {
                     self.emit_drop(handle)?;
                 } else if ty == ScalarTy::Text {
                     self.emit_drop_str(handle)?;
+                } else if ty == ScalarTy::Object {
+                    self.emit_drop_obj(handle)?;
                 } else {
                     self.emit_drop_list(handle, ty)?;
                 }
@@ -785,6 +842,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Tensor(_) => ScalarTy::Tensor,
                     Val::List(_, lty) => lty,
                     Val::Text(_) => ScalarTy::Text,
+                    Val::Object(_, _) => ScalarTy::Object,
                 };
                 // `preexisting` distinguishes reassignment from first assignment:
                 // only a reassignment drops the slot's previous tensor handle —
@@ -849,12 +907,16 @@ impl<'ctx> Compiler<'ctx> {
                         }
                     }
                 };
+                if let Val::Object(_, shape) = v {
+                    self.obj_var_shapes.insert(name.clone(), shape);
+                }
                 let raw: inkwell::values::BasicValueEnum = match v {
                     Val::Int(i) | Val::Bool(i) => i.into(),
                     Val::Float(f) => f.into(),
                     Val::Tensor(p) => p.into(),
                     Val::List(p, _) => p.into(),
                     Val::Text(p) => p.into(),
+                    Val::Object(p, _) => p.into(),
                 };
                 // Reassignment: the slot's previous runtime-object handle is
                 // dropped — the ownership discipline that keeps loops flat.
@@ -874,6 +936,8 @@ impl<'ctx> Compiler<'ctx> {
                         self.emit_drop(old)?;
                     } else if ty == ScalarTy::Text {
                         self.emit_drop_str(old)?;
+                    } else if ty == ScalarTy::Object {
+                        self.emit_drop_obj(old)?;
                     } else {
                         self.emit_drop_list(old, ty)?;
                     }
@@ -902,6 +966,7 @@ impl<'ctx> Compiler<'ctx> {
                             Val::Tensor(_) => ScalarTy::Tensor,
                             Val::List(_, lty) => lty,
                             Val::Text(_) => ScalarTy::Text,
+                            Val::Object(_, _) => ScalarTy::Object,
                         };
                         self.record_return_type(ty)?;
                         self.marshal_out(v)?
@@ -974,79 +1039,18 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(())
             }
             StmtKind::For { vars, iter, body } => {
+                self.begin_scope();
                 if vars.len() != 1 {
+                    self.end_scope()?;
                     return err("only one loop variable compiles for now");
                 }
-                // `for p in xs` over a list — the canonical hidden-index loop.
-                if !matches!(&iter.kind, ExprKind::Range { .. }) {
-                    return self.for_list_loop(&vars[0].name, iter, body);
-                }
-                let ExprKind::Range {
-                    start,
-                    end,
-                    inclusive,
-                } = &iter.kind
-                else {
-                    unreachable!("checked above")
-                };
-                let start_val = self.expr(start)?;
-                let end_val = self.expr(end)?;
-                let start_v = self.as_int(start_val)?;
-                let end_v = self.as_int(end_val)?;
-                let function = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|b| b.get_parent())
-                    .expect("inside a function");
-                let var = &vars[0].name;
-                let slot = self.alloca(var, ScalarTy::Int);
-                self.builder
-                    .build_store(slot, start_v)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
-
-                let cond_block = self.context.append_basic_block(function, "for_cond");
-                let body_block = self.context.append_basic_block(function, "for_body");
-                let after_block = self.context.append_basic_block(function, "for_after");
-                self.builder
-                    .build_unconditional_branch(cond_block)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
-
-                self.builder.position_at_end(cond_block);
-                let loaded = self.load(var)?;
-                let current = self.as_int(loaded)?;
-                let limit = if *inclusive {
-                    end_v
+                let result = if matches!(&iter.kind, ExprKind::Range { .. }) {
+                    self.for_range_loop(&vars[0].name, iter, body)
                 } else {
-                    self.builder
-                        .build_int_sub(end_v, self.i64().const_int(1, false), "limit")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    self.for_list_loop(&vars[0].name, iter, body)
                 };
-                let keep_going = self
-                    .builder
-                    .build_int_compare(IntPredicate::SLE, current, limit, "cond")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
-                self.builder
-                    .build_conditional_branch(keep_going, body_block, after_block)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
-
-                self.builder.position_at_end(body_block);
-                self.begin_scope();
-                self.block(body)?;
                 self.end_scope()?;
-                let loaded = self.load(var)?;
-                let current = self.as_int(loaded)?;
-                let next = self
-                    .builder
-                    .build_int_add(current, self.i64().const_int(1, false), "next")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
-                self.builder
-                    .build_store(slot, next)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
-                self.builder
-                    .build_unconditional_branch(cond_block)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
-                self.builder.position_at_end(after_block);
-                Ok(())
+                result
             }
             StmtKind::While { cond, body } => {
                 let function = self
@@ -1179,6 +1183,16 @@ impl<'ctx> Compiler<'ctx> {
                     name,
                 )
                 .map(|v| Val::Text(v.into_pointer_value())),
+            ScalarTy::Object => {
+                let shape = self.obj_var_shapes.get(name).copied().unwrap_or(0);
+                self.builder
+                    .build_load(
+                        self.context.ptr_type(inkwell::AddressSpace::default()),
+                        *slot,
+                        name,
+                    )
+                    .map(|v| Val::Object(v.into_pointer_value(), shape))
+            }
             other if other.is_list() => self
                 .builder
                 .build_load(
@@ -1199,6 +1213,9 @@ impl<'ctx> Compiler<'ctx> {
             (ScalarTy::Text, Ok(Val::Text(p))) => self
                 .rt_call_tensor("galva_rt_str_clone", &[p.into()])
                 .map(Val::Text),
+            (ScalarTy::Object, Ok(Val::Object(p, shape))) => self
+                .rt_call_tensor("galva_rt_obj_clone", &[p.into()])
+                .map(|c| Val::Object(c, shape)),
             (_, other) => other.map_err(|e| CompileError(format!("builder error: {e}"))),
         };
         loaded.map_err(|e| CompileError(format!("builder error: {e}")))
@@ -1215,6 +1232,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Tensor(_) => err("expected an integer here, found a tensor"),
             Val::List(_, _) => err("expected an integer here, found a list"),
             Val::Text(_) => err("expected an integer here, found a string"),
+            Val::Object(_, _) => err("expected an integer here, found an object"),
         }
     }
 
@@ -1237,6 +1255,9 @@ impl<'ctx> Compiler<'ctx> {
             ),
             Val::Text(_) => err(
                 "expected true or false here, but found a string — Galva does not guess truthiness",
+            ),
+            Val::Object(_, _) => err(
+                "expected true or false here, but found an object — Galva does not guess truthiness",
             ),
         }
     }
@@ -1315,6 +1336,9 @@ impl<'ctx> Compiler<'ctx> {
                     (UnOp::Neg, Val::Text(_)) => {
                         err("negating a string is not in the compiled subset")
                     }
+                    (UnOp::Neg, Val::Object(_, _)) => {
+                        err("negating an object is not in the compiled subset")
+                    }
                 }
             }
             ExprKind::Binary { op, left, right } => {
@@ -1360,6 +1384,12 @@ impl<'ctx> Compiler<'ctx> {
                     if name == "len" {
                         return self.len_call(args);
                     }
+                    if name == "charTokens" {
+                        return self.char_tokens_call(args);
+                    }
+                    if name == "detokenize" {
+                        return self.detokenize_call(args);
+                    }
                     if name == "tensor" {
                         return self.tensor_from_data_call(args);
                     }
@@ -1382,7 +1412,7 @@ impl<'ctx> Compiler<'ctx> {
                 }
                 err("only direct function calls compile for now")
             }
-            ExprKind::Member { object, name } => self.tensor_member(object, &name.name),
+            ExprKind::Member { object, name } => self.member_read(object, &name.name),
             ExprKind::Text(text) => self.text_literal(text),
             ExprKind::TextInterp(parts) => self.text_interp(parts),
             ExprKind::List(entries) => self.list_literal(entries),
@@ -1459,6 +1489,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(_) => err("a boolean cannot become a tensor"),
             Val::List(_, _) => err("a list cannot become a tensor"),
             Val::Text(_) => err("a string cannot become a tensor"),
+            Val::Object(_, _) => err("an object cannot become a tensor"),
         }
     }
 
@@ -1708,6 +1739,9 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ms")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
+            Val::Object(_, _) => {
+                return err("objects do not cross function boundaries in the compiled subset yet");
+            }
         }
     }
 
@@ -1793,6 +1827,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::List(_, lty) => *lty,
                 Val::Text(_) => ScalarTy::Text,
+                Val::Object(_, _) => ScalarTy::Object,
             })
             .collect();
         let key = (name.to_string(), types.clone());
@@ -1950,6 +1985,7 @@ impl<'ctx> Compiler<'ctx> {
                     ScalarTy::ListBool => "B",
                     ScalarTy::ListEmpty => "E",
                     ScalarTy::Text => "s",
+                    ScalarTy::Object => "o",
                 })
                 .collect::<String>()
         );
@@ -1987,6 +2023,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(v) => v.into(),
                 Val::List(v, _) => v.into(),
                 Val::Text(v) => v.into(),
+                Val::Object(v, _) => v.into(),
             };
             self.builder
                 .build_store(slot, stored)
@@ -2007,6 +2044,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::List(_, lty) => lty,
                 Val::Text(_) => ScalarTy::Text,
+                Val::Object(_, _) => ScalarTy::Object,
             };
             let slot = self.alloca(&param.name.name, ty);
             let stored: inkwell::values::BasicValueEnum = match v {
@@ -2015,6 +2053,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(x) => x.into(),
                 Val::List(x, _) => x.into(),
                 Val::Text(x) => x.into(),
+                Val::Object(x, _) => x.into(),
             };
             self.builder
                 .build_store(slot, stored)
@@ -2404,6 +2443,39 @@ impl<'ctx> Compiler<'ctx> {
                 .map_err(|e| CompileError(format!("builder error: {e}")))?;
         }
 
+        // `tensor(window, axes:)` — data from a list variable: the runtime
+        // reads the words straight out of the list.
+        if !matches!(&data_arg.value.kind, ExprKind::List(_)) {
+            let v = self.expr(&data_arg.value)?;
+            let Val::List(list, lty) = v else {
+                self.drop_value(v)?;
+                return err("tensor data is a nested literal or a list of numbers");
+            };
+            let Some(elem) = lty.list_elem() else {
+                self.emit_drop_list(list, lty)?;
+                return err("tensor data needs a typed list — this one is empty");
+            };
+            if !matches!(elem, ScalarTy::Int | ScalarTy::Float) {
+                self.emit_drop_list(list, lty)?;
+                return err("tensor data entries must be numbers");
+            }
+            let tag = self
+                .i64()
+                .const_int((elem == ScalarTy::Float) as u64, false);
+            let result = self.rt_call_tensor(
+                "galva_rt_tensor_from_list",
+                &[
+                    list.into(),
+                    tag.into(),
+                    names_ptr.as_pointer_value().into(),
+                    sizes_arr.into(),
+                    self.i64().const_int(count as u64, false).into(),
+                ],
+            );
+            self.emit_drop_list(list, lty)?;
+            return result.map(Val::Tensor);
+        }
+
         // Data array (f64), row-major flat.
         let f64arr = self.context.f64_type().array_type(scalars.len() as u32);
         let data_arr = self
@@ -2505,9 +2577,11 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Int(x) | Val::Bool(x) => x.into(),
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
-                Val::List(_, _) | Val::Text(_) => {
+                Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
                     self.emit_drop_list(handle, lty)?;
-                    return err("lists of lists or strings are not in the compiled subset");
+                    return err(
+                        "lists of lists, strings or objects are not in the compiled subset",
+                    );
                 }
             };
             self.builder
@@ -2515,6 +2589,84 @@ impl<'ctx> Compiler<'ctx> {
                 .map_err(|e| CompileError(format!("builder error: {e}")))?;
         }
         self.emit_drop_list(handle, lty)?;
+        Ok(())
+    }
+
+    /// `for i in a..b` — the integer range loop, iterating by incrementing
+    /// the loop variable slot. The variable dies with the loop's scope.
+    fn for_range_loop(
+        &mut self,
+        var: &str,
+        iter: &Expr,
+        body: &galva_syntax::ast::Block,
+    ) -> Result<(), CompileError> {
+        let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } = &iter.kind
+        else {
+            return err("for_range_loop compiles ranges only — internal error");
+        };
+        let start_val = self.expr(start)?;
+        let end_val = self.expr(end)?;
+        let start_v = self.as_int(start_val)?;
+        let end_v = self.as_int(end_val)?;
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("inside a function");
+        let slot = self.alloca(var, ScalarTy::Int);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push(var.to_string());
+        }
+        self.builder
+            .build_store(slot, start_v)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        let cond_block = self.context.append_basic_block(function, "for_cond");
+        let body_block = self.context.append_basic_block(function, "for_body");
+        let after_block = self.context.append_basic_block(function, "for_after");
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(cond_block);
+        let loaded = self.load(var)?;
+        let current = self.as_int(loaded)?;
+        let limit = if *inclusive {
+            end_v
+        } else {
+            self.builder
+                .build_int_sub(end_v, self.i64().const_int(1, false), "limit")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?
+        };
+        let keep_going = self
+            .builder
+            .build_int_compare(IntPredicate::SLE, current, limit, "cond")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_conditional_branch(keep_going, body_block, after_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(body_block);
+        self.begin_scope();
+        self.block(body)?;
+        self.end_scope()?;
+        let loaded = self.load(var)?;
+        let current = self.as_int(loaded)?;
+        let next = self
+            .builder
+            .build_int_add(current, self.i64().const_int(1, false), "next")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_store(slot, next)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder.position_at_end(after_block);
         Ok(())
     }
 
@@ -2564,6 +2716,9 @@ impl<'ctx> Compiler<'ctx> {
             .expect("inside a function");
         // The hidden index and the loop variable slots.
         let idx_slot = self.alloca(&format!("{var}_idx"), ScalarTy::Int);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.push(format!("{var}_idx"));
+        }
         self.builder
             .build_store(idx_slot, self.i64().const_zero())
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
@@ -2648,9 +2803,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::Int(x) | Val::Bool(x) => x.into(),
             Val::Float(x) => x.into(),
             Val::Tensor(x) => x.into(),
-            Val::List(_, _) | Val::Text(_) => {
+            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
                 self.emit_drop_list(list, lty)?;
-                return err("lists of lists or strings are not in the compiled subset");
+                return err("lists of lists, strings or objects are not in the compiled subset");
             }
         };
         self.builder
@@ -2707,9 +2862,11 @@ impl<'ctx> Compiler<'ctx> {
             Val::Float(_) => ScalarTy::Float,
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
-            Val::List(_, _) | Val::Text(_) => {
+            Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
                 self.drop_value(v)?;
-                return err("lists of lists or strings are not in the compiled subset yet");
+                return err(
+                    "lists of lists, strings or objects are not in the compiled subset yet",
+                );
             }
         };
         // Type check or upgrade — an empty list learns its type exactly once.
@@ -2765,6 +2922,18 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// Drop an object handle.
+    fn emit_drop_obj(&self, handle: PointerValue<'ctx>) -> Result<(), CompileError> {
+        let function = self
+            .module
+            .get_function("galva_rt_obj_drop")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(function, &[handle.into()], "odrop")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        Ok(())
+    }
+
     /// Drop a string handle.
     fn emit_drop_str(&self, handle: PointerValue<'ctx>) -> Result<(), CompileError> {
         let function = self
@@ -2810,11 +2979,26 @@ impl<'ctx> Compiler<'ctx> {
             Val::Int(i) => ("galva_rt_str_from_i64", i.into()),
             Val::Bool(i) => ("galva_rt_str_from_bool", i.into()),
             Val::Float(f) => ("galva_rt_str_from_f64", f.into()),
-            Val::Tensor(_) => {
-                return err("interpolating a tensor is not in the compiled subset yet");
+            Val::Tensor(p) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_str_from_tensor")
+                    .expect("declared in the runtime");
+                let call = self
+                    .builder
+                    .build_call(function, &[p.into()], "sft")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.emit_drop(p)?;
+                return match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(h)) => Ok(h),
+                    _ => err("tensor formatting did not return a string — internal error"),
+                };
             }
             Val::List(_, _) => {
                 return err("interpolating a list is not in the compiled subset yet");
+            }
+            Val::Object(_, _) => {
+                return err("interpolating an object is not in the compiled subset yet");
             }
             Val::Text(p) => return Ok(p),
         };
@@ -2881,6 +3065,147 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// `charTokens(path)` — the corpus object, shape registered once.
+    fn char_tokens_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 1 {
+            return err("`charTokens` takes the corpus path");
+        }
+        let v = self.expr(&args[0].value)?;
+        let Val::Text(path) = v else {
+            self.drop_value(v)?;
+            return err("`charTokens` needs a string path");
+        };
+        let function = self
+            .module
+            .get_function("galva_rt_char_tokens")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(function, &[path.into()], "chartok")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.emit_drop_str(path)?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(handle)) =
+            call.try_as_basic_value()
+        else {
+            return err("charTokens did not return an object — internal error");
+        };
+        // The fixed corpus shape — registered once, shared by every object
+        // this builtin produces.
+        let shape = self.obj_shapes.iter().position(|s| {
+            s.len() == 2
+                && s[0] == ("tokens".to_string(), ScalarTy::Tensor)
+                && s[1] == ("vocab".to_string(), ScalarTy::Int)
+        });
+        let shape = match shape {
+            Some(i) => i,
+            None => {
+                self.obj_shapes.push(vec![
+                    ("tokens".to_string(), ScalarTy::Tensor),
+                    ("vocab".to_string(), ScalarTy::Int),
+                ]);
+                self.obj_shapes.len() - 1
+            }
+        };
+        Ok(Val::Object(handle, shape))
+    }
+
+    /// `detokenize(ids, path)` — ids back to text with the same vocabulary.
+    fn detokenize_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 2 {
+            return err("`detokenize` takes the id tensor and the corpus path");
+        }
+        let ids = self.expr(&args[0].value)?;
+        let Val::Tensor(ids) = ids else {
+            self.drop_value(ids)?;
+            return err("`detokenize` needs an id tensor first");
+        };
+        let path = self.expr(&args[1].value)?;
+        let Val::Text(path) = path else {
+            self.emit_drop(ids)?;
+            self.drop_value(path)?;
+            return err("`detokenize` needs the corpus path second");
+        };
+        let function = self
+            .module
+            .get_function("galva_rt_detokenize")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(function, &[ids.into(), path.into()], "detok")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.emit_drop(ids)?;
+        self.emit_drop_str(path)?;
+        match call.try_as_basic_value() {
+            either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
+                Ok(Val::Text(p))
+            }
+            _ => err("detokenize did not return a string — internal error"),
+        }
+    }
+
+    /// `obj.key` — member access, typed at compile time by the object's
+    /// registered shape. Objects are plain variables in this slice.
+    fn member_read(&mut self, object: &Expr, key: &str) -> Result<Val<'ctx>, CompileError> {
+        let v = self.expr(object)?;
+        if let Val::Tensor(handle) = v {
+            return match key {
+                "grad" => {
+                    let result = self.rt_call_tensor("galva_rt_grad", &[handle.into()]);
+                    self.emit_drop(handle)?;
+                    result.map(Val::Tensor)
+                }
+                _ => {
+                    self.emit_drop(handle)?;
+                    err(format!(
+                        "the tensor member `.{key}` is not in the compiled subset yet"
+                    ))
+                }
+            };
+        }
+        let Val::Object(handle, shape) = v else {
+            self.drop_value(v)?;
+            return err("member access compiles on tensors and objects in the compiled subset");
+        };
+        let Some((_, ty)) = self
+            .obj_shapes
+            .get(shape)
+            .and_then(|keys| keys.iter().find(|(k, _)| k == key))
+            .cloned()
+        else {
+            self.emit_drop_obj(handle)?;
+            return err(format!("this object has no key `{key}` at compile time"));
+        };
+        let key_bytes = self
+            .builder
+            .build_global_string_ptr(key, "objkey")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let function = self
+            .module
+            .get_function("galva_rt_obj_get")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(
+                function,
+                &[handle.into(), key_bytes.as_pointer_value().into()],
+                "oget",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.emit_drop_obj(handle)?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+            call.try_as_basic_value()
+        else {
+            return err("object read did not return a word — internal error");
+        };
+        self.unmarshal_in(word, ty)
+    }
+
     /// A list literal: `[]` starts untyped, `[a, b]` types from its first
     /// element — homogeneous, mismatch is a compile error in words.
     fn list_literal(
@@ -2900,10 +3225,12 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Float(_) => ScalarTy::Float,
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
-                Val::List(_, _) | Val::Text(_) => {
+                Val::List(_, _) | Val::Text(_) | Val::Object(_, _) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
-                    return err("lists of lists or strings are not in the compiled subset yet");
+                    return err(
+                        "lists of lists, strings or objects are not in the compiled subset yet",
+                    );
                 }
             };
             match elem_ty {
@@ -2955,6 +3282,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Tensor(p) => self.emit_drop(p),
             Val::List(p, lty) => self.emit_drop_list(p, lty),
             Val::Text(p) => self.emit_drop_str(p),
+            Val::Object(p, _) => self.emit_drop_obj(p),
             _ => Ok(()),
         }
     }
@@ -3110,6 +3438,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(_) => err(format!("`{name}` needs a number, not a boolean")),
             Val::List(_, _) => err(format!("`{name}` needs a number or tensor, not a list")),
             Val::Text(_) => err(format!("`{name}` needs a number or tensor, not a string")),
+            Val::Object(_, _) => err(format!("`{name}` needs a number or tensor, not an object")),
         }
     }
 
@@ -3396,6 +3725,12 @@ impl<'ctx> Compiler<'ctx> {
             return Ok(self.i64().const_int(0, false));
         }
         match value {
+            Val::Object(p, _) => {
+                self.emit_drop_obj(p)?;
+                return err(
+                    "printing an object is not in the compiled subset yet — print its keys",
+                );
+            }
             Val::Text(p) => {
                 let function = self
                     .module

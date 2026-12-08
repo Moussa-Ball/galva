@@ -10,7 +10,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M2 | Checking: names, types, named axes, units | in progress — next |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | in progress |
-| M5 | Native CPU compiler (LLVM), `galva build` | in progress — slices 1-2 done: scalars + tensors compile natively |
+| M5 | Native CPU compiler (LLVM), `galva build` | tiny-gpt compiles and trains natively, byte-exact — fusion slice remains |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
