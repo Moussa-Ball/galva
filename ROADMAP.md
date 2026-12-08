@@ -1,7 +1,7 @@
 # Galva Roadmap
 
 Status legend: `planned` · `in progress` · `done`. A milestone is `done` only when its exit
-criteria pass in CI. Website and documentation work runs alongside every milestone.
+criteria pass in the local verification suite. Website and documentation work runs alongside every milestone.
 
 | # | Milestone | Status |
 |---|---|---|
@@ -21,8 +21,9 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 ## M0 — Foundations ✅
 
 - `AGENTS.md`, `SPEC.md` v0.1, `ROADMAP.md`, `README.md`, licenses, `CHANGELOG.md`.
-- Rust workspace with pinned toolchain, `cargo deny` configuration, CI (GitHub Actions:
-  fmt, clippy, test, deny, website build).
+- Rust workspace with pinned toolchain, `cargo deny` configuration. (A GitHub Actions
+  CI existed at M0 and was removed in December 2026 — verification is local and complete,
+  see AGENTS.md §10; it returns when the project wants it, with the LLVM setup it needs.)
 - Astro + Starlight website with EN/FR i18n, design tokens, landing page, docs skeleton,
   roadmap page fed by `website/src/data/status.json`.
 

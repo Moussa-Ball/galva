@@ -15,7 +15,7 @@ Reads like a thought. Checked before it runs. Native on every machine.
 > subset — numbers, text, lists, objects, functions, pipes, control flow — plus
 > **named-axis tensors with automatic differentiation**. A small network learns XOR
 > end to end in [`examples/learn-xor.gva`](examples/learn-xor.gva), replayed and
-> verified in CI. The pieces not yet built (kernels, the standard library, native
+> verified in the workspace test suite. The pieces not yet built (kernels, the standard library, native
 > compilation) are documented as the target design, not as existing features.
 
 ## Why Galva

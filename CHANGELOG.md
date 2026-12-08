@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+
+- The GitHub Actions workflow. It ran on every push but could never pass as
+  written — the workspace now requires LLVM 18, which the runners do not
+  provide — and Moussa does not build with GitHub Actions. Verification is
+  the local suite of AGENTS.md §10, which is complete; CI returns when the
+  project wants it, with the LLVM setup it needs.
+
+
 ### Added — M5 slice 2: tensors in compiled programs
 
 - **`dot` contractions and `sum`/`mean` reductions compile** — `over:` axis

@@ -86,7 +86,7 @@ galva/
 │   ├── galva-lsp/         # language server
 │   └── galva-cli/         # the `galva` binary
 ├── std/                   # the standard library, written in Galva (.gva)
-├── examples/              # runnable examples, each one tested in CI
+├── examples/              # runnable examples, each one covered by the test suite
 ├── tests/                 # cross-crate and end-to-end tests (golden files)
 ├── benches/               # reproducible benchmarks
 ├── fuzz/                  # cargo-fuzz targets (parser, type checker)
@@ -166,7 +166,7 @@ Snapshot-test every diagnostic. A diagnostic change is a user-visible change (§
 | Golden end-to-end tests | `tests/` | every language feature: `.gva` input → expected output or diagnostic |
 | Gradient checks | `galva-autodiff` | every differentiable op, against finite differences |
 | Backend parity | `tests/parity/` | every op on every backend vs the interpreter |
-| Examples | `examples/` | every example builds and runs in CI (small sizes) |
+| Examples | `examples/` | every example builds and runs in the workspace tests (small sizes) |
 | Fuzzing | `fuzz/` | parser and type checker must never panic |
 | Benchmarks | `benches/` | any performance claim |
 
@@ -221,7 +221,7 @@ step, so that at any moment it shows exactly what Galva can do today.
   typography (non-breaking space before `: ; ! ?`, « guillemets »). Code stays in English
   in both languages; prose and comments in prose examples are translated.
 - Every page states the status of what it describes: `Available`, `Experimental` or `Planned`.
-- Every code sample on the site is a real file compiled in CI (`examples/` or doc tests).
+- Every code sample on the site is a real file checked by the workspace tests (`examples/` or doc tests).
   A sample that does not compile with the current compiler must be marked `Planned`.
 - `website/src/data/status.json` is updated whenever a roadmap item changes state.
 - SEO: unique title and description per page and language, one `h1`, canonical URLs,
