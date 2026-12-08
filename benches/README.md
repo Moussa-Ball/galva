@@ -81,6 +81,59 @@ lists per step). Fixed in the codegen; the probe suite (`330 MiB → 2 MiB` on
 the reproducer) is the regression evidence. Measurement beats reasoning
 about ownership on paper, again.
 
+## The fusion campaign (2026-12-08) — tensor-kernel optimization, both sides benefit
+
+One full tiny-gpt training run (2000 adam steps + generation), dev machine of
+record, release build. All entries bit-for-bit identical output, verified by
+diff against the interpreter oracle at every step — fusion here never means
+approximation: every transformation preserves the exact per-element operation
+order.
+
+| stage | wall time | note |
+|---|---|---|
+| session start, native | 46.8 s | leak fixed, before any fusion |
+| session start, interpreter | 47.4 s | same kernels |
+| **final, native** | **21.5 s** | 2.2× — 18 MiB RSS |
+| **final, interpreter** | **22.2 s** | 2.1× — same shared kernels, honest framing: both sides benefit equally |
+
+What carried the win, in measured order of impact:
+
+1. **Vectorized matmul inner loop** — the whale. The op census
+   (`GALVA_TENSOR_CENSUS=1`, counts + per-op timing) showed `contract` alone
+   at 46.5% of wall time. The rank-1-update inner loop indexed with bounds
+   checks LLVM could not elide; the slice-zip form vectorizes. Parallelizing
+   across output elements never reorders any element's own accumulation, so
+   bit-exact. **2.1× end-to-end, alone.**
+2. arrange identity zero-copy, contraction-output double-copy elimination
+   (another full copy of every matmul output gone), fused single-pass backward
+   kernels (unary ops, same-shape div, softmax — replacing op compositions
+   that materialized up to 5 intermediates), nodeless backward (gradient
+   arithmetic no longer builds autodiff graph nodes it will never use —
+   first-order backward never differentiates itself). Each a few percent at
+   most; the census-guided lesson is that elementwise fusion, the ADR-0002
+   favorite, is worth little on this workload — the matmul was the prize.
+
+Negative/positive results of record:
+
+- **target-cpu=native: no measurable gain** over the generic build once the
+  kernel vectorizes (20.97 s vs 20.6 s, within noise) — short loops on small
+  tensors are memory-bound, not ISA-bound. Not adopted; no config added.
+- **Build-to-build layout noise on this machine is ±15%.** An early fused
+  binary measured 53.8 s against 45.5 s for its predecessor — a "regression"
+  that vanished entirely when the same behaviors were A/B-tested inside one
+  binary (env-switched: 46.6 vs 46.5). **Methodology rule, standing from
+  here: cross-build comparisons are worthless at the 15% level; behavioral
+  A/B must be runtime-switchable in a single binary.** GALVA_COPY_IDENTITY
+  and GALVA_SCALAR_MATMUL are kept in the tree for exactly this purpose.
+- Fusing elementwise chains (the original fusion plan) measured small because
+  the census showed mul/add/div/sub/unary combined at ~4% of time. Measure
+  first, then aim — the census exists because intuition was wrong twice.
+
+The census itself: `GALVA_TENSOR_CENSUS=1` prints op counts, output elements
+and per-op time share at process exit; zero cost when off (one branch per op,
+no clock reads). It is the standing profiling tool now that perf/ptrace are
+locked down on the dev machine.
+
 ## History
 
 | Date | Commit | Wall time | Note |

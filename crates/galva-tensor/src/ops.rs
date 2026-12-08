@@ -46,6 +46,16 @@ fn binary(
     f: impl Fn(f32, f32) -> f32,
 ) -> Result<Rc<Tensor>> {
     let axes = broadcast_axes(a, b)?;
+    let _t = crate::census::time_op(
+        match op {
+            Op::Add => "t_add",
+            Op::Sub => "t_sub",
+            Op::Mul => "t_mul",
+            Op::Div => "t_div",
+            _ => "t_binary",
+        },
+        0,
+    );
 
     // Fast path — same axes in the same order (the common case: residuals,
     // gradient accumulation, weight arithmetic). Element i means the same
@@ -132,6 +142,7 @@ pub fn div(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
 // ---- elementwise unary ----
 
 fn unary(x: &Rc<Tensor>, op: Op, f: impl Fn(f32) -> f32) -> Result<Rc<Tensor>> {
+    let _t = crate::census::time_op("t_unary", 0);
     let data = x.data.iter().map(|&v| f(v)).collect();
     Ok(produced(op, vec![x.clone()], x.axes.clone(), data))
 }
@@ -171,6 +182,7 @@ pub fn pow_const(x: &Rc<Tensor>, exponent: f32) -> Result<Rc<Tensor>> {
 // ---- reductions ----
 
 fn reduce(x: &Rc<Tensor>, over: &[String], divide_by_count: bool, op: Op) -> Result<Rc<Tensor>> {
+    let _t = crate::census::time_op("t_reduce", 0);
     for name in over {
         if x.axis(name).is_none() {
             return err(format!(
@@ -349,6 +361,7 @@ fn contract_general(
     b_canon.extend(over.iter().map(|n| b.axis(n).unwrap().clone()));
     b_canon.extend(b_only.iter().cloned());
 
+    let _t = crate::census::time_op("t_contract", 0);
     let a_flat = arrange(a, &a_canon)?;
     let b_flat = arrange(b, &b_canon)?;
 
@@ -361,7 +374,14 @@ fn contract_general(
 
     // Canonical output layout [batch, a-only, b-only]: the inner loop is a
     // rank-1 update — contiguous in the b-only dimension for both the b reads
-    // and the output writes, so the compiler can vectorize it.
+    // and the output writes. The slice-zip form lets LLVM drop every bounds
+    // check and vectorize the inner loop; parallelizing across ni never
+    // reorders any output element's own accumulation over ki, so the result
+    // is bit-for-bit identical to the scalar walk. GALVA_SCALAR_MATMUL=1
+    // selects the original indexing form — kept for honest same-binary A/B
+    // measurement, because build-to-build layout noise on the dev machine
+    // swings timings far beyond this kernel's effect.
+    let scalar_loops = scalar_matmul();
     let mut canon_data = vec![0.0f32; bn * m * n];
     for bi in 0..bn {
         for mi in 0..m {
@@ -373,8 +393,16 @@ fn contract_general(
                     continue;
                 }
                 let b_row = (bi * k + ki) * n;
-                for ni in 0..n {
-                    canon_data[out_row + ni] += av * b_flat.data[b_row + ni];
+                if scalar_loops {
+                    for ni in 0..n {
+                        canon_data[out_row + ni] += av * b_flat.data[b_row + ni];
+                    }
+                } else {
+                    let out_slice = &mut canon_data[out_row..out_row + n];
+                    let b_slice = &b_flat.data[b_row..b_row + n];
+                    for (o, &bv) in out_slice.iter_mut().zip(b_slice.iter()) {
+                        *o += av * bv;
+                    }
                 }
             }
         }
@@ -388,6 +416,20 @@ fn contract_general(
         .chain(b_only.iter())
         .cloned()
         .collect();
+    // When the canonical layout already is the requested output order — the
+    // common case, [batch, a-only, b-only] with no reordering — the data moves
+    // straight into the output tensor. The detour through arrange used to
+    // copy every contraction output a second time: never materialize a no-op.
+    if canon_axes == out_axes {
+        return Ok(produced(
+            Op::Contract {
+                over: over.to_vec(),
+            },
+            vec![a.clone(), b.clone()],
+            out_axes.to_vec(),
+            canon_data,
+        ));
+    }
     let canon_tensor = Tensor::raw(canon_axes, canon_data);
     let ordered = arrange(&canon_tensor, out_axes)?;
     Ok(produced(
@@ -403,6 +445,7 @@ fn contract_general(
 // ---- softmax ----
 
 pub fn softmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
+    let _t = crate::census::time_op("t_softmax", 0);
     let Some(axis) = x.axis(over) else {
         return err(format!(
             "cannot softmax over `{over}` — this tensor has no such axis"
@@ -700,4 +743,9 @@ pub fn causal_mask(tokens: usize, keys: usize) -> Rc<Tensor> {
         data,
     )
     .expect("causal mask data always matches its axes")
+}
+
+fn scalar_matmul() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GALVA_SCALAR_MATMUL").is_ok())
 }

@@ -12,6 +12,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod backward;
+mod census;
 pub mod ops;
 
 pub use ops::*;
@@ -346,6 +347,35 @@ impl Tensor {
     }
 }
 
+// Backward is first-order: the arithmetic that computes gradients is never
+// itself differentiated. While a backward walk is running, produced() and
+// arrange() skip building graph nodes entirely — millions of node
+// allocations (a Vec of inputs, Rc clones, op payloads) that existed only to
+// be dropped, never materialized. Values are unaffected bit-for-bit; only
+// the graph bookkeeping disappears.
+thread_local! {
+    static IN_BACKWARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn in_backward() -> bool {
+    IN_BACKWARD.with(|c| c.get())
+}
+
+pub(crate) struct BackwardGuard {
+    prev: bool,
+}
+
+pub(crate) fn enter_backward() -> BackwardGuard {
+    let prev = IN_BACKWARD.with(|c| c.replace(true));
+    BackwardGuard { prev }
+}
+
+impl Drop for BackwardGuard {
+    fn drop(&mut self) {
+        IN_BACKWARD.with(|c| c.set(self.prev));
+    }
+}
+
 /// Build a tensor produced by an operation: data, axes, and the graph node.
 pub(crate) fn produced(
     op: Op,
@@ -353,13 +383,57 @@ pub(crate) fn produced(
     axes: Vec<Axis>,
     data: Vec<f32>,
 ) -> Rc<Tensor> {
+    census::tick(op.name(), data.len());
+    let node = if in_backward() {
+        None
+    } else {
+        Some(Node { op, inputs })
+    };
     Rc::new(Tensor {
         id: next_id(),
         axes,
         data,
         grad: RefCell::new(None),
-        node: Some(Node { op, inputs }),
+        node,
     })
+}
+
+impl Op {
+    /// Stable lowercase name for census reporting.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Op::Add => "add",
+            Op::Sub => "sub",
+            Op::Mul => "mul",
+            Op::Div => "div",
+            Op::Neg => "neg",
+            Op::PowConst(_) => "pow_const",
+            Op::Exp => "exp",
+            Op::Log => "log",
+            Op::Sqrt => "sqrt",
+            Op::Tanh => "tanh",
+            Op::Relu => "relu",
+            Op::Sigmoid => "sigmoid",
+            Op::Contract { .. } => "contract",
+            Op::Sum { .. } => "sum",
+            Op::Mean { .. } => "mean",
+            Op::Softmax { .. } => "softmax",
+            Op::CrossEntropy { .. } => "cross_entropy",
+            Op::Flat { .. } => "flat",
+            Op::Rename { .. } => "rename",
+            Op::Arrange { .. } => "arrange",
+            Op::Split { .. } => "split",
+            Op::Gather { .. } => "gather",
+            Op::Argmax { .. } => "argmax",
+            Op::Narrow { .. } => "narrow",
+            Op::Scalar => "scalar",
+        }
+    }
+}
+
+fn copy_identity() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GALVA_COPY_IDENTITY").is_ok())
 }
 
 /// Reorder axes (and expand new ones of size 1) to the requested arrangement —
@@ -377,9 +451,20 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
             ));
         }
     }
-    // Fast path — same axes in the same order: a plain copy, no index work.
+    // Fast path — same axes in the same order: arranging changes nothing at
+    // all, so the operation is the identity function. Return the tensor
+    // itself: no copy, no allocation, no graph node. The backward of the
+    // identity is the identity, so gradients are bit-for-bit unaffected —
+    // this is the first fusion rule: never materialize a no-op.
+    // GALVA_COPY_IDENTITY=1 restores the copying behaviour — an A/B probe
+    // kept because the zero-copy version measured SLOWER once and the
+    // mechanism is not yet understood (see benches/README.md).
     let out_len: usize = axes.iter().map(|a| a.size).product();
     if axes == tensor.axes.as_slice() {
+        if !copy_identity() {
+            return Ok(tensor.clone());
+        }
+        census::tick("arrange", out_len);
         return Ok(Rc::new(Tensor {
             id: next_id(),
             axes: axes.to_vec(),
@@ -393,6 +478,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
             }),
         }));
     }
+    let _t = crate::census::time_op("t_arrange", 0);
     // Map each output position back to the input. Every stride and position
     // is resolved once; the walk itself is incremental carries, like binary.
     let in_strides = tensor.strides();
@@ -419,17 +505,23 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
             in_index -= step[pos] * axes[pos].size;
         }
     }
+    census::tick("arrange", out_len);
+    let node = if in_backward() {
+        None
+    } else {
+        Some(Node {
+            op: Op::Arrange {
+                axes: axes.to_vec(),
+            },
+            inputs: vec![tensor.clone()],
+        })
+    };
     Ok(Rc::new(Tensor {
         id: next_id(),
         axes: axes.to_vec(),
         data,
         grad: RefCell::new(None),
-        node: Some(Node {
-            op: Op::Arrange {
-                axes: axes.to_vec(),
-            },
-            inputs: vec![tensor.clone()],
-        }),
+        node,
     }))
 }
 

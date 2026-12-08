@@ -6,6 +6,35 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — M5 slice 8: the fusion campaign — 2.1× faster training, bit-exact
+
+- **Vectorized contraction kernel** — the measured whale (46.5% of wall time
+  by the new op census). The rank-1-update inner loop now vectorizes through
+  the slice-zip form; accumulation order per output element is unchanged, so
+  results are bit-for-bit identical. 2.1× end-to-end on tiny-gpt, for the
+  interpreter and compiled programs alike (shared kernels, honest framing).
+- **Zero-copy identity arrange** — arranging to the axes a tensor already
+  has returns the tensor itself: no copy, no graph node. Halved arrange
+  traffic (3.1 G → 1.5 G elements).
+- **Contraction output moves instead of copying** when the canonical layout
+  already is the output order — another ~940 M copied elements gone per run.
+- **Fused backward kernels** — unary elementwise ops, same-shape division
+  and softmax compute gradients in a single pass with a single allocation,
+  replacing compositions that materialized up to five intermediates; per
+  element the exact same arithmetic in the exact same order — bit-exact.
+- **Nodeless backward** — gradient arithmetic no longer allocates autodiff
+  graph nodes it can never use (backward is first-order).
+- **`GALVA_TENSOR_CENSUS=1`** — op counts, output-element traffic and per-op
+  time share printed at exit, for the interpreter and compiled programs
+  alike; zero cost when off. The standing profiler, since perf/ptrace are
+  locked down on the dev machine.
+- tiny-gpt end-to-end: native 46.8 s → **21.5 s** (18 MiB), interpreter
+  47.4 s → **22.2 s** — output diff-verified identical at every stage.
+  Methodology lessons and negative results (target-cpu=native: no gain;
+  cross-build layout noise is ±15% and runtime-switchable A/B is now the
+  required protocol) are in benches/README.md.
+
+
 ### Added — M5 slice 7: tiny-gpt compiles and trains natively, byte-exact
 
 - **The M5 exit criterion is met.** `examples/tiny-gpt.gva` compiles to a

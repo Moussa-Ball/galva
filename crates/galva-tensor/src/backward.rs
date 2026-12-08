@@ -19,6 +19,8 @@ use crate::{Axis, Op, Result, Tensor, arrange, err};
 /// Compute the gradients of `loss` (a scalar) with respect to every leaf tensor
 /// it was built from. Gradients land in each leaf's `grad` cell.
 pub fn backward(loss: &Rc<Tensor>) -> Result<()> {
+    let _t_total = crate::census::time_op("t_backward_all", 0);
+    let _nodeless = crate::enter_backward();
     if loss.len() != 1 {
         return err(format!(
             "backward needs a single number — this tensor has shape {}",
@@ -94,6 +96,28 @@ impl Tensor {
     }
 }
 
+/// Fused elementwise backward kernel: one pass, one allocation, no temporary
+/// materialization and no graph-node construction — the composition it
+/// replaces computed the same arithmetic per element in the same order, so
+/// the result is bit-for-bit identical. `f` receives the input value, the
+/// output value and the output gradient of one cell.
+fn fused_unary_backward(
+    input: &Rc<Tensor>,
+    output: &Rc<Tensor>,
+    grad_out: &Rc<Tensor>,
+    f: impl Fn(f32, f32, f32) -> f32,
+) -> Result<Rc<Tensor>> {
+    // Elementwise unary ops preserve shape exactly, so cell i means the same
+    // coordinates in all three tensors — no index arithmetic at all.
+    debug_assert_eq!(input.axes, output.axes);
+    debug_assert_eq!(output.axes, grad_out.axes);
+    let mut data = Vec::with_capacity(input.data.len());
+    for i in 0..input.data.len() {
+        data.push(f(input.data[i], output.data[i], grad_out.data[i]));
+    }
+    Tensor::from_data(input.axes.clone(), data)
+}
+
 /// Gradient of each input of one operation, given the output gradient.
 fn backward_node(
     output: &Rc<Tensor>,
@@ -122,6 +146,26 @@ fn backward_node(
             ])
         }
         Op::Div => {
+            // Same shapes end to end — the common case — fuses into a single
+            // pass computing both gradients at once. Per element the exact
+            // operations of the composition in the exact same order, so
+            // bit-for-bit identical: ga = g / b; t1 = b*b; t2 = g*a; gb = -(t2/t1).
+            if inputs[0].axes == inputs[1].axes && inputs[0].axes == grad_out.axes {
+                let (a, b) = (&inputs[0], &inputs[1]);
+                let mut ga_data = Vec::with_capacity(a.data.len());
+                let mut gb_data = Vec::with_capacity(a.data.len());
+                for i in 0..a.data.len() {
+                    let (av, bv, g) = (a.data[i], b.data[i], grad_out.data[i]);
+                    ga_data.push(g / bv);
+                    let t1 = bv * bv;
+                    let t2 = g * av;
+                    gb_data.push(-(t2 / t1));
+                }
+                return Ok(vec![
+                    Some(Tensor::from_data(a.axes.clone(), ga_data)?),
+                    Some(Tensor::from_data(b.axes.clone(), gb_data)?),
+                ]);
+            }
             let ga = div(grad_out, &inputs[1])?;
             // d(a/b)/db = -a / b²
             let b2 = mul(&inputs[1], &inputs[1])?;
@@ -132,25 +176,63 @@ fn backward_node(
                 Some(unbroadcast(&gb, &inputs[1].axes)?),
             ])
         }
-        Op::Neg => Ok(vec![Some(neg(grad_out)?)]),
+        Op::Neg => Ok(vec![Some(fused_unary_backward(
+            &inputs[0],
+            output,
+            grad_out,
+            |_, _, g| -g,
+        )?)]),
         Op::PowConst(exponent) => {
-            // d x^e = e * x^(e-1) * dx
-            let coef = pow_const(&inputs[0], exponent - 1.0)?;
-            let scale = mul(&coef, &Tensor::scalar(*exponent))?;
-            Ok(vec![Some(mul(grad_out, &scale)?)])
+            // d x^e = e * x^(e-1) * dx — fused: c = x^(e-1); s = c * e; r = g * s,
+            // the composition's exact per-element operation order.
+            let e = *exponent;
+            Ok(vec![Some(fused_unary_backward(
+                &inputs[0],
+                output,
+                grad_out,
+                move |x, _, g| {
+                    let c = x.powf(e - 1.0);
+                    let sc = c * e;
+                    g * sc
+                },
+            )?)])
         }
-        Op::Exp => Ok(vec![Some(mul(grad_out, output)?)]),
-        Op::Log => Ok(vec![Some(div(grad_out, &inputs[0])?)]),
+        Op::Exp => Ok(vec![Some(fused_unary_backward(
+            &inputs[0],
+            output,
+            grad_out,
+            |_, y, g| g * y,
+        )?)]),
+        Op::Log => Ok(vec![Some(fused_unary_backward(
+            &inputs[0],
+            output,
+            grad_out,
+            |x, _, g| g / x,
+        )?)]),
         Op::Sqrt => {
-            // d sqrt(x) = dx / (2 sqrt(x))
-            let two = mul(output, &Tensor::scalar(2.0))?;
-            Ok(vec![Some(div(grad_out, &two)?)])
+            // d sqrt(x) = dx / (2 sqrt(x)) — fused: t = y * 2; r = g / t.
+            Ok(vec![Some(fused_unary_backward(
+                &inputs[0],
+                output,
+                grad_out,
+                |_, y, g| {
+                    let t = y * 2.0;
+                    g / t
+                },
+            )?)])
         }
         Op::Tanh => {
-            // d tanh = (1 - tanh²) dx
-            let squared = mul(output, output)?;
-            let one_minus = sub(&Tensor::ones(output.axes.clone()), &squared)?;
-            Ok(vec![Some(mul(grad_out, &one_minus)?)])
+            // d tanh = (1 - tanh²) dx — fused: sq = y * y; om = 1 - sq; r = g * om.
+            Ok(vec![Some(fused_unary_backward(
+                &inputs[0],
+                output,
+                grad_out,
+                |_, y, g| {
+                    let sq = y * y;
+                    let om = 1.0 - sq;
+                    g * om
+                },
+            )?)])
         }
         Op::Relu => {
             let mut data = vec![0.0f32; inputs[0].data.len()];
@@ -160,9 +242,17 @@ fn backward_node(
             Ok(vec![Some(Tensor::from_data(inputs[0].axes.clone(), data)?)])
         }
         Op::Sigmoid => {
-            let one_minus = sub(&Tensor::ones(output.axes.clone()), output)?;
-            let deriv = mul(output, &one_minus)?;
-            Ok(vec![Some(mul(grad_out, &deriv)?)])
+            // fused: om = 1 - y; d = y * om; r = g * d.
+            Ok(vec![Some(fused_unary_backward(
+                &inputs[0],
+                output,
+                grad_out,
+                |_, y, g| {
+                    let om = 1.0 - y;
+                    let d = y * om;
+                    g * d
+                },
+            )?)])
         }
         Op::Sum { over } => Ok(vec![Some(spread(grad_out, &inputs[0].axes, over, 1.0)?)]),
         Op::Mean { over } => {
@@ -179,12 +269,31 @@ fn backward_node(
         }
         Op::Contract { over } => backward_contract(output, inputs, over, grad_out),
         Op::Softmax { over } => {
-            // dx = y * (dy - sum(dy * y, over)) — the classic softmax jacobian.
-            let prod = mul(grad_out, output)?;
-            let summed = sum(&prod, std::slice::from_ref(over))?;
-            let spread_back = spread(&summed, &output.axes, std::slice::from_ref(over), 1.0)?;
-            let shifted = sub(grad_out, &spread_back)?;
-            Ok(vec![Some(mul(output, &shifted)?)])
+            // dx = y * (dy - sum(dy * y, over)) — the classic softmax jacobian,
+            // fused: per fiber, accumulate dot = sum(g*y) in ascending k order
+            // (the exact accumulation order of reduce(), so bit-for-bit
+            // identical), then write y*(g - dot) — one allocation instead of
+            // five intermediate tensors.
+            let y = output;
+            let pos = y.axis_index(over).unwrap();
+            let size = y.axes[pos].size;
+            let inner: usize = y.axes[pos + 1..].iter().map(|a| a.size).product();
+            let outer: usize = y.axes[..pos].iter().map(|a| a.size).product();
+            let mut data = vec![0.0f32; y.data.len()];
+            for o in 0..outer {
+                for i in 0..inner {
+                    let base = o * size * inner + i;
+                    let mut dot = 0.0f32;
+                    for k in 0..size {
+                        dot += grad_out.data[base + k * inner] * y.data[base + k * inner];
+                    }
+                    for k in 0..size {
+                        let idx = base + k * inner;
+                        data[idx] = y.data[idx] * (grad_out.data[idx] - dot);
+                    }
+                }
+            }
+            Ok(vec![Some(Tensor::from_data(y.axes.clone(), data)?)])
         }
         Op::CrossEntropy { classes } => backward_cross_entropy(output, inputs, classes, grad_out),
         Op::Flat { .. } | Op::Rename { .. } | Op::Arrange { .. } | Op::Split { .. } => {
