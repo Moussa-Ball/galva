@@ -51,9 +51,10 @@ These are hard rules. Breaking one is a bug, even if everything else works.
    (crates.io, npm, any registry), create a release, change DNS or touch Cloudflare without
    Moussa's explicit approval in the current session. Building and previewing locally is
    always allowed.
-7. **Git hygiene.** Never push to `main` directly, never force-push, never rewrite published
-   history. Do not push at all unless asked. Commit messages never contain tool attribution
-   footers (no "Generated with…", no "Co-Authored-By: <tool>").
+7. **Git hygiene.** Trunk-based, decided by Moussa: commit and push to `main` as work is
+   verified — `main` must always be green, never force-push, never rewrite published history.
+   Commit messages never contain tool attribution footers (no "Generated with…",
+   no "Co-Authored-By: <tool>").
 8. **No secrets** in the repository, in logs, in test fixtures or in the website.
 
 ## 3. Repository layout
@@ -191,7 +192,7 @@ machine (see §11). Never mark a failing test as ignored to get green; fix it or
    `feat(syntax): parse pipe operator`, `fix(types): reject mismatched axes in dot`,
    `docs(website): add French page for layers`. Body explains *why*. No attribution footers.
 
-Work on a branch per milestone or feature (`feat/m1-parser`). Keep `main` always green.
+Work trunk-based on `main` (Moussa's decision) — keep it always green: verify before every push.
 
 ## 8. Documentation and website: they grow with the language
 
