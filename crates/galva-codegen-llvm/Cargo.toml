@@ -1,0 +1,15 @@
+[package]
+name = "galva-codegen-llvm"
+description = "LLVM native code generation for Galva (M5 — ADR 0002)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+either = "1"
+galva-syntax = { path = "../galva-syntax" }
+inkwell = { version = "0.5", features = ["llvm18-0"] }
+llvm-sys = { version = "180", features = ["prefer-dynamic"] }
+

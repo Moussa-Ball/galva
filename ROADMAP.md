@@ -10,7 +10,7 @@ criteria pass in CI. Website and documentation work runs alongside every milesto
 | M2 | Checking: names, types, named axes, units | in progress — next |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | in progress |
-| M5 | Native CPU compiler (LLVM), `galva build` | planned |
+| M5 | Native CPU compiler (LLVM), `galva build` | in progress — slice 1 done: scalar subset compiles natively |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
@@ -118,10 +118,21 @@ Progress so far:
 Architecture and first facts in ADR 0002. The opening measurement (tiny-gpt,
 instrumented interpreter) found the honest targets: backward is 75% of runtime,
 forward kernels 18%, interpreter dispatch only 8% — so the compiler's value is
-fusion and memory planning, not removing interpretation. Work proceeds in slices:
-profiling infrastructure (done, `GALVA_PROFILE=1`) → `galva-tensor` kernel and
-accumulation costs (**done: 16.4× on the standing workload, `benches/README.md`**) →
-minimal tensor IR → first LLVM codegen for the static subset → fusion. Every slice validated by parity against the interpreter.
+fusion and memory planning, not removing interpretation. Work proceeds in slices,
+each validated by parity against the interpreter:
+
+1. Profiling infrastructure — **done** (`GALVA_PROFILE=1`).
+2. `galva-tensor` kernel costs — **done: 16.4× on the standing workload**
+   (`benches/README.md`); the in-place-accumulation experiment measured slower
+   and was reverted unmerged, a documented negative result.
+3. `galva build` end-to-end pipeline on the static scalar subset — **done**:
+   integers, floats, strict booleans, arithmetic, lazy logic, `if`/`for`,
+   recursive integer functions, `print` — compiled through LLVM 18 (inkwell,
+   system library) to native executables, 14 parity tests, invalid IR rejected
+   by LLVM's verifier at compile time. fib(35): ~18.0 s interpreted, ~0.05 s
+   native, byte-identical output (`benches/README.md`).
+4. Next: tensor values in compiled programs (runtime-backed at first), the
+   tensor IR, fusion — the slices that attack the 75%.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.

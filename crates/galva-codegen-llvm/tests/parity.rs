@@ -1,0 +1,172 @@
+//! Parity tests: a program compiled to native code must print exactly what the
+//! interpreter prints. The interpreter is the correctness oracle (ADR 0002).
+
+use std::process::Command;
+
+fn assert_output(name: &str, source: &str, expected: &str) {
+    let parsed = galva_syntax::parser::parse_str(source);
+    assert!(!parsed.diagnostics.has_errors(), "{name}: parses");
+    let unique = format!("{}-{}", name, std::process::id());
+    let object = std::env::temp_dir().join(format!("galva-test-{unique}.o"));
+    let exe = std::env::temp_dir().join(format!("galva-test-{unique}"));
+    galva_codegen_llvm::compile_to_object(&parsed.program, &object)
+        .unwrap_or_else(|e| panic!("{name}: compiles: {e}"));
+    let link = Command::new("cc")
+        .arg(&object)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(link.status.success(), "{name}: links");
+    let run = Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_file(&object);
+    let _ = std::fs::remove_file(&exe);
+    assert!(run.status.success(), "{name}: exits cleanly");
+    let out = String::from_utf8(run.stdout).unwrap();
+    assert_eq!(
+        out, expected,
+        "{name}: output matches the hand-computed oracle"
+    );
+}
+
+#[test]
+fn fibonacci_recursive() {
+    assert_output(
+        "fibonacci",
+        "fn fib(n) {\n  if n < 2 { return n }\n  return fib(n - 1) + fib(n - 2)\n}\nfor n in 0..10 {\n  print(fib(n))\n}\n",
+        "0\n1\n1\n2\n3\n5\n8\n13\n21\n34\n",
+    );
+}
+
+#[test]
+fn integer_arithmetic_and_precedence() {
+    assert_output(
+        "arith",
+        "print(2 + 3 * 4)\nprint((2 + 3) * 4)\nprint(17 - 20)\nprint(100 / 7)\nprint(100 % 7)\n",
+        "14\n20\n-3\n14\n2\n",
+    );
+}
+
+#[test]
+fn division_and_modulo_signs_match_rust() {
+    // Rust semantics: truncation toward zero, remainder takes the dividend's sign.
+    assert_output(
+        "divsign",
+        "print(0 - 7 / 2)\nprint(0 - 7 % 2)\nprint(7 / (0 - 2))\nprint(7 % (0 - 2))\n",
+        "-3\n-1\n-3\n1\n",
+    );
+}
+
+#[test]
+fn comparisons_and_booleans() {
+    assert_output(
+        "cmp",
+        "print(1 < 2)\nprint(2 < 1)\nprint(3 == 3)\nprint(3 != 3)\nprint(2 <= 2)\nprint(2 >= 3)\nprint(true)\nprint(false)\n",
+        "true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n",
+    );
+}
+
+#[test]
+fn lazy_logic() {
+    // `and`/`or` must not evaluate the right side when the left decides.
+    assert_output(
+        "lazy",
+        "x = 0\nif x != 0 and 10 / x > 1 {\n  print(1)\n} else {\n  print(2)\n}\n",
+        "2\n",
+    );
+}
+
+#[test]
+fn for_loop_ranges() {
+    assert_output(
+        "ranges",
+        "for i in 1..=4 {\n  print(i)\n}\nfor j in 0..2 {\n  print(j)\n}\n",
+        "1\n2\n3\n4\n0\n1\n",
+    );
+}
+
+#[test]
+fn if_else_chains() {
+    assert_output(
+        "ifchain",
+        "x = 7\nif x < 5 {\n  print(1)\n} else if x < 10 {\n  print(2)\n} else {\n  print(3)\n}\n",
+        "2\n",
+    );
+}
+
+#[test]
+fn variables_reassignment() {
+    assert_output(
+        "vars",
+        "a = 5\na = a + 1\nprint(a)\nb = a * 2\nprint(b)\n",
+        "6\n12\n",
+    );
+}
+
+#[test]
+fn nested_loops() {
+    assert_output(
+        "nested",
+        "for i in 0..2 {\n  for j in 0..2 {\n    print(i * 10 + j)\n  }\n}\n",
+        "0\n1\n10\n11\n",
+    );
+}
+
+#[test]
+fn outside_the_subset_is_a_clear_error() {
+    let parsed = galva_syntax::parser::parse_str("print(\"hello\")\n");
+    assert!(!parsed.diagnostics.has_errors());
+    let result = galva_codegen_llvm::compile_to_ir(&parsed.program);
+    let Err(err) = result else {
+        panic!("floats are outside the integer subset — must be a hard error");
+    };
+    let message = err.to_string();
+    assert!(
+        message.contains("not in the compiled subset"),
+        "the error says what is missing in plain words, got: {message}"
+    );
+}
+
+#[test]
+fn strict_truthiness_matches_the_interpreter() {
+    let parsed = galva_syntax::parser::parse_str("if 5 { print(1) }\n");
+    assert!(!parsed.diagnostics.has_errors());
+    let Err(err) = galva_codegen_llvm::compile_to_ir(&parsed.program) else {
+        panic!("`if 5` is invalid Galva — the interpreter rejects it, so must the compiler");
+    };
+    assert!(
+        err.to_string().contains("does not guess truthiness"),
+        "the error mirrors the interpreter's rule, got: {err}"
+    );
+}
+
+#[test]
+fn float_arithmetic() {
+    assert_output(
+        "floats",
+        "print(1.5)\nprint(3.14 * 2.0)\nprint(1.0)\nx = 2.5\nprint(x + x)\nprint(10.0 / 4.0)\nprint(0.5 * 0.5 + 1.0)\n",
+        "1.5\n6.28\n1\n5\n2.5\n1.25\n",
+    );
+}
+
+#[test]
+fn float_comparison_is_bool() {
+    assert_output(
+        "floatcmp",
+        "print(1.5 < 2.0)\nprint(2.0 <= 1.5)\nprint(1.5 == 1.5)\n",
+        "true\nfalse\ntrue\n",
+    );
+}
+
+#[test]
+fn mixing_types_is_a_clear_error() {
+    let parsed = galva_syntax::parser::parse_str("print(1 + 1.5)\n");
+    assert!(!parsed.diagnostics.has_errors());
+    let Err(err) = galva_codegen_llvm::compile_to_ir(&parsed.program) else {
+        panic!("int/float mixing is outside the subset — must error clearly");
+    };
+    assert!(
+        err.to_string().contains("mixing integers and floats"),
+        "got: {err}"
+    );
+}

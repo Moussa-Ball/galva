@@ -6,6 +6,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`galva build` — the first native compilation slice (M5).** Programs in the
+  static scalar subset compile through LLVM to real native executables:
+  integers, floats, booleans as a strict type of their own, arithmetic,
+  comparisons, lazy `and`/`or`, `if`/`else` chains, `for` loops over ranges,
+  user functions with integer parameters (recursion included), `print`.
+  Anything outside the subset is a compile-time error in plain words — never
+  a guess, never a silent semantic drift. 14 parity tests pin the compiled
+  output against hand-computed oracles, including division/modulo sign
+  semantics and the interpreter's strict truthiness rule ("Galva does not
+  guess truthiness" — `if 5` is rejected by the compiler exactly as by the
+  interpreter). Invalid IR is rejected at compile time by LLVM's verifier.
+  LLVM 18 via `inkwell` 0.5, dynamically linked against the system library.
+- Benchmark `benches/fib32.gva` — the first native-vs-interpreter measurement.
+
+
 ### Fixed
 
 - Parser: error recovery in parameter lists could spin forever without consuming

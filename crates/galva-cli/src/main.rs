@@ -23,6 +23,7 @@ fn main() -> ExitCode {
         "check" => check(&args[1..]),
         "run" => run(&args[1..]),
         "fmt" => format_files(&args[1..]),
+        "build" => build(&args[1..]),
         "--version" | "-V" | "version" => {
             println!("galva {VERSION}");
             ExitCode::SUCCESS
@@ -39,6 +40,79 @@ fn main() -> ExitCode {
     }
 }
 
+/// Compile a program in the static integer subset to a native executable:
+/// LLVM object emission, then the system linker.
+fn build(args: &[String]) -> ExitCode {
+    let mut input = None;
+    let mut output = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                i += 1;
+                output = args.get(i).cloned();
+            }
+            path if input.is_none() => input = Some(path.to_string()),
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(path) = input else {
+        eprintln!("`galva build` needs a file, e.g. `galva build main.gva -o main`");
+        return ExitCode::FAILURE;
+    };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(err) => {
+            eprintln!("cannot read {path}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let parsed = parse_str(&source);
+    let color = ColorChoice::Auto;
+    if parsed.diagnostics.has_errors() {
+        for diagnostic in &parsed.diagnostics.items {
+            let out = render::render(diagnostic, &source, &path, color);
+            eprintln!("{}", out.text);
+        }
+        return ExitCode::FAILURE;
+    }
+    let object_path = std::env::temp_dir().join(format!(
+        "galva-build-{}-{}.o",
+        std::process::id(),
+        path.replace('/', "_")
+    ));
+    if let Err(err) = galva_codegen_llvm::compile_to_object(&parsed.program, &object_path) {
+        eprintln!("cannot compile {path}: {err}");
+        return ExitCode::FAILURE;
+    }
+    let exe =
+        output.unwrap_or_else(|| path.strip_suffix(".gva").unwrap_or(&path).to_string() + ".out");
+    let link = std::process::Command::new("cc")
+        .arg(&object_path)
+        .arg("-o")
+        .arg(&exe)
+        .output();
+    let _ = std::fs::remove_file(&object_path);
+    match link {
+        Ok(result) if result.status.success() => {
+            println!("{exe}");
+            ExitCode::SUCCESS
+        }
+        Ok(result) => {
+            eprintln!(
+                "the linker failed: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("cannot run the system linker `cc`: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn usage() {
     println!(
         "galva {VERSION} — the Galva programming language
@@ -50,6 +124,7 @@ COMMANDS:
     run <file.gva>     Run a Galva program (scalar subset for now)
     check <file.gva>   Parse a file and report every problem found
     fmt <file.gva>…    Format files in place (layout normalization, v1)
+    build <file.gva>   Compile to a native executable (integer subset, M5 slice 1)
 
 OPTIONS:
     -h, --help         Show this message

@@ -100,3 +100,28 @@ Consequences this measurement imposes:
    still separate kernel launches the compiler can fuse away entirely.
 5. `GALVA_PROFILE=1` stays in the tree as the standing measurement tool; every M5
    optimization claim is measured against it and against `benches/` end-to-end times.
+
+
+## Addendum — slice 1 facts (first `galva build` landing)
+
+The end-to-end pipeline now exists and is proven on the static scalar subset:
+parse → LLVM IR (inkwell 0.5, LLVM 18 dynamically linked against the system
+library) → object file → system linker → native executable. Facts measured:
+
+- fib(35) recursive: interpreter ~18.0 s, native ~0.05 s, byte-identical
+  output. ~350× on scalar recursion — consistent with consequence 1 above,
+  since scalar code is nearly pure dispatch in the interpreter. This does NOT
+  transfer to tensor workloads: there the kernels dominate, which is why the
+  tensor slices aim at fusion rather than dispatch removal.
+- The interpreter's strict semantics are mirrored exactly in compiled code:
+  `if` requires a real boolean ("does not guess truthiness"), comparisons
+  produce booleans printed as `true`/`false`, division/modulo follow Rust's
+  sign rules. Parity is enforced by 14 tests compiling, linking, executing
+  and diffing against oracles.
+- `inkwell` feasibility on the dev machine required `prefer-dynamic` — the
+  distribution's static LLVM archive is unusable (`libPolly` missing), the
+  shared `libLLVM-18.so` works. Pinned in `crates/galva-codegen-llvm/Cargo.toml`.
+- LLVM's own verifier runs on every module before emission: invalid IR is a
+  compile error in plain words, never a compiled-program crash. (The first
+  fibonacci build segfaulted on a double terminator; the verifier now catches
+  that class of bug at compile time.)

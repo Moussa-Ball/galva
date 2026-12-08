@@ -36,6 +36,15 @@ Galva is a language made only for AI:
 - **Complete.** Text, vision, audio, video, robotics, reinforcement learning, classical
   machine learning and spiking neurons, in one grammar.
 
+
+### Native compilation
+
+`galva build file.gva -o out` compiles the static scalar subset (integers,
+floats, booleans, arithmetic, `if`/`for`, recursive integer functions) to a
+native executable through LLVM **18** — pinned major version, dynamically
+linked against the system `libLLVM-18.so`. Programs outside the subset are
+compile-time errors in plain words; the subset grows slice by slice (M5).
+
 ## A taste
 
 ```galva
