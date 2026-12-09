@@ -1,0 +1,77 @@
+---
+title: Construire des machines
+description: Les fonctions — vos propres machines réutilisables à l’intérieur de la machine — disséquées ligne par ligne, plus le raccourci de la flèche.
+part: 0
+order: 4
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## Vous ne faites plus seulement donner des ordres — vous construisez
+
+Tout ce qui précède était des ordres que la machine exécute une fois, de haut en bas. Maintenant le pas qui transforme un utilisateur de machines en constructeur : **vous pouvez construire votre propre machine, lui donner un nom, et l’utiliser autant de fois que vous voulez.**
+
+C’est une **fonction**. Vous déclarez ce qui entre, ce qui se passe à l’intérieur, et ce qui sort — une fois — et à partir de là la machine que vous avez construite existe comme n’importe laquelle des machines intégrées. `print` a toujours été une fonction, construite par quelqu’un d’autre. Maintenant vous construisez les vôtres.
+
+## Le programme, disséqué
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/03-build-a-machine.gva"
+  code={`fn triple(x) {
+  return x * 3
+}
+
+print(triple(7))
+print(triple(100))
+
+fn hypotenuse(a, b) {
+  return (a * a + b * b) ** 0.5
+}
+
+print(hypotenuse(3, 4))
+
+square = x => x * x
+print(square(9))`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'La déclaration — la machine est décrite, pas exécutée',
+      body: `<p><code>fn triple(x)</code> construit une machine nommée <code>triple</code> avec un emplacement d’entrée, <code>x</code>. Le bloc entre accolades est la machinerie : quoi qu’il arrive dans <code>x</code> est multiplié par 3 et rendu par <code>return</code>. Rien ne tourne encore — vous venez seulement d’assembler la machine.</p>`,
+      inside: `<p><code>return</code> est l’arbre de sortie : quelle que soit la valeur qu’il porte, elle devient le résultat de l’utilisation de la machine, et la machine s’arrête là. Après ces trois lignes, <code>triple</code> existe exactement comme <code>print</code> — un nom que vous pouvez appeler.</p>`,
+    },
+    {
+      lines: [5, 6],
+      title: 'L’appel — utiliser votre machine deux fois',
+      body: `<p><code>triple(7)</code> — la valeur 7 coule dans l’emplacement <code>x</code>, la machinerie tourne, et il en sort 21, exactement là où l’appel se trouvait. Puis encore avec 100. Écrivez la machinerie une fois, utilisez-la pour toujours, sur l’entrée de votre choix. C’est tout le marché, et c’est l’une des idées les plus profondes de l’informatique.</p>`,
+      output: `21
+300`,
+    },
+    {
+      lines: [8, 9, 10],
+      title: 'Deux entrées, vraies mathématiques',
+      body: `<p>Les machines peuvent prendre plusieurs entrées — ici <code>a</code> et <code>b</code>. À l’intérieur, Pythagore : élever les deux au carré, additionner, et <code>** 0.5</code> prend la racine carrée (élever à la puissance un demi <em>est</em> la racine carrée — la même notation d’exposant que vous utiliserez pour mettre l’attention à l’échelle plus tard).</p>`,
+      inside: `<p>Remarquez la composition qui se forme : <code>hypotenuse</code> est construite à partir de multiplication, addition et exponentiation — des machines plus petites assemblées en une plus grande. Chaque grand programme, y compris chaque réseau de neurones, est exactement cela : des petites machines composées en grandes, jusqu’à l’arithmétique.</p>`,
+    },
+    {
+      lines: [12],
+      title: 'L’examen : 3-4-5',
+      body: `<p>Le triangle aux côtés 3 et 4 — le triangle rectangle favori de l’humanité depuis les pyramides. Votre machine calcule l’hypoténuse, et la réponse est exactement 5, comme depuis quatre mille ans. La machine ne sait pas qu’elle fait de la géométrie. Elle ne fait que suivre des ordres — les vôtres.</p>`,
+      output: `5`,
+    },
+    {
+      lines: [14, 15],
+      title: 'La flèche — une machine en une ligne',
+      body: `<p>Quand la machinerie est une seule expression, il y a une orthographe plus courte : <code>square = x => x * x</code>. Lisez la flèche comme « devient » : x devient x fois x. Même machine, même comportement — juste sans cérémonie. Vous l’utiliserez constamment pour les petites transformations.</p>`,
+      output: `81`,
+    },
+  ]}
+/>
+
+## Exécutez-le vous-même
+
+[`examples/academy/03-build-a-machine.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/03-build-a-machine.gva) — puis construisez la machine dont *vous* avez vraiment besoin : un convertisseur Fahrenheit-Celsius, un calculateur de pourboire, n’importe quoi. Au moment où vous en construisez une pour un vrai problème à vous, vous êtes un programmeur. Il n’y a pas d’autre cérémonie.
+
+## Le chemin derrière cette leçon
+
+Dans la partie 3, vous lirez `causalAttention` — une fonction exactement comme celles-ci, juste plus grande. Elle a des emplacements d’entrée, de la machinerie à l’intérieur, et un `return`. Rien dans cette académie — rien dans l’industrie entière — n’est conceptuellement au-delà de la machine que vous venez de construire.

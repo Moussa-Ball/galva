@@ -1,0 +1,72 @@
+---
+title: La boucle inlassable
+description: La répétition — le superpouvoir de la machine est de faire la même chose un million de fois sans jamais dériver — disséquée ligne par ligne.
+part: 0
+order: 3
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## La seule chose que les machines font mieux que tout ce qui vit
+
+Vous savez maintenant donner des ordres à la machine, un par ligne. Mais un serviteur qui exécute un ordre à la fois n’est qu’un dactylo rapide. Le vrai superpouvoir de la machine est différent : **elle peut répéter un bloc d’ordres un million de fois, à pleine vitesse, sans jamais dériver, sauter une étape ou s’ennuyer.**
+
+C’est une **boucle**. Vous écrivez les ordres une fois, entre accolades `{ }`, et vous dites combien de fois — et la machine les exécute, encore et encore, parfaitement, pour toujours si vous la laissez faire. Chaque entraînement en IA est exactement cela : le même bloc deviner-mesurer-ajuster, des millions de fois. Vous le rencontrerez à nouveau dans la partie 2 dans ses vêtements de travail.
+
+## Le programme, disséqué
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/02-tireless-loop.gva"
+  code={`for i in 0..5 {
+  print("iteration {i}")
+}
+
+total = 0
+for i in 1..=100 {
+  total = total + i
+}
+print("1 + 2 + ... + 100 = {total}")
+
+measurements = [4, 9, 16, 25]
+for m in measurements {
+  print("measured {m}")
+}`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'La boucle et son compteur',
+      body: `<p><code>for i in 0..5</code> — répète le bloc avec <code>i</code> prenant les valeurs 0, 1, 2, 3, 4 tour à tour. L’intervalle <code>0..5</code> s’arrête <em>avant</em> 5 : cinq itérations, numérotées depuis zéro. Compter depuis zéro semble étrange pendant un jour, puis jamais plus — c’est ainsi que les machines comptent, et il y a de bonnes raisons que vous rencontrerez dans les tenseurs.</p>`,
+      inside: `<p>À chaque passage, la machine attache l’étiquette <code>i</code> à la valeur suivante et exécute le bloc indenté une fois. Les accolades sont les murs du bloc : tout ce qui est dedans se répète, tout ce qui est dehors s’exécute une fois.</p>`,
+      output: `iteration 0
+iteration 1
+iteration 2
+iteration 3
+iteration 4`,
+    },
+    {
+      lines: [5, 6, 7, 8, 9],
+      title: 'L’accumulateur — les boucles qui construisent quelque chose',
+      body: `<p>Maintenant le motif classique : une boîte <code>total</code> démarre vide, et chaque passage y ajoute le compteur. <code>total = total + i</code> se lit étrangement au début — comment total peut-il être égal à lui-même plus quelque chose ? Rappelez-vous : <code>=</code> n’est pas l’égalité mathématique, c’est le rattachement de l’étiquette. Lisez « le <em>nouveau</em> total est l’<em>ancien</em> total plus i ».</p>`,
+      inside: `<p>L’intervalle ici est <code>1..=100</code> — le <code>=</code> rend la fin inclusive cette fois : exactement les nombres de 1 à 100. Après la boucle, un print en dehors des accolades livre le verdict. Gauss, à sept ans, sommait ces nombres de tête avec une astuce ; la machine mouline les cent sans en avoir besoin. Toutes deux trouvent 5050 — la machine n’a jamais besoin d’ingéniosité, et n’a jamais la chance d’être ingénieuse. C’est ce qui la rend fiable.</p>`,
+      output: `1 + 2 + ... + 100 = 5050`,
+    },
+    {
+      lines: [11, 12, 13, 14],
+      title: 'Boucler sur des choses, pas des nombres',
+      body: `<p>Une liste — <code>[4, 9, 16, 25]</code> — est plusieurs valeurs dans une paire de crochets. La boucle peut parcourir la liste directement : <code>for m in measurements</code> attache <code>m</code> à chaque élément tour à tour, sans compteur. La plupart des vraies boucles en apprentissage machine ont cette forme : pour chaque exemple des données, pour chaque couche du réseau.</p>`,
+      output: `measured 4
+measured 9
+measured 16
+measured 25`,
+    },
+  ]}
+/>
+
+## Exécutez-le vous-même
+
+[`examples/academy/02-tireless-loop.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/02-tireless-loop.gva) — puis faites-lui calculer quelque chose d’inutile et d’énorme, comme la somme du premier million de nombres. Il finira avant que vous cligniez des yeux, et cette vitesse est la raison entière pour laquelle l’IA existe.
+
+## Le chemin derrière cette leçon
+
+Quand vous arriverez à la partie 2, la boucle d’entraînement sera `for step in 1..60` — cette construction exacte, faisant exactement ce qu’elle fait ici. La différence sera seulement ce qui est dans les accolades. Une boucle est une boucle ; l’inlassabilité est gratuite.

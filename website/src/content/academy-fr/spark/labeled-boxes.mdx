@@ -1,0 +1,74 @@
+---
+title: Les boîtes étiquetées
+description: Les variables — des noms collés sur les valeurs pour que la machine se souvienne à votre place — disséquées ligne par ligne avec la sortie réelle.
+part: 0
+order: 2
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## La machine peut se souvenir — si vous nommez les choses
+
+Votre premier programme calculait et oubliait. Chaque réponse clignotait à l’écran puis disparaissait. Les vraies machines se souviennent — et la façon de les faire se souvenir est l’idée la plus simple de toute la programmation : **coller une étiquette sur une valeur, puis utiliser l’étiquette.**
+
+Cette étiquette s’appelle une **variable**. Le nom est un léger mensonge — l’étiquette varie rarement ; ce qui compte, c’est qu’elle *réfère*. `volts = 9` ne met pas le nombre 9 « à l’intérieur » de quelque chose appelé volts. Il attache le mot `volts` à la valeur 9, comme une étiquette sur une boîte dit ce qu’elle contient sans l’ouvrir.
+
+## Le programme, disséqué
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/01-labeled-boxes.gva"
+  code={`volts = 9
+print(volts)
+
+volts = 12
+print(volts)
+
+battery = 9
+count = 4
+total = battery * count
+print(total)
+
+print("{count} batteries of {battery} volts give {total} volts")`}
+  steps={[
+    {
+      lines: [1],
+      title: 'Une étiquette naît',
+      body: `<p><code>volts = 9</code> — à partir de maintenant, partout où vous écrivez <code>volts</code>, la machine lit 9. Le mot vous appartient ; choisissez des noms qui signifient quelque chose pour un humain fatigué à 2h du matin, parce que cet humain sera vous.</p>`,
+      inside: `<p>Le <code>=</code> ici n’est pas le signe égal des mathématiques qui affirme que deux choses sont identiques — c’est un acte : <em>attache ce nom à cette valeur</em>. La direction compte. La valeur va dans le nom, jamais l’inverse.</p>`,
+    },
+    {
+      lines: [2],
+      title: 'L’étiquette est lue',
+      body: `<p><code>print(volts)</code> — pas de guillemets, parce que <code>volts</code> n’est pas du texte : c’est un nom que la machine doit consulter. Elle trouve 9 et l’affiche.</p>`,
+      output: `9`,
+    },
+    {
+      lines: [4],
+      title: 'L’étiquette est rattachée',
+      body: `<p><code>volts = 12</code> — la même étiquette, une nouvelle valeur. Le vieux lien a disparu ; 9 est oublié. C’est le seul sens dans lequel les variables varient vraiment.</p>`,
+      output: `12`,
+    },
+    {
+      lines: [7, 8, 9],
+      title: 'Les noms se composent — c’est ici que la programmation commence',
+      body: `<p>Trois étiquettes maintenant : la tension d’une batterie, combien vous en avez, et le total — calculé <em>à partir des noms</em>, pas de nombres bruts. <code>total = battery * count</code> se lit presque comme la phrase qu’il calcule. C’est le vrai pouvoir : une fois que les idées ont des noms, vous pouvez construire de nouvelles idées avec.</p>`,
+      inside: `<p>Remarquez ce qui ne s’est <em>pas</em> produit : vous n’avez jamais écrit 9 × 4. Si demain les batteries sont des 12 volts, vous changez <em>un caractère</em> — le 9 — et chaque calcul en aval suit. Les programmes faits de noms plient ; les programmes faits de nombres bruts cassent. C’est pourquoi cette petite habitude est la première vraie.</p>`,
+      output: `36`,
+    },
+    {
+      lines: [12],
+      title: 'Les noms dans le texte — l’interpolation',
+      body: `<p>Les guillemets veulent normalement dire « texte littéral » — mais à l’intérieur, <code>{count}</code> ressort et tire la valeur à l’intérieur. La machine tisse les noms dans la phrase exactement là où vous les avez placés.</p>`,
+      output: `4 batteries of 9 volts give 36 volts`,
+    },
+  ]}
+/>
+
+## Exécutez-le vous-même
+
+[`examples/academy/01-labeled-boxes.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/01-labeled-boxes.gva) — puis renommez `volts` en quelque chose d’absurde et regardez la machine s’en moquer complètement. *Vous* êtes la seule personne pour qui les noms existent.
+
+## Les articles et le chemin derrière cette leçon
+
+Les variables semblent trop petites pour avoir une histoire — pourtant cette idée exacte, un nom tenant lieu de valeur, est plus vieille que les ordinateurs : c’est l’algèbre. Quand un réseau « a un billion de paramètres », cela veut dire un billion de cadrans nommés comme `battery` — chacun une valeur flottante attachée à un nom, ajustée par la boucle que vous rencontrerez dans la partie 2.

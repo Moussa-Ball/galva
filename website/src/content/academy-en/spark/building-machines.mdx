@@ -1,0 +1,77 @@
+---
+title: Building machines
+description: Functions — your own reusable machines inside the machine — dissected line by line, plus the arrow shorthand.
+part: 0
+order: 4
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## You are no longer just giving orders — you are building
+
+Everything so far was orders the machine executes once, top to bottom. Now the step that turns a user of machines into a builder of them: **you can build your own machine, give it a name, and use it as many times as you want.**
+
+That is a **function**. You declare what goes in, what happens inside, and what comes out — once — and from then on the machine you built exists like any of the built-in ones. `print` was always a function, built by someone else. Now you build yours.
+
+## The program, dissected
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/03-build-a-machine.gva"
+  code={`fn triple(x) {
+  return x * 3
+}
+
+print(triple(7))
+print(triple(100))
+
+fn hypotenuse(a, b) {
+  return (a * a + b * b) ** 0.5
+}
+
+print(hypotenuse(3, 4))
+
+square = x => x * x
+print(square(9))`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'The declaration — the machine is described, not run',
+      body: `<p><code>fn triple(x)</code> builds a machine named <code>triple</code> with one input slot, <code>x</code>. The block inside braces is the machinery: whatever arrives in <code>x</code> gets multiplied by 3 and handed back through <code>return</code>. Nothing runs yet — you have only bolted the machine together.</p>`,
+      inside: `<p><code>return</code> is the output shaft: whatever value it carries becomes the result of using the machine, and the machine stops there. After these three lines, <code>triple</code> exists exactly like <code>print</code> does — a name you can call.</p>`,
+    },
+    {
+      lines: [5, 6],
+      title: 'The call — using your machine twice',
+      body: `<p><code>triple(7)</code> — the value 7 flows into the slot <code>x</code>, the machinery runs, and out comes 21, right where the call stood. Then again with 100. Write the machinery once, use it forever, on whatever input you like. That is the entire deal, and it is one of the deepest ideas in computing.</p>`,
+      output: `21
+300`,
+    },
+    {
+      lines: [8, 9, 10],
+      title: 'Two inputs, real mathematics',
+      body: `<p>Machines can take several inputs — here <code>a</code> and <code>b</code>. Inside, Pythagoras: square both, add, and <code>** 0.5</code> takes the square root (raising to the power one-half <em>is</em> the square root — the same exponent notation you will use for scaling attention later).</p>`,
+      inside: `<p>Notice the composition forming: <code>hypotenuse</code> is built from multiplication, addition and exponentiation — smaller machines assembled into a bigger one. Every large program, including every neural network, is exactly this: small machines composed into large ones, all the way down to arithmetic.</p>`,
+    },
+    {
+      lines: [12],
+      title: 'The exam: 3-4-5',
+      body: `<p>The triangle with legs 3 and 4 — humanity’s favorite right triangle since the pyramids. Your machine computes the hypotenuse, and the answer is exactly 5, as it has been for four thousand years. The machine does not know it is doing geometry. It is just following orders — yours.</p>`,
+      output: `5`,
+    },
+    {
+      lines: [14, 15],
+      title: 'The arrow — a machine in one line',
+      body: `<p>When the machinery is a single expression, there is a shorter spelling: <code>square = x => x * x</code>. Read the arrow as "becomes": x becomes x times x. Same machine, same behavior — just no ceremony. You will use this constantly for small transformations.</p>`,
+      output: `81`,
+    },
+  ]}
+/>
+
+## Run it yourself
+
+[`examples/academy/03-build-a-machine.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/03-build-a-machine.gva) — then build the machine *you* actually need: a Fahrenheit-to-Celsius converter, a tip calculator, anything. The moment you build one for a real problem of yours, you are a programmer. There is no other ceremony.
+
+## The path behind this lesson
+
+In part 3 you will read `causalAttention` — a function exactly like these, only larger. It has input slots, machinery inside, and a `return`. Nothing in this academy — nothing in the entire industry — is conceptually beyond the machine you just built.

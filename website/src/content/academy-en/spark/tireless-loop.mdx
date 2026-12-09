@@ -1,0 +1,72 @@
+---
+title: The tireless loop
+description: Repetition — the machine's superpower is doing the same thing a million times without drifting — dissected line by line.
+part: 0
+order: 3
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## The one thing machines do better than anything alive
+
+You now know enough to order the machine around, once per line. But a servant who executes one order at a time is just a fast typist. The machine's actual superpower is different: **it can repeat a block of orders a million times, at full speed, without ever drifting, skipping, or getting bored.**
+
+That is a **loop**. You write the orders once, inside braces `{ }`, and you say how many times — and the machine runs them, over and over, perfectly, forever if you let it. Every training run in AI is exactly this: the same guess-measure-adjust block, millions of times. You will meet it again in part 2 wearing its working clothes.
+
+## The program, dissected
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/02-tireless-loop.gva"
+  code={`for i in 0..5 {
+  print("iteration {i}")
+}
+
+total = 0
+for i in 1..=100 {
+  total = total + i
+}
+print("1 + 2 + ... + 100 = {total}")
+
+measurements = [4, 9, 16, 25]
+for m in measurements {
+  print("measured {m}")
+}`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'The loop and its counter',
+      body: `<p><code>for i in 0..5</code> — repeat the block with <code>i</code> taking the values 0, 1, 2, 3, 4 in turn. The range <code>0..5</code> stops <em>before</em> 5: five iterations, numbered from zero. Counting from zero feels odd for a day, then never again — it is how machines count, and there are good reasons you will meet in tensors.</p>`,
+      inside: `<p>Each pass, the machine ties the label <code>i</code> to the next value and runs the indented block once. The braces are the block's walls: everything inside repeats, everything outside runs once.</p>`,
+      output: `iteration 0
+iteration 1
+iteration 2
+iteration 3
+iteration 4`,
+    },
+    {
+      lines: [5, 6, 7, 8, 9],
+      title: 'The accumulator — loops that build something',
+      body: `<p>Now the classic pattern: a box <code>total</code> starts empty, and every pass adds the counter into it. <code>total = total + i</code> reads strangely at first — how can total equal itself plus something? Remember: <code>=</code> is not math equality, it is re-tying the label. Read it as "the <em>new</em> total is the <em>old</em> total plus i".</p>`,
+      inside: `<p>The range here is <code>1..=100</code> — the <code>=</code> makes the end inclusive this time: exactly the numbers 1 through 100. After the loop, one print outside the braces delivers the verdict. A seven-year-old Gauss famously summed these in his head with a trick; the machine just grinds through all hundred without needing one. Both get 5050 — the machine never needs cleverness, and never gets the chance to be clever. That is what makes it reliable.</p>`,
+      output: `1 + 2 + ... + 100 = 5050`,
+    },
+    {
+      lines: [11, 12, 13, 14],
+      title: 'Looping over things, not numbers',
+      body: `<p>A list — <code>[4, 9, 16, 25]</code> — is several values in one pair of brackets. The loop can walk the list directly: <code>for m in measurements</code> ties <code>m</code> to each element in turn, no counter needed. Most real loops in machine learning are this shape: for each example in the data, for each layer in the network.</p>`,
+      output: `measured 4
+measured 9
+measured 16
+measured 25`,
+    },
+  ]}
+/>
+
+## Run it yourself
+
+[`examples/academy/02-tireless-loop.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/02-tireless-loop.gva) — then make it compute something useless and enormous, like the sum of the first million numbers. It will finish before you can blink, and that speed is the entire reason AI exists.
+
+## The path behind this lesson
+
+When you reach part 2, the training loop will be `for step in 1..60` — this exact construct, doing exactly what it does here. The difference will only be what is inside the braces. A loop is a loop; the tirelessness is free.

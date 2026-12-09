@@ -1,0 +1,74 @@
+---
+title: Labeled boxes
+description: Variables — names stuck on values so the machine remembers for you — dissected line by line with real output.
+part: 0
+order: 2
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## The machine can remember — if you give things names
+
+Your first program computed and forgot. Every answer flashed on screen and vanished. Real machines remember — and the way you make them remember is the simplest idea in all of programming: **stick a label on a value, and use the label from then on.**
+
+That label is called a **variable**. The name is a slight lie — the label rarely varies; what matters is that it *refers*. `volts = 9` does not put the number 9 "inside" anything called volts. It ties the word `volts` to the value 9, the way a sticker on a box tells you what is inside without opening it.
+
+## The program, dissected
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/01-labeled-boxes.gva"
+  code={`volts = 9
+print(volts)
+
+volts = 12
+print(volts)
+
+battery = 9
+count = 4
+total = battery * count
+print(total)
+
+print("{count} batteries of {battery} volts give {total} volts")`}
+  steps={[
+    {
+      lines: [1],
+      title: 'A label is born',
+      body: `<p><code>volts = 9</code> — from now on, wherever you write <code>volts</code>, the machine reads 9. The word is yours to choose; pick names that mean something to a tired human at 2am, because that human will be you.</p>`,
+      inside: `<p>The <code>=</code> here is not the mathematical equals sign claiming two things are identical — it is an act: <em>tie this name to this value</em>. Direction matters. The value goes into the name, never the reverse.</p>`,
+    },
+    {
+      lines: [2],
+      title: 'The label is read',
+      body: `<p><code>print(volts)</code> — no quotes, because <code>volts</code> is not text: it is a name the machine must look up. It finds 9 and prints that.</p>`,
+      output: `9`,
+    },
+    {
+      lines: [4],
+      title: 'The label is re-tied',
+      body: `<p><code>volts = 12</code> — the same label, a new value. The old tie is gone; 9 is forgotten. This is the one sense in which variables really do vary.</p>`,
+      output: `12`,
+    },
+    {
+      lines: [7, 8, 9],
+      title: 'Names compose — this is where programming starts',
+      body: `<p>Three labels now: a battery's voltage, how many batteries you have, and the total — computed <em>from the names</em>, not from raw numbers. <code>total = battery * count</code> reads almost like the sentence it computes. This is the real power: once ideas have names, you can build new ideas out of them.</p>`,
+      inside: `<p>Notice what did <em>not</em> happen: you never wrote 9 × 4. If tomorrow the batteries are 12-volt ones, you change <em>one character</em> — the 9 — and every computation downstream follows. Programs built from names bend; programs built from raw numbers shatter. That is why this tiny habit is the first real one.</p>`,
+      output: `36`,
+    },
+    {
+      lines: [12],
+      title: 'Names inside text — interpolation',
+      body: `<p>The quotes normally mean "literal text" — but inside them, <code>{count}</code> reaches back out and pulls the value in. The machine weaves names into the sentence exactly where you placed them.</p>`,
+      output: `4 batteries of 9 volts give 36 volts`,
+    },
+  ]}
+/>
+
+## Run it yourself
+
+[`examples/academy/01-labeled-boxes.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/01-labeled-boxes.gva) — then rename `volts` to something absurd and watch the machine not care at all. *You* are the only one the names are for.
+
+## The papers and the path behind this lesson
+
+Variables feel too small to have history — yet this exact idea, a name standing for a value, is older than computers: it is algebra. When a network "has a trillion parameters", it means a trillion named dials like `battery` — each one a floating-point value tied to a name, adjusted by the loop you will meet in part 2.

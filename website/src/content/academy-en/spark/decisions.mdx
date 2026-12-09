@@ -1,0 +1,90 @@
+---
+title: Decisions
+description: If and else — the machine choosing its path — plus the fifteen-line interview classic, dissected with real output.
+part: 0
+order: 5
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## So far the machine obeyed blindly — now it chooses
+
+Every program you have written runs the same way every time: same lines, same order, same result. But real machines must *react* — behave differently depending on what they find. That is the last fundamental move of programming: the **decision**.
+
+`if` checks a condition — a question with a yes-or-no answer — and runs its block only when the answer is yes. `else` catches everything else. That is the whole mechanism, and it is enough: every choice any computer has ever made, from your thermostat to the machine that lands rockets, is built from this one fork.
+
+## The program, dissected
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/04-decisions.gva"
+  code={`temperature = 38
+if temperature > 37.5 {
+  print("fever")
+} else {
+  print("normal")
+}
+
+raining = true
+cold = false
+if raining and not cold {
+  print("light rain jacket")
+}
+
+for i in 1..=15 {
+  if i % 15 == 0 {
+    print("fizzbuzz")
+  } else if i % 3 == 0 {
+    print("fizz")
+  } else if i % 5 == 0 {
+    print("buzz")
+  } else {
+    print(i)
+  }
+}`}
+  steps={[
+    {
+      lines: [1, 2, 3, 4, 5, 6],
+      title: 'The fork in the road',
+      body: `<p><code>temperature > 37.5</code> is a question — the machine evaluates it to yes or no (programmers say <em>true</em> or <em>false</em>, and such values are <strong>booleans</strong>). Yes: the first block runs. No: the <code>else</code> block runs instead. Never both, never neither — exactly one path is taken, every time.</p>`,
+      inside: `<p>Here the answer is yes — 38 is above 37.5 — so "fever" prints and "normal" is never touched. Change the temperature to 36 and the other path lights up instead. Try it: the program is the same, the decision is not.</p>`,
+      output: `fever`,
+    },
+    {
+      lines: [8, 9, 10, 11, 12, 13],
+      title: 'Questions combine — and, not, or',
+      body: `<p><code>true</code> and <code>false</code> are values like any other — they can sit in labeled boxes too. And conditions combine with words you already speak: <code>and</code> (both must be yes), <code>or</code> (at least one), <code>not</code> (flips the answer). Here: it is raining, and it is <em>not</em> cold — so the light jacket wins.</p>`,
+      inside: `<p>Notice Galva uses actual words rather than the <code>&&</code> and <code>!</code> of older languages. The machine does not care; you will, at 2am, when you misread a symbol.</p>`,
+      output: `light rain jacket`,
+    },
+    {
+      lines: [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
+      title: 'The interview classic — decisions inside a loop',
+      body: `<p>Now everything you know fires at once: a loop counting 1 to 15, and inside it a chain of forks. <code>i % 15</code> is the remainder of division by 15 — zero means "divides exactly". The chain is read top to bottom and the <em>first</em> yes wins: divisible by 15 says fizzbuzz, otherwise by 3 says fizz, otherwise by 5 says buzz, otherwise the number itself.</p>`,
+      inside: `<p>Order is everything here — test 15 <em>first</em>, because 15 is divisible by 3 and 5 too. This is the famous fizzbuzz test, used in interviews worldwide to check exactly one thing: can you make a machine choose? You can. Trace it by hand for the first few numbers and feel the machine being exactly as smart — and exactly as stupid — as the instructions you wrote.</p>`,
+      output: `1
+2
+fizz
+4
+buzz
+fizz
+7
+8
+fizz
+buzz
+11
+fizz
+13
+14
+fizzbuzz`,
+    },
+  ]}
+/>
+
+## You are done with programming's foundations
+
+Values, names, loops, machines, decisions — that is the complete kit. Not the beginner's kit: *the* kit. Everything else in programming is these five ideas arranged at scale. You are, genuinely and without exaggeration, ready to learn how machines learn.
+
+## Run it yourself
+
+[`examples/academy/04-decisions.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/04-decisions.gva) — extend fizzbuzz with a third word of your own, or change the rules entirely and make sure the machine obeys. Then turn the page: the world is about to become numbers.
