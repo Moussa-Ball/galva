@@ -1,0 +1,47 @@
+---
+import { getCollection, render } from 'astro:content';
+import AcademyLayout from '../../../layouts/AcademyLayout.astro';
+import { neighbors, positionOf } from '../../../academy';
+
+export async function getStaticPaths() {
+  const entries = await getCollection('academyFr');
+  return entries
+    .filter((e) => e.id !== 'index')
+    .map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+
+const { entry } = Astro.props;
+const { Content } = await render(entry);
+const { prev, next } = neighbors(entry.id);
+const pos = positionOf(entry.id);
+---
+
+<AcademyLayout
+  lang="fr"
+  title={`${entry.data.title} — l’Académie Galva`}
+  description={entry.data.description}
+  current={entry.id}
+  overall={pos?.overall}
+>
+  <article class="measure">
+    <p class="chapter">
+      partie {entry.data.part} — {pos?.part.titleFr.toLowerCase()} · leçon {pos ? pos.indexInPart + 1 : 1}
+    </p>
+    <h1 class="lesson-title">{entry.data.title}</h1>
+    <Content />
+    <nav class="turn" aria-label="Continuer le parcours">
+      {prev ? (
+        <a href={`/fr/academy/${prev.slug}/`}>
+          <span class="dir">← précédente</span>
+          <span class="name">{prev.titleFr}</span>
+        </a>
+      ) : <span class="void" />}
+      {next ? (
+        <a class="next" href={`/fr/academy/${next.slug}/`}>
+          <span class="dir">suivante →</span>
+          <span class="name">{next.titleFr}</span>
+        </a>
+      ) : <span class="void" />}
+    </nav>
+  </article>
+</AcademyLayout>

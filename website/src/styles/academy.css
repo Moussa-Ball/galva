@@ -1,0 +1,373 @@
+/* The Academy — its own identity inside the Galva brand.
+   Same ink and volt, but quieter, deeper, built for reading and watching. */
+
+:root {
+  --ink: #0a0a0b;
+  --ink-2: #101012;
+  --ink-3: #161619;
+  --line: #232327;
+  --line-soft: #1a1a1e;
+  --paper: #f4f4f2;
+  --dim: #9b9ba3;
+  --faint: #63636b;
+  --volt: #d4ff3f;
+  --volt-dim: rgba(212, 255, 63, 0.14);
+  --serif: 'Instrument Serif', Georgia, serif;
+  --sans: 'Geist Variable', system-ui, sans-serif;
+  --mono: 'Geist Mono Variable', ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; }
+html { background: var(--ink); }
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--sans);
+  font-size: 17px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--volt); color: var(--ink); }
+
+/* ── top bar ─────────────────────────────────────────── */
+.top {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(10, 10, 11, 0.85);
+  backdrop-filter: blur(12px);
+  z-index: 50;
+}
+.home {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--paper);
+}
+.home .word { font-weight: 600; letter-spacing: -0.02em; }
+.home .sect {
+  font-family: var(--serif);
+  font-style: italic;
+  color: var(--dim);
+  font-size: 15px;
+  margin-left: 2px;
+}
+.topnav { display: flex; align-items: center; gap: 20px; }
+.topnav a {
+  color: var(--dim);
+  text-decoration: none;
+  font-size: 14px;
+  transition: color 150ms;
+}
+.topnav a:hover { color: var(--paper); }
+.topnav .lang {
+  font-family: var(--mono);
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 9px;
+}
+.topnav .progress {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--faint);
+}
+
+/* ── shell ───────────────────────────────────────────── */
+.shell {
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  max-width: 1280px;
+  margin: 0 auto;
+  padding-top: 56px;
+  min-height: 100vh;
+}
+
+/* ── the rail: the path drawn like a circuit ─────────── */
+.rail {
+  border-right: 1px solid var(--line-soft);
+  padding: 36px 0 60px;
+  position: sticky;
+  top: 56px;
+  height: calc(100vh - 56px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.parts, .lessons { list-style: none; margin: 0; padding: 0; }
+.part { padding: 0 20px 22px 24px; }
+.parthead {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.partnum {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--volt);
+}
+.partname {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.lessons { position: relative; margin-left: 4px; }
+/* the circuit trace */
+.lessons::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--line);
+}
+.lessons li { position: relative; }
+.lessons li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 11px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink);
+  border: 1px solid var(--line);
+  z-index: 1;
+  transition: all 200ms;
+}
+.lessons li.on::before {
+  background: var(--volt);
+  border-color: var(--volt);
+  box-shadow: 0 0 10px rgba(212, 255, 63, 0.5);
+}
+.lessons a {
+  display: block;
+  padding: 4px 0 4px 18px;
+  font-size: 13.5px;
+  color: var(--faint);
+  text-decoration: none;
+  transition: color 150ms;
+}
+.lessons a:hover { color: var(--paper); }
+.lessons li.on a { color: var(--paper); font-weight: 500; }
+
+/* ── the stage ───────────────────────────────────────── */
+.stage { padding: 48px 56px 120px; min-width: 0; }
+.measure { max-width: 680px; }
+
+/* lesson chrome */
+.chapter {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--volt);
+  letter-spacing: 0.08em;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.chapter::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line-soft);
+}
+h1.lesson-title {
+  font-size: 42px;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  font-weight: 650;
+  margin: 0 0 14px;
+}
+h1.lesson-title em {
+  font-family: var(--serif);
+  font-style: italic;
+  font-weight: 400;
+  color: var(--volt);
+}
+.lesson-lede {
+  font-size: 19px;
+  line-height: 1.6;
+  color: var(--dim);
+  margin: 0 0 40px;
+}
+
+/* prose */
+.stage h2 {
+  font-size: 26px;
+  letter-spacing: -0.02em;
+  font-weight: 620;
+  margin: 56px 0 16px;
+}
+.stage h3 {
+  font-size: 19px;
+  font-weight: 600;
+  margin: 36px 0 10px;
+}
+.stage p { margin: 0 0 18px; color: #d7d7db; }
+.stage strong { color: var(--paper); font-weight: 600; }
+.stage em { color: var(--paper); }
+.stage ul, .stage ol { color: #d7d7db; padding-left: 22px; margin-bottom: 18px; }
+.stage li { margin-bottom: 6px; }
+.stage a { color: var(--volt); text-decoration: none; border-bottom: 1px solid rgba(212, 255, 63, 0.3); }
+.stage a:hover { border-bottom-color: var(--volt); }
+.stage hr { border: none; border-top: 1px solid var(--line-soft); margin: 48px 0; }
+
+/* inline code */
+.stage :not(pre) > code {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  background: var(--ink-3);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 2px 6px;
+  color: #e9e9ec;
+}
+
+/* expressive-code blocks inside the academy */
+.expressive-code {
+  margin: 24px 0 28px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--ink-2) !important;
+}
+.expressive-code .ec-line { padding-inline: 18px; }
+
+/* prev / next */
+.turn {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 80px;
+}
+.turn a {
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 18px 20px;
+  text-decoration: none;
+  transition: border-color 200ms, background 200ms;
+}
+.turn a:hover { border-color: var(--volt); background: var(--volt-dim); border-bottom-color: var(--volt); }
+.turn .dir {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--faint);
+  letter-spacing: 0.06em;
+  display: block;
+  margin-bottom: 6px;
+}
+.turn .name { color: var(--paper); font-weight: 550; font-size: 15.5px; }
+.turn .next { text-align: right; }
+.turn .void { border: none; }
+
+/* ── smaller screens ─────────────────────────────────── */
+@media (max-width: 960px) {
+  .shell { grid-template-columns: 1fr; }
+  .rail { display: none; }
+  .stage { padding: 40px 22px 100px; }
+  h1.lesson-title { font-size: 32px; }
+  .topnav .progress { display: none; }
+}
+
+/* ── the index: the map of the journey ───────────────── */
+.index-hero { padding: 32px 0 20px; max-width: 720px; }
+.kicker {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--volt);
+  margin: 0 0 22px;
+}
+.index-hero h1 {
+  font-size: 54px;
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  font-weight: 650;
+  margin: 0 0 26px;
+}
+.index-hero h1 em {
+  font-family: var(--serif);
+  font-style: italic;
+  font-weight: 400;
+  color: var(--volt);
+}
+.index-hero .lede {
+  font-size: 18px;
+  line-height: 1.7;
+  color: var(--dim);
+  margin: 0;
+}
+.pathmap { margin-top: 64px; max-width: 720px; }
+.mappart {
+  border-top: 1px solid var(--line-soft);
+  padding: 34px 0 38px;
+}
+.maphead { display: flex; gap: 22px; align-items: baseline; margin-bottom: 20px; }
+.mapnum {
+  font-family: var(--mono);
+  font-size: 26px;
+  color: var(--volt);
+  flex-shrink: 0;
+}
+.mappart h2 {
+  font-size: 24px;
+  letter-spacing: -0.02em;
+  margin: 0 0 4px;
+  font-weight: 620;
+}
+.maptag {
+  font-family: var(--serif);
+  font-style: italic;
+  color: var(--dim);
+  font-size: 16px;
+  margin: 0;
+}
+.maplessons {
+  list-style: none;
+  margin: 0 0 0 48px;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.maplessons a {
+  display: inline-block;
+  color: #c8c8cd;
+  text-decoration: none;
+  font-size: 16px;
+  padding: 5px 0;
+  border: none;
+  transition: color 150ms, transform 150ms;
+}
+.maplessons a:hover {
+  color: var(--volt);
+  transform: translateX(4px);
+}
+.maplessons li::before {
+  content: '→';
+  color: var(--faint);
+  margin-right: 12px;
+  font-size: 13px;
+}
+.count {
+  margin-top: 56px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--faint);
+  letter-spacing: 0.04em;
+}
+@media (max-width: 960px) {
+  .index-hero h1 { font-size: 36px; }
+}

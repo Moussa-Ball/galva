@@ -1,0 +1,46 @@
+---
+import AcademyLayout from '../../../layouts/AcademyLayout.astro';
+import { curriculum, totalLessons } from '../../../academy';
+---
+
+<AcademyLayout
+  lang="fr"
+  title="L’Académie Galva — de la première étincelle à la machine qui pense"
+  description="Apprenez la programmation, les tenseurs et l’apprentissage machine depuis zéro absolu, puis chaque architecture de l’industrie assez profondément pour inventer les vôtres. Chaque programme est réel et tourne aujourd’hui."
+>
+  <div class="index-hero">
+    <p class="kicker">l’académie galva</p>
+    <h1>De la première étincelle<br />à la machine qui <em>pense</em></h1>
+    <p class="lede">
+      En 1780, Luigi Galvani touche la patte d’une grenouille morte avec une étincelle — et elle
+      bouge. L’électricité, découvrira-t-on, était le langage du vivant. Deux siècles plus tard,
+      la même étincelle circule dans le silicium, et les machines apprennent. Cette académie vous
+      enseigne ce langage depuis zéro. Aucune expérience de programmation requise, aucune
+      mathématique au-delà de l’arithmétique. Chaque programme est réel — vous pouvez tous les
+      exécuter sur votre machine aujourd’hui. Au bout, vous ne ferez pas qu’utiliser l’IA :
+      vous comprendrez chaque architecture de l’industrie assez profondément pour inventer
+      les vôtres.
+    </p>
+  </div>
+
+  <div class="pathmap">
+    {curriculum.map((part) => (
+      <section class="mappart">
+        <div class="maphead">
+          <span class="mapnum">{part.index}</span>
+          <div>
+            <h2>{part.titleFr}</h2>
+            <p class="maptag">{part.taglineFr}</p>
+          </div>
+        </div>
+        <ol class="maplessons">
+          {part.lessons.map((lesson) => (
+            <li><a href={`/fr/academy/${lesson.slug}/`}>{lesson.titleFr}</a></li>
+          ))}
+        </ol>
+      </section>
+    ))}
+  </div>
+
+  <p class="count">{totalLessons} leçons · chaque programme réel · english &amp; français</p>
+</AcademyLayout>

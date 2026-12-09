@@ -1,0 +1,87 @@
+---
+// The Academy shell — deliberately distinct from the documentation.
+// The docs are a reference desk; the Academy is a journey. Dark, immersive,
+// the volt accent tracing the path like a circuit.
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
+import '@fontsource/instrument-serif';
+import '../styles/academy.css';
+import mark from '../assets/spark.svg';
+import { curriculum, totalLessons } from '../academy';
+
+interface Props {
+  lang: 'en' | 'fr';
+  title: string;
+  description: string;
+  current?: string; // lesson slug when on a lesson page
+  overall?: number; // 0-based position in the path
+}
+
+const { lang, title, description, current, overall } = Astro.props;
+const fr = lang === 'fr';
+const base = fr ? '/fr' : '';
+const otherPath = fr
+  ? Astro.url.pathname.replace(/^\/fr/, '') || '/'
+  : `/fr${Astro.url.pathname}`;
+---
+
+<!doctype html>
+<html lang={lang} data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="canonical" href={new URL(Astro.url.pathname, Astro.site)} />
+    <link rel="alternate" hreflang="en" href={new URL(fr ? otherPath : Astro.url.pathname, Astro.site)} />
+    <link rel="alternate" hreflang="fr" href={new URL(fr ? Astro.url.pathname : otherPath, Astro.site)} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="article" />
+  </head>
+  <body>
+    <header class="top">
+      <a class="home" href={`${base}/academy/`}>
+        <img src={mark.src} alt="" width="22" height="22" />
+        <span class="word">galva</span>
+        <span class="sect">{fr ? 'l’académie' : 'the academy'}</span>
+      </a>
+      <nav class="topnav">
+        {typeof overall === 'number' && (
+          <span class="progress">
+            {fr ? `leçon ${overall + 1} sur ${totalLessons}` : `lesson ${overall + 1} of ${totalLessons}`}
+          </span>
+        )}
+        <a href={`${base}/getting-started/what-is-galva/`}>{fr ? 'docs' : 'docs'}</a>
+        <a href={otherPath} class="lang">{fr ? 'EN' : 'FR'}</a>
+      </nav>
+    </header>
+    <div class="shell">
+      <aside class="rail" aria-label={fr ? 'Le parcours' : 'The path'}>
+        <ol class="parts">
+          {curriculum.map((part) => (
+            <li class="part">
+              <div class="parthead">
+                <span class="partnum">{part.index}</span>
+                <span class="partname">{fr ? part.titleFr : part.titleEn}</span>
+              </div>
+              <ol class="lessons">
+                {part.lessons.map((lesson) => (
+                  <li class={lesson.slug === current ? 'on' : ''}>
+                    <a href={`${base}/academy/${lesson.slug}/`} aria-current={lesson.slug === current ? 'page' : undefined}>
+                      {fr ? lesson.titleFr : lesson.titleEn}
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            </li>
+          ))}
+        </ol>
+      </aside>
+      <main class="stage">
+        <slot />
+      </main>
+    </div>
+  </body>
+</html>
