@@ -7,10 +7,10 @@ criteria pass in the local verification suite. Website and documentation work ru
 |---|---|---|
 | M0 | Foundations: spec, repository, CI, website skeleton | done |
 | M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | done |
-| M2 | Checking: names, types, named axes, units | in progress |
+| M2 | Checking: names, types, named axes, units | in progress — active front |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
-| M4 | Standard library for networks and training | in progress |
-| M5 | Native CPU compiler (LLVM), `galva build` | tiny-gpt and learn-mnist compile and train natively, byte-exact; layers, closures, composite lists compile — printing composites remains, then the IR fusion slice |
+| M4 | Standard library for networks and training | exit met (small GPT trains and generates); broadening: convolutions, data sources, `train` |
+| M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); remaining polish: printing composites, `len` on objects, then the IR fusion slice — sequenced after M2 per §13 |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
