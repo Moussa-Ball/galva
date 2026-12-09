@@ -1,0 +1,183 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "galva",
+  "scopeName": "source.galva",
+  "fileTypes": [
+    "gva"
+  ],
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.galva",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.galva",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.galva",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.galva",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.interpolation.galva",
+              "begin": "\\{",
+              "end": "\\}",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.begin.galva"
+                }
+              },
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.interpolation.end.galva"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "match": "(?<![\\w.])(0x[0-9a-fA-F_]+|0b[01_]+|\\d[\\d_]*(\\.\\d+)?([eE][+-]?\\d+)?)([a-zA-Z]+)?(%)?",
+          "captures": {
+            "1": {
+              "name": "constant.numeric.galva"
+            },
+            "4": {
+              "name": "keyword.other.unit.galva"
+            },
+            "5": {
+              "name": "keyword.other.unit.galva"
+            }
+          }
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?<![\\w.])(fn|layer|model|neuron|agent|kernel)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.galva"
+            },
+            "2": {
+              "name": "entity.name.function.galva"
+            }
+          }
+        },
+        {
+          "name": "storage.type.galva",
+          "match": "(?<![\\w.])(fn|layer|model|neuron|agent|kernel|use|export|const|sense|act|step|as)(?![\\w])"
+        },
+        {
+          "name": "keyword.other.galva",
+          "match": "(?<![\\w.])run(?![\\w])"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.galva",
+          "match": "(?<![\\w.])(if|else|for|in|while|return|break|continue|repeat|every|when|each|parallel)(?![\\w])"
+        },
+        {
+          "name": "keyword.operator.word.galva",
+          "match": "(?<![\\w.])(and|or|not)(?![\\w])"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.galva",
+          "match": "(?<![\\w.])(true|false|none)(?![\\w])"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.galva",
+          "match": "(?<![\\w.])(print|randn|zeros|zerosLike|tensor|relu|softmax|crossEntropy|mseLoss|adam|adamLr|iota|gather|dot|matmul|sum|mean|norm|narrow|len|item|save|load|backward|train|descend|push|spike|pause|linear|stdp)(?=\\s*\\()"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "name": "entity.name.function.galva",
+          "match": "(?<![\\w])[a-z_]\\w*(?=\\s*\\()"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "entity.name.type.galva",
+          "match": "(?<![\\w.])[A-Z]\\w*\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.galva",
+          "match": "->|=>|\\?\\?|\\.\\.=|\\.\\.|[+\\-*/%]=|==|!=|<=|>=|[+\\-*/%<>=!?@]|\\."
+        }
+      ]
+    }
+  }
+}

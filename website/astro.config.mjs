@@ -1,6 +1,12 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import { readFileSync, existsSync } from 'node:fs';
+
+const galvaInk = JSON.parse(readFileSync(new URL('./src/styles/galva-ink.json', import.meta.url), 'utf8'));
+// The Galva grammar is shared with the VS Code extension (AGENTS.md §8).
+const grammarUrl = new URL('../editors/vscode/syntaxes/galva.tmLanguage.json', import.meta.url);
+const galvaGrammar = existsSync(grammarUrl) ? [JSON.parse(readFileSync(grammarUrl, 'utf8'))] : [];
 
 // The Galva website: a custom landing page plus Starlight documentation,
 // in English and French. Both languages ship in every change — project rule.
@@ -102,8 +108,33 @@ export default defineConfig({
         },
       ],
       customCss: ['./src/styles/custom.css'],
+      components: {
+        SiteTitle: './src/components/docs/SiteTitle.astro',
+        ThemeSelect: './src/components/docs/ThemeSelect.astro',
+        ThemeProvider: './src/components/docs/ThemeProvider.astro',
+        LanguageSelect: './src/components/docs/LanguageSelect.astro',
+      },
       expressiveCode: {
-        themes: ['github-dark-default'],
+        themes: [galvaInk, 'github-light'],
+        shiki: { langs: galvaGrammar },
+        styleOverrides: {
+          borderRadius: '12px',
+          borderColor: ({ theme }) => (theme.type === 'dark' ? '#1c1c20' : '#e4e4e7'),
+          codeFontFamily: "'Geist Mono Variable', ui-monospace, Menlo, monospace",
+          codeFontSize: '0.84rem',
+          codeLineHeight: '1.75',
+          codePaddingBlock: '1.1rem',
+          codePaddingInline: '1.25rem',
+          uiFontFamily: "'Geist Variable', system-ui, sans-serif",
+          frames: {
+            shadowColor: 'transparent',
+            editorTabBarBackground: ({ theme }) => (theme.type === 'dark' ? '#0f0f12' : '#f4f4f5'),
+            terminalTitlebarBackground: ({ theme }) => (theme.type === 'dark' ? '#0f0f12' : '#f4f4f5'),
+            terminalBackground: ({ theme }) => (theme.type === 'dark' ? '#050506' : '#ffffff'),
+            editorActiveTabIndicatorTopColor: ({ theme }) => (theme.type === 'dark' ? '#d4ff3f' : '#4d6b00'),
+            frameBoxShadowCssValue: 'none',
+          },
+        },
       },
     }),
   ],

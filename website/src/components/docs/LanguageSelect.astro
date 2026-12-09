@@ -1,0 +1,47 @@
+---
+// Language switch as two links, EN | FR, pointing at the same page in the
+// other language. No native select, no JavaScript.
+const current = Astro.locals.starlightRoute.locale ?? 'root';
+const path = Astro.url.pathname.replace(/^\/fr(\/|$)/, '/');
+const href = (code: string) => (code === 'root' ? path : `/${code}${path}`);
+const locales = [
+  { code: 'root', lang: 'en', label: 'English', short: 'EN' },
+  { code: 'fr', lang: 'fr', label: 'Français', short: 'FR' },
+];
+---
+
+<nav class="gv-lang" aria-label={Astro.locals.t('languageSelect.accessibleLabel')}>
+  {locales.map((l) => (
+    <a
+      href={href(l.code)}
+      hreflang={l.lang}
+      lang={l.lang}
+      title={l.label}
+      aria-current={l.code === current ? 'true' : undefined}
+    >
+      {l.short}
+    </a>
+  ))}
+</nav>
+
+<style>
+  .gv-lang {
+    display: inline-flex;
+    padding: 3px;
+    gap: 2px;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 999px;
+    background: var(--sl-color-bg-nav);
+  }
+  a {
+    font: 500 0.7rem/1 var(--sl-font-mono);
+    letter-spacing: 0.06em;
+    padding: 0.42rem 0.6rem;
+    border-radius: 999px;
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+    transition: color 0.2s, background 0.2s;
+  }
+  a:hover { color: var(--sl-color-white); }
+  a[aria-current='true'] { color: var(--sl-color-white); background: var(--sl-color-gray-5); }
+</style>

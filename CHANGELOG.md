@@ -17,7 +17,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   strip limited to measured facts, verbatim `galva check` diagnostics (shapes,
   units, absent values) in CSS-only tabs, the interpreter/LLVM parity diagram,
   domain and roadmap status stated honestly. No client script except copy.
-- Documentation pages share the same palette and typography.
+- Documentation rebuilt on the same identity: custom header brand, segmented
+  theme and language switches instead of native selects (dark by default),
+  restyled Pagefind search (pill trigger with key caps, centered dialog,
+  volt highlights), sidebar, table of contents, tables, asides, pagination.
+- Galva syntax highlighting in the docs: a TextMate grammar shared with the
+  VS Code extension (`editors/vscode/syntaxes/galva.tmLanguage.json`) and a
+  matching `galva-ink` code theme; the 32 `galva` code blocks were plain text.
 
 ### Changed
 

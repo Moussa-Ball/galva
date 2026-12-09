@@ -1,0 +1,73 @@
+---
+// A segmented control instead of a native select: three icons, one click.
+const t = Astro.locals.t;
+const options = [
+  { value: 'dark', label: t('themeSelect.dark'), icon: 'M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z' },
+  { value: 'light', label: t('themeSelect.light'), icon: 'M12 7.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9ZM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' },
+  { value: 'auto', label: t('themeSelect.auto'), icon: 'M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v10a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 15.5v-10ZM8 20h8M12 17v3' },
+];
+---
+
+<gv-theme-switch class="gv-seg" role="radiogroup" aria-label={t('themeSelect.accessibleLabel')}>
+  {options.map((o) => (
+    <button type="button" role="radio" data-theme-value={o.value} aria-label={o.label} title={o.label}>
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d={o.icon} /></svg>
+    </button>
+  ))}
+</gv-theme-switch>
+
+<script>
+  type Theme = 'auto' | 'dark' | 'light';
+  const key = 'starlight-theme';
+  const parse = (v: unknown): Theme => (v === 'auto' || v === 'light' || v === 'dark' ? v : 'dark');
+  const load = (): Theme => parse(typeof localStorage !== 'undefined' && localStorage.getItem(key));
+  const system = () => (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+
+  function apply(theme: Theme) {
+    document.documentElement.dataset.theme = theme === 'auto' ? system() : theme;
+    localStorage.setItem(key, theme);
+    document.querySelectorAll<HTMLButtonElement>('gv-theme-switch button').forEach((b) => {
+      b.setAttribute('aria-checked', String(b.dataset.themeValue === theme));
+    });
+  }
+
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+    if (load() === 'auto') apply('auto');
+  });
+
+  class GvThemeSwitch extends HTMLElement {
+    connectedCallback() {
+      apply(load());
+      this.querySelectorAll<HTMLButtonElement>('button').forEach((b) =>
+        b.addEventListener('click', () => apply(parse(b.dataset.themeValue))),
+      );
+    }
+  }
+  if (!customElements.get('gv-theme-switch')) customElements.define('gv-theme-switch', GvThemeSwitch);
+</script>
+
+<style>
+  .gv-seg {
+    display: inline-flex;
+    padding: 3px;
+    gap: 2px;
+    border: 1px solid var(--sl-color-hairline);
+    border-radius: 999px;
+    background: var(--sl-color-bg-nav);
+  }
+  button {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 26px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sl-color-gray-3);
+    cursor: pointer;
+    transition: color 0.2s, background 0.2s;
+  }
+  button:hover { color: var(--sl-color-white); }
+  button[aria-checked='true'] { color: var(--sl-color-white); background: var(--sl-color-gray-5); }
+  svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+</style>

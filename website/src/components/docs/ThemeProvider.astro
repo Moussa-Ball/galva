@@ -1,0 +1,14 @@
+{/* Dark-first (AGENTS.md §8): dark unless the reader explicitly chose light or auto. Inlined to avoid a flash. */}
+<script is:inline>
+  (() => {
+    const stored = typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+    const choice = stored || 'dark';
+    const theme =
+      choice === 'auto'
+        ? window.matchMedia('(prefers-color-scheme: light)').matches
+          ? 'light'
+          : 'dark'
+        : choice;
+    document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+  })();
+</script>
