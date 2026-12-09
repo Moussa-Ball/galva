@@ -383,3 +383,141 @@ fn the_unit_mismatch_diagnostic_explains_in_plain_words() {
         .collect();
     insta::assert_snapshot!(rendered.join("\n"));
 }
+
+// ── Checked annotations (SPEC §5.1, ADR 0009) ───────────────────────────────
+
+fn annotation_errors(source: &str) -> Vec<String> {
+    check_source(source)
+        .items
+        .iter()
+        .filter(|d| d.code == Some("E0113") || d.code == Some("E0114"))
+        .map(|d| d.headline())
+        .collect()
+}
+
+#[test]
+fn argument_type_must_honor_the_annotation() {
+    for source in [
+        // a number where text is declared
+        "fn f(x: text) = x\nprint(f(1))\n",
+        // a float where an integer is declared
+        "fn f(x: i64) = x\nprint(f(1.5))\n",
+        // none to a non-optional parameter — the cross-call hole closes
+        "fn f(x: text) = x\nprint(f(none))\n",
+        "c = true\nv = none\nif c { v = \"a\" }\nfn f(x: text) = x\nprint(f(v))\n",
+        // wrong units
+        "fn decay(dt: ms) = dt\nprint(decay(5mV))\n",
+        "fn decay(dt: ms) = dt\nprint(decay(5))\n",
+        // wrong tensor axes
+        "fn f(x: [tokens, dim]) = x\ny = randn([a: 2, b: 3])\nprint(f(y))\n",
+        // pinned size violated
+        "fn f(x: [dim: 64]) = x\ny = randn([dim: 32])\nprint(f(y))\n",
+    ] {
+        let errs = annotation_errors(source);
+        assert_eq!(
+            errs.len(),
+            1,
+            "exactly one annotation error expected for:\n{source}\ngot: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn returns_must_honor_the_annotation() {
+    for source in [
+        "fn f() -> text {\n  return 1\n}\n",
+        "fn f() -> ms {\n  return 5mV\n}\n",
+        "fn f() -> text {\n  return none\n}\n",
+    ] {
+        let errs = annotation_errors(source);
+        assert_eq!(
+            errs.len(),
+            1,
+            "exactly one annotation error expected for:\n{source}\ngot: {errs:?}"
+        );
+    }
+}
+
+#[test]
+fn unknown_type_names_are_caught() {
+    let errs = annotation_errors("fn f(x: tex) = x\nprint(f(\"a\"))\n");
+    assert_eq!(errs.len(), 1, "exactly one E0114 expected, got: {errs:?}");
+    assert!(
+        errs[0].contains("tex"),
+        "the message names the type: {}",
+        errs[0]
+    );
+}
+
+#[test]
+fn annotated_bodies_are_checked_with_the_annotation() {
+    // never called at all — the annotation still makes the body checkable:
+    // a text parameter narrowed by the none check is fine, un-narrowed is not
+    let bad = "fn f(x: text?) {\n  y = x + \"!\"\n}\n";
+    assert_eq!(
+        none_errors(bad),
+        1,
+        "un-narrowed optional param is a use of maybe-none"
+    );
+    let good = "fn f(x: text?) {\n  if x != none {\n    y = x + \"!\"\n  }\n}\n";
+    assert!(
+        messages(good).is_empty(),
+        "narrowing works inside annotated bodies"
+    );
+    // units inside annotated bodies: mixing is caught without any call
+    let bad_units = "fn f(dt: ms) {\n  y = dt + 5mV\n}\n";
+    assert_eq!(
+        unit_errors(bad_units, "E0112"),
+        1,
+        "unit errors are caught in annotated bodies"
+    );
+}
+
+#[test]
+fn sound_annotations_pass() {
+    for source in [
+        "fn f(x: text) = x\nprint(f(\"a\"))\n",
+        // integer literal accepted where a float is declared
+        "fn f(x: f32) = x\nprint(f(2))\nprint(f(2.5))\n",
+        // none and plain values both fit an optional parameter
+        "fn f(x: text?) = x ?? \"d\"\nprint(f(none))\nprint(f(\"a\"))\n",
+        // units honored
+        "fn decay(dt: ms) = dt\nprint(decay(20ms) == none)\n",
+        "fn decay(dt: ms) = dt\nprint(decay(1s) == none)\n",
+        // tensors by axis name, sizes free
+        "fn f(x: [tokens, dim]) = x\ny = randn([tokens: 2, dim: 3])\nprint(f(y) == none)\n",
+        "fn f(x: [dim: 64]) = x\ny = randn([dim: 64])\nprint(f(y) == none)\n",
+        // return annotations satisfied
+        "fn f() -> text {\n  return \"ok\"\n}\nprint(f())\n",
+        // const with an annotation
+        "const MAX: i64 = 1000\nprint(MAX)\n",
+        // unknown arguments stay silent
+        "fn g(u) = u\nfn f(x: text) = x\nprint(f(g(1)))\n",
+    ] {
+        let msgs = messages(source);
+        assert!(
+            msgs.is_empty(),
+            "no errors expected for:\n{source}\ngot: {msgs:?}"
+        );
+    }
+}
+
+#[test]
+fn the_annotation_diagnostic_points_at_both_sides() {
+    let source = "fn decay(dt: ms) = dt\nstep = decay(5mV)\n";
+    let diagnostics = check_source(source);
+    let rendered: Vec<String> = diagnostics
+        .items
+        .iter()
+        .map(|d| {
+            galva_diagnostics::render(
+                d,
+                source,
+                "neuron.gva",
+                galva_diagnostics::ColorChoice::Never,
+            )
+            .text
+        })
+        .collect();
+    insta::assert_snapshot!(rendered.join("\n"));
+}

@@ -290,8 +290,9 @@ pub struct Checker {
     /// (function, argument fingerprint) pairs already instantiated — recursion
     /// and repeated calls never re-check the same body the same way.
     instantiated: std::collections::HashSet<String>,
-    /// Return types captured while checking the current function body.
-    returns: Vec<Ty>,
+    /// Return types captured while checking the current function body,
+    /// with where each return is — annotations are checked at the return.
+    returns: Vec<(Ty, Span)>,
     depth: usize,
     /// Directory of the file being checked — `use "./x.gva"` resolves from here.
     pub base_dir: Option<std::path::PathBuf>,
@@ -523,6 +524,86 @@ impl Checker {
         self.scopes = Self::merge(&before, &outs);
     }
 
+    /// Check a function declaration: validate every annotation once (E0114),
+    /// bind annotated parameters to their contract so the body is checkable
+    /// even before anyone calls, and verify the returns against the declared
+    /// return type (SPEC §5.1, ADR 0009).
+    fn check_fn_declaration(&mut self, f: &FnDecl) {
+        let mut param_tys = Vec::new();
+        for param in &f.params {
+            let ty = match &param.ty {
+                Some(annotation) => match self.ty_of(annotation) {
+                    Some(t) => {
+                        // a default value must honor the annotation too
+                        if let Some(default) = &param.default {
+                            let dt = self.infer(default);
+                            if !Self::compatible(&t, &dt) {
+                                self.annotation_mismatch(
+                                    default.span,
+                                    "this default value",
+                                    annotation.span,
+                                );
+                            }
+                        }
+                        Some(t)
+                    }
+                    None => {
+                        let name = match &annotation.kind {
+                            TypeKind::Named { name, .. } => name.name.clone(),
+                            _ => "this type".to_string(),
+                        };
+                        self.error(
+                            annotation.span,
+                            Diagnostic::error(format!("there is no type `{name}`"))
+                                .with_code("E0114")
+                                .with_label(Label::primary(annotation.span, "unknown type"))
+                                .why("annotations must name types the checker knows — see SPEC §5")
+                                .fix("check the spelling — bool, text, i64, f32, a unit like `ms`, list<T>, [axes], or T?"),
+                        );
+                        None
+                    }
+                },
+                None => None,
+            };
+            param_tys.push(ty);
+        }
+        let ret_ty = f.ret.as_ref().and_then(|r| self.ty_of(r));
+        self.scopes.push(Scope::default());
+        for (param, ty) in f.params.iter().zip(param_tys.iter()) {
+            self.define(
+                &param.name.name,
+                Binding {
+                    ty: ty.clone().unwrap_or(Ty::Unknown),
+                    const_int: None,
+                    origin: None,
+                },
+            );
+        }
+        let outer_returns = std::mem::take(&mut self.returns);
+        let mut expr_ret = None;
+        match &f.body {
+            FnBody::Block(block) => self.check_block(&block.stmts),
+            FnBody::Expr(expr) => {
+                expr_ret = Some((self.infer(expr), expr.span));
+            }
+        }
+        if let Some(ann) = &f.ret
+            && let Some(at) = &ret_ty
+        {
+            let returns: Vec<(Ty, Span)> = match expr_ret {
+                Some(pair) => vec![pair],
+                None => self.returns.clone(),
+            };
+            for (t, span) in returns {
+                if !Self::compatible(at, &t) {
+                    self.annotation_mismatch(span, "this return", ann.span);
+                }
+            }
+        }
+        self.returns = outer_returns;
+        self.scopes.pop();
+    }
+
     /// Check one branch body in its own block. Its end state joins `outs`
     /// when the branch can finish; a `break`/`continue` hands it to the
     /// enclosing loop instead, and a `return` leaves for good.
@@ -661,6 +742,34 @@ impl Checker {
             StmtKind::Use(path) => {
                 self.check_use(path, stmt.span);
             }
+            StmtKind::Const { name, ty, value } => {
+                let vt = self.infer(value);
+                let const_int = const_int(value, self);
+                if let Some(annotation) = ty
+                    && let Some(at) = self.ty_of(annotation)
+                {
+                    if !Self::compatible(&at, &vt) {
+                        self.annotation_mismatch(value.span, "this constant", annotation.span);
+                    }
+                    self.define(
+                        &name.name,
+                        Binding {
+                            ty: at,
+                            const_int,
+                            origin: None,
+                        },
+                    );
+                    return;
+                }
+                self.define(
+                    &name.name,
+                    Binding {
+                        ty: vt,
+                        const_int,
+                        origin: None,
+                    },
+                );
+            }
             StmtKind::Expr(expr) => {
                 self.infer(expr);
             }
@@ -696,24 +805,7 @@ impl Checker {
                 }
             }
             StmtKind::Fn(f) => {
-                self.scopes.push(Scope::default());
-                for param in &f.params {
-                    self.define(
-                        &param.name.name,
-                        Binding {
-                            ty: Ty::Unknown,
-                            const_int: None,
-                            origin: None,
-                        },
-                    );
-                }
-                match &f.body {
-                    FnBody::Block(block) => self.check_block(&block.stmts),
-                    FnBody::Expr(expr) => {
-                        self.infer(expr);
-                    }
-                }
-                self.scopes.pop();
+                self.check_fn_declaration(f);
             }
             StmtKind::If {
                 branches,
@@ -761,7 +853,7 @@ impl Checker {
             }
             StmtKind::Return(Some(value)) => {
                 let t = self.infer(value);
-                self.returns.push(t);
+                self.returns.push((t, value.span));
             }
             _ => {}
         }
@@ -867,6 +959,102 @@ impl Checker {
                 Ty::Unknown
             }
         }
+    }
+
+    /// Read a written type (SPEC §5.1, ADR 0009). Returns `None` for a name
+    /// the checker does not know — the error is reported once, at the
+    /// declaration, never per call.
+    fn ty_of(&self, ty: &TypeExpr) -> Option<Ty> {
+        match &ty.kind {
+            TypeKind::Optional(inner) => Some(Ty::Optional(Box::new(self.ty_of(inner)?))),
+            TypeKind::Tensor { axes, .. } => {
+                // dtype is parsed but unchecked — no dtype tracking exists yet.
+                let mut out = Vec::new();
+                for entry in axes {
+                    match (&entry.label, &entry.value.kind) {
+                        (None, ExprKind::Ident(name)) => out.push(Axis {
+                            name: Some(name.clone()),
+                            size: None,
+                        }),
+                        (Some(label), _) => out.push(Axis {
+                            name: Some(label.name.clone()),
+                            size: const_int(&entry.value, self),
+                        }),
+                        _ => out.push(Axis {
+                            name: None,
+                            size: None,
+                        }),
+                    }
+                }
+                Some(Ty::Tensor(out))
+            }
+            TypeKind::Named { name, args } => {
+                let n = name.name.as_str();
+                if let Some(dim) = parse_unit(n) {
+                    return Some(Ty::Quantity(dim));
+                }
+                match n {
+                    "bool" => Some(Ty::Bool),
+                    "text" => Some(Ty::Text),
+                    "i8" | "i16" | "i32" | "i64" | "u8" | "u32" | "u64" => Some(Ty::Int),
+                    "f16" | "bf16" | "f32" | "f64" | "fp8" | "int4" | "number" => Some(Ty::Float),
+                    "list" => match args.first() {
+                        Some(inner) => Some(Ty::List(Box::new(self.ty_of(inner)?))),
+                        None => Some(Ty::List(Box::new(Ty::Unknown))),
+                    },
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Whether a value of type `actual` honors the annotation `ann`. Unknown
+    /// on either side is compatible — silence, never a guess (SPEC §5.1).
+    fn compatible(ann: &Ty, actual: &Ty) -> bool {
+        if matches!(ann, Ty::Unknown) || matches!(actual, Ty::Unknown) {
+            return true;
+        }
+        match (ann, actual) {
+            (Ty::Optional(inner), Ty::None) => {
+                let _ = inner;
+                true
+            }
+            (Ty::Optional(inner), Ty::Optional(actual)) => Self::compatible(inner, actual),
+            (Ty::Optional(inner), t) => Self::compatible(inner, t),
+            (Ty::Float, Ty::Int) => true,
+            (Ty::Tensor(a), Ty::Tensor(b)) => {
+                if a.is_empty() || b.is_empty() {
+                    return true;
+                }
+                a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|(x, y)| {
+                        let names = match (&x.name, &y.name) {
+                            (Some(nx), Some(ny)) => nx == ny,
+                            _ => true,
+                        };
+                        let sizes = match (x.size, y.size) {
+                            (Some(sx), Some(sy)) => sx == sy,
+                            _ => true,
+                        };
+                        names && sizes
+                    })
+            }
+            (Ty::List(a), Ty::List(b)) => Self::compatible(a, b),
+            (a, b) => a == b,
+        }
+    }
+
+    /// E0113 — a value does not honor an annotation.
+    fn annotation_mismatch(&mut self, span: Span, what: &str, ann_span: Span) {
+        self.error(
+            span,
+            Diagnostic::error(format!("{what} does not honor the annotation"))
+                .with_code("E0113")
+                .with_label(Label::primary(span, "the mismatching value is here"))
+                .with_label(Label::secondary(ann_span, "the annotation is here"))
+                .why("an annotation is a contract: callers must honor it, the body may rely on it")
+                .fix("change the value, or change the annotation if it is the one that is wrong"),
+        );
     }
 
     /// A composed dimension — dimensionless results are plain numbers, so
@@ -1149,6 +1337,29 @@ impl Checker {
             }
         }
 
+        // Annotated parameters are a contract: known arguments must honor
+        // them (SPEC §5.1). Conversion failures stay silent here — E0114 is
+        // reported once at the declaration.
+        if let Some(f) = self.functions.get(&fname).cloned() {
+            for (i, arg) in args.iter().enumerate() {
+                let param = match &arg.name {
+                    Some(n) => f.params.iter().find(|p| p.name.name == n.name),
+                    None => {
+                        let pos = args.iter().take(i).filter(|a| a.name.is_none()).count();
+                        f.params.get(pos)
+                    }
+                };
+                if let Some(param) = param
+                    && let Some(annotation) = &param.ty
+                    && let Some(at) = self.ty_of(annotation)
+                {
+                    let vt = self.infer(&arg.value);
+                    if !Self::compatible(&at, &vt) {
+                        self.annotation_mismatch(arg.value.span, "this argument", annotation.span);
+                    }
+                }
+            }
+        }
         let builtin = self.apply_builtin(&fname, receiver.clone(), &positional, &named, args, span);
         if !matches!(builtin, Ty::Unknown) {
             return builtin;
@@ -1481,10 +1692,13 @@ impl Checker {
         self.depth += 1;
         self.scopes.push(Scope::default());
         for (i, param) in f.params.iter().enumerate() {
+            let annotated = param.ty.as_ref().and_then(|t| self.ty_of(t));
+            let ty = annotated
+                .unwrap_or_else(|| args.get(i).cloned().unwrap_or(Ty::Unknown).across_call());
             self.scopes.last_mut()?.names.insert(
                 param.name.name.clone(),
                 Binding {
-                    ty: args.get(i).cloned().unwrap_or(Ty::Unknown).across_call(),
+                    ty,
                     const_int: None,
                     origin: None,
                 },
@@ -1499,7 +1713,12 @@ impl Checker {
             }
         }
         let ret = expr_ret
-            .unwrap_or_else(|| self.returns.first().cloned().unwrap_or(Ty::Unknown))
+            .unwrap_or_else(|| {
+                self.returns
+                    .first()
+                    .map(|(t, _)| t.clone())
+                    .unwrap_or(Ty::Unknown)
+            })
             .across_call();
         self.returns = outer_returns;
         self.scopes.pop();

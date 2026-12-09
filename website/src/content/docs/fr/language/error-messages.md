@@ -97,6 +97,25 @@ Les règles sont celles de la physique. L’addition, la soustraction et les com
 
 Une limite actuelle : les unités sont vérifiées, pas encore exécutées — les programmes qui les utilisent tourneront avec le runtime des réseaux de neurones impulsionnels.
 
+## E0113 et E0114 — des annotations de types qui disent vrai
+
+**Statut : disponible** dans `galva check`.
+
+Les annotations de type sont optionnelles en Galva — mais quand vous en écrivez une, c’est un contrat. Les appelants doivent l’honorer, et le corps de la fonction peut s’y fier. Une erreur est attrapée avant l’exécution :
+
+```galva
+fn decay(dt: ms) = dt
+step = decay(5mV)
+```
+
+```text
+error[E0113]: this argument does not honor the annotation
+```
+
+Le vérificateur comprend `bool`, `text`, les types entiers et flottants, les unités (`ms`, `Nm`, `kHz`), `list<T>`, les types tenseurs (`[tokens, dim]` — les noms d’axes font le contrat, les tailles restent libres sauf si vous en fixez une avec `[dim: 64]`), et `T?` pour une valeur qui peut être absente. Un entier est accepté là où un flottant est annoté ; rien d’autre ne convertit silencieusement. Les types de retour sont vérifiés contre chaque `return` et pris au mot aux appels, donc une bibliothèque est vérifiée avant même que quiconque l’appelle. Écrire un type qui n’existe pas — `x: tex` — est l’erreur E0114, avec l’orthographe que le vérificateur n’a pas su résoudre.
+
+Les annotations ne coûtent rien à l’exécution : aucun des deux moteurs ne revérifie quoi que ce soit au runtime, donc elles ne pèsent rien dans le binaire compilé.
+
 ## La suite
 
 À mesure que le vérificateur de types et le débogueur conscient de l’apprentissage arrivent, la même voix explique les incohérences de formes, les erreurs d’unités (`20ms + 5mV` est une erreur de compilation), les origines de NaN et les pathologies de gradients — toujours en phrases simples, toujours avec le correctif à côté du problème.

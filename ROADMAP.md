@@ -72,8 +72,16 @@ Progress so far:
   Checking only — quantities do not run until the M9 runtime. A real hole
   found and fixed in the doing: single-expression function bodies were never
   checked at all.
-- Still missing: checked annotations (`x: T?`, `[axes] dtype`, `tau: ms`),
-  which extend `none` safety and units across declared boundaries.
+- Checked annotations — **done** (ADR 0009, SPEC §5.1): parameter, return and
+  const annotations are verified contracts (E0113/E0114), annotated bodies
+  check before anyone calls, and `none` safety plus units finally cross
+  declared boundaries. dtype checking waits on dtype tracking itself; object
+  types in type position are future work. A hole found in the doing: `const`
+  was never checked at all.
+- M2's checking surface is complete for what the language writes today:
+  names, types, shapes, `none` safety, units, annotations. Remaining before
+  the milestone closes: broadening the wrong-program catalogue and deciding
+  the gpt-oss exit criterion, which depends on the M8/M11 library existing.
 - Honest note on the exit criterion: `examples/gpt-oss.gva` cannot check
   until the M8/M11 library it uses (`GptOss`, `load`, `generate`) exists. The
   other half, a catalogue of wrong programs with documented diagnostics, grows

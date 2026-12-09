@@ -6,6 +6,28 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — checked type annotations (ADR 0009, SPEC §5.1)
+
+- Annotations on parameters, returns and constants are verified — they were
+  parsed and silently ignored. `fn decay(dt: ms)` called with `5mV` is error
+  **E0113** at the call site, with both the annotation and the mismatching
+  value labeled; a `return` that breaks its contract is caught at the return.
+  Writing a type that does not exist is error **E0114**.
+- Annotated parameters bind their contract inside the body, so library code
+  is checked even before anyone calls it. `fn f(x: text?)` closes the last
+  `none` hole: the parameter must be narrowed inside the body (ADR 0007), and
+  passing `none` to a non-optional parameter is an error. Units and tensor
+  axis names cross annotated boundaries the same way — `[tokens, dim]`
+  matches by name, sizes free unless pinned (`[dim: 64]`).
+- Scope, honestly: integer annotations reject floats, float annotations
+  accept integer literals; dtypes are parsed but unchecked (no dtype tracking
+  exists yet); object types are not writable in type position yet.
+  Annotations are compile-time only — neither engine re-checks at run time.
+- A pre-existing hole closed in the doing: `const` declarations were never
+  checked nor even defined in the checker's scope.
+- Docs: E0113/E0114 section on the error-messages page, EN and FR. Snapshot
+  tests pin the rendered diagnostics.
+
 ### Added — units of measure in `galva check` (ADR 0008, SPEC §11.1)
 
 - Numbers with physical units — `20ms`, `-65mV`, `16kHz`, `5Nm` — are checked

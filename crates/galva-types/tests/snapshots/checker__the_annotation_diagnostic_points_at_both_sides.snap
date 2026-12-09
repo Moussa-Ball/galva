@@ -1,0 +1,14 @@
+---
+source: crates/galva-types/tests/checker.rs
+expression: "rendered.join(\"\\n\")"
+---
+error[E0113]: this argument does not honor the annotation
+  --> neuron.gva:2:14
+    |
+  1 | fn decay(dt: ms) = dt
+    |              -- the annotation is here
+  2 | step = decay(5mV)
+    |              ^^^ the mismatching value is here
+    |
+ why: an annotation is a contract: callers must honor it, the body may rely on it
+ fix: change the value, or change the annotation if it is the one that is wrong

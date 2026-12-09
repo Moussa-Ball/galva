@@ -145,6 +145,22 @@ exactly as strictly.
 fn norm(x: [tokens, dim] f32, eps: f32 = 1e-5) -> [tokens, dim] f32 { … }
 ```
 
+### 5.1 Checked annotations
+
+An annotation is a contract in both directions (ADR 0009). Callers must honor it; the
+body may rely on it. At a call site, an argument whose type is known must be compatible —
+passing `none` to a parameter that is not annotated `T?` is error E0113. Inside the body,
+an annotated parameter has the annotated type, so a library is checked even before anyone
+calls it. A return annotation is checked against every `return` and trusted at call sites.
+Writing a type that does not exist is error E0114.
+
+- `[tokens, dim]` matches a tensor with exactly those axis names; sizes stay free unless
+  pinned (`[dim: 64]`).
+- Integer annotations reject floats; float annotations accept integer literals.
+- A unit annotation (`ms`, `Nm`) is the dimension of ADR 0008.
+- Object types `{ field: T }` are not writable in type position yet.
+- Annotations are compile-time only — neither engine checks anything at run time.
+
 ## 6. Tensors and named axes
 
 ### 6.1 Axis names

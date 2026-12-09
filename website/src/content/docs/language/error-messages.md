@@ -97,6 +97,25 @@ The rules are the physics. Addition, subtraction and comparisons need the same d
 
 One current limit: units are checked, not yet run — programs using them execute when the brain-inspired runtime lands.
 
+## E0113 and E0114 — type annotations that mean what they say
+
+**Status: Available** in `galva check`.
+
+Type annotations are optional in Galva — but when you write one, it is a contract. Callers must honor it, and the body of the function may rely on it. A mistake is caught before running:
+
+```galva
+fn decay(dt: ms) = dt
+step = decay(5mV)
+```
+
+```text
+error[E0113]: this argument does not honor the annotation
+```
+
+The checker reads `bool`, `text`, the integer and float types, units (`ms`, `Nm`, `kHz`), `list<T>`, tensor types (`[tokens, dim]` — the axis names are the contract, sizes stay free unless you pin one with `[dim: 64]`), and `T?` for a value that may be absent. An integer is accepted where a float is annotated; nothing else converts silently. Return types are checked against every `return` and trusted at call sites, so a library is verified even before anyone calls it. Writing a type that does not exist — `x: tex` — is error E0114, with the spelling it could not resolve.
+
+Annotations are compile-time only: neither engine checks anything again at run time, so they cost nothing in the compiled binary.
+
 ## Where this goes next
 
 As the type checker and the learning-aware debugger land, the same voice explains shape mismatches, unit errors (`20ms + 5mV` is a compile error), NaN origins and gradient pathologies — always in plain sentences, always with the fix next to the problem.
