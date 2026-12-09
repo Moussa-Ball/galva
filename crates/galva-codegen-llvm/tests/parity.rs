@@ -808,3 +808,23 @@ fn pipe_through_layers_and_chains_byte_exact() {
         "1050\n",
     );
 }
+
+#[test]
+fn closures_capture_by_reference_byte_exact() {
+    // The spec's sentence made code: reassignment after creation is visible
+    // inside the closure — 11 then 21, never a snapshot.
+    assert_output(
+        "closures-capture",
+        "x = 10\nf = y => x + y\nprint(f(1))\nx = 20\nprint(f(1))\n",
+        "11\n21\n",
+    );
+}
+
+#[test]
+fn closures_capture_tensors_byte_exact() {
+    assert_output(
+        "closures-tensors",
+        "tens = tensor([1.0, 2.0], axes: [n: 2])\nscale = x => x * tens\ninp = tensor([2.0, 2.0], axes: [n: 2])\nprint(scale(inp))\n",
+        "tensor(n 2) [2.000, 4.000]\n",
+    );
+}

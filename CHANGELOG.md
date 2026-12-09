@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — closures in the compiled backend (ADR 0005)
+
+- `double = x => x * 2` compiles with the spec's exact semantics: **capture
+  by reference**. Capture analysis is compile-time and syntactic; captured
+  variables move into one shared object store at creation, and every read
+  and write afterwards — inside the closure and outside alike — goes
+  through that store. Reassignment after creation is visible inside the
+  closure (`11` then `21`, byte-exact), never a snapshot.
+- The body compiles once per capture signature with the store as the hidden
+  first word — the run-dispatch design of layers, generalized, exactly as
+  ADR 0005 decided. Escaping frames are correct by construction because
+  captures live in the reference-counted store, not in allocas.
+- Scalar and tensor captures verified byte-exact; memory flat at 2.2 MB
+  over 20,000 closure creations and calls.
+
 ### Added — repeat chains in the compiled backend
 
 - `blocks = repeat n as i { Attention(…) Experts(…) }` in member position
