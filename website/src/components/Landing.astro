@@ -1,6 +1,7 @@
 ---
 // The landing page — one component for both languages, fed by i18n strings.
 import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import '../styles/custom.css';
 import '../styles/landing.css';
 import { highlightGalva } from '../highlight';
@@ -62,12 +63,31 @@ const roadmapPath = s.lang === 'fr' ? '/fr/roadmap/status/' : '/roadmap/status/'
   <body>
     <div class="gv-page">
       <div class="gv-glow" aria-hidden="true"></div>
+      <svg class="gv-net" aria-hidden="true" viewBox="0 0 1200 640" preserveAspectRatio="xMidYMin slice">
+        <defs>
+          <linearGradient id="gv-wire" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#8b7cff" stop-opacity="0"/>
+            <stop offset="0.5" stop-color="#8b7cff" stop-opacity="0.55"/>
+            <stop offset="1" stop-color="#3fd9ff" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <g class="gv-wires" stroke="url(#gv-wire)" stroke-width="1" fill="none">
+          <path id="gv-w1" d="M-20 120 C 260 60, 420 220, 700 150 S 1100 60, 1240 140"/>
+          <path id="gv-w2" d="M-20 300 C 200 360, 480 240, 720 330 S 1060 420, 1240 300"/>
+          <path id="gv-w3" d="M-20 480 C 300 420, 520 560, 780 470 S 1080 380, 1240 500"/>
+        </g>
+        <g class="gv-pulses" fill="#aef3ff">
+          <circle r="2.6"><animateMotion dur="9s" repeatCount="indefinite"><mpath href="#gv-w1"/></animateMotion></circle>
+          <circle r="2.6"><animateMotion dur="12s" begin="-4s" repeatCount="indefinite"><mpath href="#gv-w2"/></animateMotion></circle>
+          <circle r="2.6"><animateMotion dur="10s" begin="-7s" repeatCount="indefinite"><mpath href="#gv-w3"/></animateMotion></circle>
+        </g>
+      </svg>
 
       <nav class="gv-nav">
         <div class="gv-nav-inner">
           <a class="gv-brand" href={s.lang === 'fr' ? '/fr/' : '/'}>
-            <img src={spark.src} alt="" width="26" height="26" />
-            Galva
+            <img src={spark.src} alt="" width="30" height="30" />
+            <span>Galva</span>
           </a>
           <div class="gv-nav-links">
             <a href={docsPath}>{s.navDocs}</a>
@@ -80,7 +100,7 @@ const roadmapPath = s.lang === 'fr' ? '/fr/roadmap/status/' : '/roadmap/status/'
 
       <header class="gv-hero">
         <div>
-          <span class="gv-badge">{s.badge}</span>
+          <span class="gv-badge"><i class="gv-pulse"></i>{s.badge}</span>
           <h1 class="gv-display">
             {s.heroTitleA}<br />
             <span class="gv-gradient-text">{s.heroTitleB}</span>
@@ -102,6 +122,18 @@ const roadmapPath = s.lang === 'fr' ? '/fr/roadmap/status/' : '/roadmap/status/'
           <p class="gv-hero-note">{s.heroNote}</p>
         </div>
       </header>
+
+      <section class="gv-stats-wrap">
+        <div class="gv-stats">
+          {s.stats.map((st) => (
+            <div class="gv-stat">
+              <strong>{st.value}</strong>
+              <span>{st.label}</span>
+            </div>
+          ))}
+        </div>
+        <p class="gv-stats-note">{s.statsNote}</p>
+      </section>
 
       <section class="gv-section">
         <h2>{s.problemTitle}</h2>

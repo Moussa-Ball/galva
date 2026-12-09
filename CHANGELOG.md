@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed — website identity
+
+- New Galva mark: a "G" drawn as an open axis ring whose crossbar ends in a
+  glowing node (a neuron core), used as logo and favicon; wordmark SVG added.
+- Landing: ambient network with travelling signals (disabled under
+  `prefers-reduced-motion`), grid backdrop, pulsing status badge, a proof strip
+  of measured facts (each backed by `benches/README.md` or the test suite),
+  JetBrains Mono for code. The milestone list now reflects M2/M5 as they stand.
+
 ### Changed
 
 - `galva check` accepts directories and several paths; `galva build` runs the

@@ -15,6 +15,8 @@ export interface LandingStrings {
   navDocs: string;
   navRoadmap: string;
   heroNote: string;
+  stats: { value: string; label: string }[];
+  statsNote: string;
   problemTitle: string;
   problemSub: string;
   ruleTitle: string;
@@ -54,6 +56,13 @@ export const en: LandingStrings = {
   navDocs: 'Docs',
   navRoadmap: 'Roadmap',
   heroNote: 'A complete mixture-of-experts transformer fits in sixty lines of Galva.',
+  stats: [
+    { value: '4.0 s → 0.01 s', label: 'fib(32): interpreter vs native binary' },
+    { value: '95.88%', label: 'MNIST test accuracy, written in Galva' },
+    { value: '0 bytes', label: 'of difference between native and interpreter output' },
+    { value: '255', label: 'automated tests, green on every push' },
+  ],
+  statsNote: 'Measured on the development machine; scalar microbenchmark, command and hardware in benches/README.md.',
   problemTitle: 'AI code should not be a puzzle',
   problemSub:
     'Most AI code is hard to read because dimensions are anonymous numbers. Galva gives every dimension the name of the variable that decides its size — so the compiler knows what you mean, and can tell you when shapes do not fit.',
@@ -104,10 +113,10 @@ export const en: LandingStrings = {
   milestones: [
     { id: 'M0', title: 'Foundations, CI and this website', state: 'done' },
     { id: 'M1', title: 'Syntax: lexer, parser, check and fmt', state: 'done' },
-    { id: 'M2', title: 'Static checking: names, types, shapes', state: 'planned' },
+    { id: 'M2', title: 'Static checking: names, types, shapes, none, units', state: 'building' },
     { id: 'M3', title: 'Reference interpreter — MNIST at 95.88%', state: 'done' },
     { id: 'M4', title: 'Standard library: layers, attention, train', state: 'building' },
-    { id: 'M5', title: 'Native CPU compiler', state: 'planned' },
+    { id: 'M5', title: 'Native CPU compiler — byte-exact with the interpreter', state: 'done' },
     { id: 'M6', title: 'CUDA backend', state: 'planned' },
     { id: 'M7', title: 'Learning debugger', state: 'planned' },
     { id: 'M8', title: 'Editor tooling', state: 'planned' },
@@ -140,6 +149,13 @@ export const fr: LandingStrings = {
   navDocs: 'Docs',
   navRoadmap: 'Feuille de route',
   heroNote: 'Un transformer à mixture d’experts complet tient en soixante lignes de Galva.',
+  stats: [
+    { value: '4,0 s → 0,01 s', label: 'fib(32) : interpréteur contre binaire natif' },
+    { value: '95,88 %', label: 'de précision MNIST en test, écrit en Galva' },
+    { value: '0 octet', label: 'de différence entre la sortie native et celle de l’interpréteur' },
+    { value: '255', label: 'tests automatisés, verts à chaque push' },
+  ],
+  statsNote: 'Mesuré sur la machine de développement ; micro-benchmark scalaire, commande et matériel dans benches/README.md.',
   problemTitle: 'Le code IA ne devrait pas être un casse-tête',
   problemSub:
     'La plupart du code IA est difficile à lire parce que les dimensions sont des nombres anonymes. Galva donne à chaque dimension le nom de la variable qui décide sa taille — le compilateur sait ce que vous voulez dire et vous prévient quand les formes ne s’accordent pas.',
@@ -190,10 +206,10 @@ export const fr: LandingStrings = {
   milestones: [
     { id: 'M0', title: 'Fondations, CI et ce site', state: 'done' },
     { id: 'M1', title: 'Syntaxe : lexer, parser, check et fmt', state: 'done' },
-    { id: 'M2', title: 'Vérification statique : noms, types, formes', state: 'planned' },
+    { id: 'M2', title: 'Vérification statique : noms, types, formes, none, unités', state: 'building' },
     { id: 'M3', title: 'Interpréteur de référence — MNIST à 95,88 %', state: 'done' },
     { id: 'M4', title: 'Bibliothèque standard : couches, attention, train', state: 'building' },
-    { id: 'M5', title: 'Compilateur CPU natif', state: 'planned' },
+    { id: 'M5', title: 'Compilateur CPU natif — identique à l’interpréteur', state: 'done' },
     { id: 'M6', title: 'Backend CUDA', state: 'planned' },
     { id: 'M7', title: 'Débogueur d’apprentissage', state: 'planned' },
     { id: 'M8', title: 'Outillage éditeur', state: 'planned' },
