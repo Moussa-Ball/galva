@@ -1,0 +1,240 @@
+---
+// The XOR committee learning. The loss curve replays the exact values the
+// Galva interpreter produced over the real 2000 training steps (200 points,
+// one every ten steps); the final verdicts are the network's real output
+// probabilities after training. The pulses travelling through the network
+// are an illustration of the forward pass, not recorded activations.
+import trajectory from './xor-trajectory.json';
+
+interface Props {
+  lang?: 'en' | 'fr';
+}
+const { lang = 'en' } = Astro.props;
+const t = lang === 'fr'
+  ? {
+      step: 'pas', loss: 'perte',
+      watching: 'le comité apprend XOR — courbe de perte réelle, 2000 pas',
+      verdict: 'après l’entraînement, la machine répond :',
+      cases: ['0, 0 →', '0, 1 →', '1, 0 →', '1, 1 →'],
+      note: 'les impulsions illustrent le passage avant — la courbe et les verdicts sont les valeurs réelles de l’interpréteur',
+    }
+  : {
+      step: 'step', loss: 'loss',
+      watching: 'the committee learning XOR — real loss curve, 2000 steps',
+      verdict: 'after training, the machine answers:',
+      cases: ['0, 0 →', '0, 1 →', '1, 0 →', '1, 1 →'],
+      note: 'the pulses illustrate the forward pass — the curve and verdicts are real interpreter values',
+    };
+---
+
+<div class="xormachine" data-xormachine data-traj={JSON.stringify(trajectory)} data-labels={JSON.stringify(t)}>
+  <div class="xm-head">
+    <span class="dm-led"></span>
+    <span class="dm-title">{t.watching}</span>
+  </div>
+  <div class="xm-body">
+    <canvas class="xm-canvas" width="660" height="330"></canvas>
+  </div>
+  <div class="xm-note">{t.note}</div>
+</div>
+
+<script>
+  document.querySelectorAll('[data-xormachine]').forEach((root) => {
+    const canvas = root.querySelector('canvas') as HTMLCanvasElement;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const traj = JSON.parse((root as HTMLElement).dataset.traj || '{}');
+    const labels = JSON.parse((root as HTMLElement).dataset.labels || '{}');
+    const losses = traj.losses as { step: number; loss: number }[];
+    const cases = traj.cases as { i: number; p0: number; p1: number }[];
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const VOLT = '#d4ff3f';
+    const DIM = '#63636b';
+    const FAINT = '#3a3a41';
+    const PAPER = '#f4f4f2';
+
+    // network geometry: 2 inputs, 8 hidden (compressed to 5 drawn), 2 outputs
+    const nx = 30;
+    const inY = [90, 200];
+    const hidY = [60, 105, 150, 195, 240];
+    const outY = [110, 180];
+    const colX = [nx + 20, nx + 130, nx + 250];
+
+    // loss curve geometry
+    const lx = 360, ly = 36, lw = 270, lh = 180;
+    const maxLoss = losses[0].loss;
+
+    const TOTAL_MS = 9000;
+    const HOLD_END = 5200;
+    let start: number | null = null;
+    let raf = 0;
+
+    function drawNetwork(progress01: number, time: number) {
+      if (!ctx) return;
+      // edges: brightness pulses travelling layer to layer
+      const pulse = (time / 600) % 1;
+      for (let i = 0; i < inY.length; i++) {
+        for (let h = 0; h < hidY.length; h++) {
+          ctx.strokeStyle = `rgba(212,255,63,${0.05 + 0.13 * progress01})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(colX[0], inY[i]);
+          ctx.lineTo(colX[1], hidY[h]);
+          ctx.stroke();
+        }
+      }
+      for (let h = 0; h < hidY.length; h++) {
+        for (let o = 0; o < outY.length; o++) {
+          ctx.strokeStyle = `rgba(212,255,63,${0.05 + 0.13 * progress01})`;
+          ctx.beginPath();
+          ctx.moveTo(colX[1], hidY[h]);
+          ctx.lineTo(colX[2], outY[o]);
+          ctx.stroke();
+        }
+      }
+      // travelling pulses on a few edges
+      for (let k = 0; k < 6; k++) {
+        const p = (pulse + k / 6) % 1;
+        const layer = k % 2;
+        const x0 = colX[layer], x1 = colX[layer + 1];
+        const y0s = layer === 0 ? inY : hidY;
+        const y1s = layer === 0 ? hidY : outY;
+        const a = y0s[k % y0s.length], b = y1s[(k * 2) % y1s.length];
+        const x = x0 + (x1 - x0) * p;
+        const y = a + (b - a) * p;
+        ctx.fillStyle = `rgba(212,255,63,${0.9 * progress01})`;
+        ctx.beginPath();
+        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // nodes — hidden neurons "wake up" as training converges
+      inY.forEach((y) => {
+        ctx.fillStyle = '#2a2a30';
+        ctx.strokeStyle = FAINT;
+        ctx.beginPath(); ctx.arc(colX[0], y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      });
+      hidY.forEach((y, i) => {
+        const wake = Math.max(0, Math.min(1, progress01 * 1.6 - (i % 3) * 0.2));
+        ctx.fillStyle = `rgba(212,255,63,${0.12 + wake * 0.55})`;
+        ctx.strokeStyle = `rgba(212,255,63,${0.3 + wake * 0.6})`;
+        ctx.beginPath(); ctx.arc(colX[1], y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      });
+      outY.forEach((y) => {
+        ctx.fillStyle = '#2a2a30';
+        ctx.strokeStyle = FAINT;
+        ctx.beginPath(); ctx.arc(colX[2], y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      });
+      // layer labels
+      ctx.fillStyle = DIM;
+      ctx.font = '9.5px "Geist Mono Variable", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('inputs', colX[0], 285);
+      ctx.fillText('committee', colX[1], 285);
+      ctx.fillText('votes', colX[2], 285);
+    }
+
+    function draw(progress: number, time: number) {
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const idx = Math.min(losses.length - 1, Math.floor(progress));
+      const frac = Math.min(1, progress - idx);
+      const cur = losses[idx];
+      const nxt = losses[Math.min(losses.length - 1, idx + 1)];
+      const loss = cur.loss + (nxt.loss - cur.loss) * frac;
+      const p01 = idx / (losses.length - 1);
+
+      drawNetwork(p01, time);
+
+      // loss curve
+      ctx.strokeStyle = FAINT;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx, ly, lw, lh);
+      ctx.fillStyle = DIM;
+      ctx.font = '10px "Geist Mono Variable", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${labels.loss || 'loss'} →`, lx + 8, ly + 16);
+      const total = losses.length - 1;
+      ctx.strokeStyle = VOLT;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i <= idx; i++) {
+        const x = lx + (i / total) * lw;
+        const y = ly + lh - (losses[i].loss / maxLoss) * lh;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      if (idx < total) {
+        const x0 = lx + (idx / total) * lw;
+        const x1 = lx + ((idx + 1) / total) * lw;
+        const y0 = ly + lh - (cur.loss / maxLoss) * lh;
+        const y1 = ly + lh - (nxt.loss / maxLoss) * lh;
+        ctx.lineTo(x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac);
+      }
+      ctx.stroke();
+      const px = lx + ((idx + frac) / total) * lw;
+      const py = ly + lh - (loss / maxLoss) * lh;
+      ctx.fillStyle = VOLT;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // readouts
+      const realStep = Math.round((idx + frac) * 10);
+      ctx.fillStyle = PAPER;
+      ctx.font = '13px "Geist Mono Variable", monospace';
+      ctx.fillText(`${labels.step || 'step'} ${realStep}`, lx, ly + lh + 30);
+      ctx.fillText(`${labels.loss || 'loss'} = ${loss.toFixed(4)}`, lx + 100, ly + lh + 30);
+
+      // verdicts — appear as training completes
+      if (p01 > 0.55) {
+        const alpha = Math.min(1, (p01 - 0.55) / 0.3);
+        ctx.fillStyle = `rgba(244,244,242,${alpha})`;
+        ctx.font = '11px "Geist Mono Variable", monospace';
+        ctx.fillText(labels.verdict || '', lx - 20, 262);
+        cases.forEach((c, i) => {
+          const truth = [0, 1, 1, 0][i];
+          const conf = truth === 0 ? c.p0 : c.p1;
+          const x = lx - 20 + (i % 2) * 160;
+          const y = 282 + Math.floor(i / 2) * 22;
+          ctx.fillStyle = `rgba(155,155,163,${alpha})`;
+          ctx.fillText(labels.cases?.[i] || '', x, y);
+          ctx.fillStyle = `rgba(212,255,63,${alpha})`;
+          ctx.fillText(`${truth}  (${(conf * 100).toFixed(1)}%)`, x + 52, y);
+        });
+      }
+    }
+
+    function frame(ts: number) {
+      if (start === null) start = ts;
+      const elapsed = ts - start;
+      const progress = (elapsed / TOTAL_MS) * losses.length;
+      if (progress < losses.length) {
+        draw(progress, ts);
+        raf = requestAnimationFrame(frame);
+      } else if (elapsed < TOTAL_MS + HOLD_END) {
+        draw(losses.length - 0.001, ts);
+        raf = requestAnimationFrame(frame);
+      } else {
+        start = null;
+        raf = requestAnimationFrame(frame);
+      }
+    }
+
+    if (reduced) {
+      draw(losses.length - 0.001, 600);
+    } else {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (en.isIntersecting) {
+            cancelAnimationFrame(raf);
+            start = null;
+            raf = requestAnimationFrame(frame);
+          } else {
+            cancelAnimationFrame(raf);
+          }
+        });
+      }, { threshold: 0.2 });
+      io.observe(canvas);
+    }
+  });
+</script>

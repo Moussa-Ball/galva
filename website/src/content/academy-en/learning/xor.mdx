@@ -1,0 +1,205 @@
+---
+title: 'XOR: the first real network'
+description: The problem that broke the first AI winter — and how a committee of neurons solves it, dissected line by line with the real training run.
+part: 2
+order: 2
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+import XorMachine from '../../../components/academy/XorMachine.astro';
+
+## The problem that started a winter
+
+In 1969, Marvin Minsky and Seymour Papert published a book — *Perceptrons* — that proved a devastating fact about the learning machines of their day. There exist pathetically simple questions those machines **cannot** learn to answer, no matter how long they train. The most famous one is XOR.
+
+XOR — "exclusive or" — is a question a toddler can answer. Given two bits, answer 1 if they are *different*, 0 if they are the same:
+
+| input | answer |
+| --- | --- |
+| 0, 0 | 0 |
+| 0, 1 | 1 |
+| 1, 0 | 1 |
+| 1, 1 | 0 |
+
+Look at it as a picture. The four inputs are the four corners of a square, and you must separate the 1-corners from the 0-corners with **one straight line**:
+
+```
+1 ·       · 0
+
+
+0 ·       · 1
+```
+
+You can't. No matter how you tilt it, one straight line always leaves a wrong corner on one side. A single dial — a single linear decision — is geometrically incapable of answering XOR. Minsky and Papert's proof was so demoralizing that funding for neural networks dried up for more than a decade. They pointed at the solution themselves, in passing: *stack* the machines. But nobody knew how to train a stack — until 1986, when Rumelhart, Hinton and Williams showed that backpropagation could. The winter ended. Everything you have ever heard about AI since is the consequence.
+
+You already own backpropagation — it is `backward()`. Now watch the stack.
+
+## The committee
+
+The trick is almost disappointing in its simplicity: if one judge cannot draw the line, use **several judges, each drawing their own crooked line, and let them vote**.
+
+No single line separates XOR. But one neuron can learn "the inputs are similar-ish", another "the first input is strong", a few others their own crooked half-answers — and a second layer can combine those half-answers into the real one. The committee sees what no member can see alone. This is called a **hidden layer**, and its members are **neurons**. That is the entire idea of deep learning; everything else is scale and craft.
+
+## Watch it learn
+
+This is the real training run — two thousand steps, the loss curve drawn from the exact values the Galva interpreter produced, and at the end, the machine's real answers with their real confidence:
+
+<XorMachine lang="en" />
+
+The sigmoid-shaped fall is not hand-drawn: it is what learning actually looks like. A long plateau where the committee seems stupid — it is, in fact, reorganizing its members — then a sudden collapse as the division of labour clicks into place, then the slow polish. Nearly every real training run in the industry has this shape.
+
+## The program, dissected
+
+The whole machine — twenty lines of training loop. Every line explained, with what happens inside:
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/21-xor-first-network.gva"
+  code={`batch = 4
+pixels = 2
+hidden = 8
+classes = 2
+
+w1 = randn([pixels, hidden], seed: 1) * 0.5
+w2 = randn([hidden, classes], seed: 2) * 0.5
+b1 = zeros([hidden])
+b2 = zeros([classes])
+
+inputs = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], axes: [batch, pixels])
+targets = tensor([0, 1, 1, 0], axes: [batch])
+
+lr = 0.3
+lossBefore = none
+for step in 0..2000 {
+  h = relu(dot(inputs, w1, over: pixels) + b1)
+  logits = dot(h, w2, over: hidden) + b2
+  loss = crossEntropy(logits, targets)
+  loss.backward()
+  w1 = w1.descend(lr)
+  w2 = w2.descend(lr)
+  b1 = b1.descend(lr)
+  b2 = b2.descend(lr)
+  if step == 0 { lossBefore = loss }
+}
+
+h = relu(dot(inputs, w1, over: pixels) + b1)
+logits = dot(h, w2, over: hidden) + b2
+lossAfter = crossEntropy(logits, targets)
+print("loss at start: {lossBefore}")
+print("loss at end: {lossAfter}")
+print("the committee learned XOR")`}
+  steps={[
+    {
+      lines: [1, 2, 3, 4],
+      title: 'The shape of the problem, in names',
+      body: `<p>Four constants describe the whole machine. <code>batch</code> is the four XOR cases. <code>pixels</code> is the two input bits. <code>hidden</code> is the committee size — eight neurons, each free to draw its own crooked line. <code>classes</code> is the two possible answers. Nothing here is a number you compute with yet — they are the <em>names</em> of the axes every tensor will carry, so no dimension can ever be confused with another.</p>`,
+      inside: `<p>Why eight neurons for a problem with four cases? More members than strictly needed gives the committee many ways to carve the square — redundant expertise. Real networks use hundreds or thousands per layer for the same reason.</p>`,
+    },
+    {
+      lines: [6, 7],
+      title: 'The two weight matrices — the machine’s entire knowledge',
+      body: `<p><code>w1</code> connects every input to every committee member: a <code>pixels × hidden</code> grid of dials, sixteen numbers. <code>w2</code> connects every member to every vote: <code>hidden × classes</code>, sixteen more. These thirty-two numbers — plus the biases below — are everything the machine knows. Learning means adjusting them, nothing else.</p>`,
+      inside: `<p>Each starts random (<code>randn</code>, reproducible thanks to the seeds). The machine begins knowing literally nothing — the correct answer will be entirely squeezed out of the error signal.</p>`,
+    },
+    {
+      lines: [8, 9],
+      title: 'The biases — the little extra freedom',
+      body: `<p>Weights multiply, but sometimes a neuron should fire even when its inputs are zero. Biases are one extra dial per neuron and per vote, added after the multiplication. They start at zero — no opinion yet.</p>`,
+    },
+    {
+      lines: [11],
+      title: 'The four cases, as a grid',
+      body: `<p>All four XOR inputs in one tensor: shape <code>batch × pixels</code>, four rows of two bits. The machine will answer all four questions at once — the same multiplications, applied to the whole batch in one operation. This is why tensor machines are fast: parallelism is the default, not an optimization.</p>`,
+    },
+    {
+      lines: [12],
+      title: 'The truth — as class numbers',
+      body: `<p>The correct answers, 0 1 1 0, one per case. Not vectors of bits — just the index of the right class. <code>crossEntropy</code> will know what to do with these.</p>`,
+    },
+    {
+      lines: [14, 15],
+      title: 'The loop and a witness',
+      body: `<p>Two thousand steps of the same four moves you already know: guess, measure, attribute, adjust. <code>lossBefore</code> exists only to testify later — it will remember how wrong the machine was at step zero. It starts as <code>none</code>, Galva’s explicit absence-of-value: the machine has not been wrong <em>yet</em>.</p>`,
+    },
+    {
+      lines: [17],
+      title: 'The forward pass, first half — the committee deliberates',
+      body: `<p>Read the inside out: <code>dot(inputs, w1, over: pixels)</code> multiplies the cases by the first matrix — the axis <code>pixels</code> disappears into the product, and what comes out has shape <code>batch × hidden</code>: each member’s raw opinion of each case. Add the bias. Then <code>relu</code> — <em>rectified linear unit</em> — zeroes every negative opinion and keeps the positive ones.</p>`,
+      inside: `<p><code>relu</code> is the non-negotiable ingredient. Without it, the two matrix multiplications collapse into one matrix multiplication — the committee becomes one judge again, and XOR is impossible again. The kink at zero is what lets lines bend. Every non-linearity in deep learning — relu, sigmoid, gelu — exists for exactly this reason.</p>`,
+    },
+    {
+      lines: [18],
+      title: 'The vote',
+      body: `<p>The committee’s opinions — shape <code>batch × hidden</code> — are multiplied by the second matrix. The <code>hidden</code> axis disappears; out comes <code>batch × classes</code>: two raw scores per case, one per answer. These raw scores are called <strong>logits</strong> — not yet probabilities, just the loudness of each vote.</p>`,
+    },
+    {
+      lines: [19],
+      title: 'The error, measured properly',
+      body: `<p><code>crossEntropy(logits, targets)</code> does two things in one. It softens the logits into probabilities that sum to one — this is <strong>softmax</strong> — then measures how much probability the machine gave to the <em>correct</em> answer. High confidence in the truth: tiny loss. High confidence in a lie: huge loss. It is the hotter-colder shout, shaped for classification.</p>`,
+      output: `s 0 loss 2.1022
+s 100 loss 0.0800
+s 500 loss 0.0078
+s 1000 loss 0.0033`,
+    },
+    {
+      lines: [20],
+      title: 'backward — blame, distributed exactly',
+      body: `<p>The same one word as before — but now the computation it walks backwards is deeper. From the loss, through softmax, through the vote, through relu’s kink, through the committee’s opinions, all the way back to every one of the thirty-two dials and biases. Each dial learns exactly how much of the total error is <em>its</em> fault — no more, no less.</p>`,
+      inside: `<p>This is why stacking works. The gradient reaching <code>w1</code> has traveled through the entire second layer; it tells each committee member not just “be different” but precisely <em>how</em> to be useful to the vote. Division of labour is not programmed — it is pulled into existence by the error signal. This was the missing piece in 1969.</p>`,
+    },
+    {
+      lines: [21, 22, 23, 24],
+      title: 'Every dial turns, simultaneously',
+      body: `<p>Four tensors of dials, four descent steps. <code>lr = 0.3</code> — bolder than the single dial’s 0.1, because this landscape is larger. All thirty-two weights and biases move together, each by its own gradient, each against its own share of the blame.</p>`,
+    },
+    {
+      lines: [25],
+      title: 'The witness takes the stand',
+      body: `<p>At step zero, before any learning, the loss is stored. Random committee, random votes: the machine is as wrong as it will ever be. That number — <strong>2.1022</strong> — is the “before” picture.</p>`,
+    },
+    {
+      lines: [28, 29, 30],
+      title: 'One last forward pass — the exam',
+      body: `<p>Training is over. The machine answers the four cases one final time with frozen dials, and the loss is measured again: <strong>0.0015</strong>. From 2.10 to 0.0015 — a fourteen-hundred-fold collapse of error, and no human ever wrote the rule anywhere.</p>`,
+      output: `loss at start: 2.1022
+loss at end: 0.0015
+the committee learned XOR`,
+    },
+    {
+      lines: [31, 32, 33],
+      title: 'The confession',
+      body: `<p>And when you interrogate the trained machine case by case, this is what it answers — probability of class 0 versus class 1:</p>`,
+      output: `(0, 0) → 0   confidence 99.6%
+(0, 1) → 1   confidence 99.9%
+(1, 0) → 1   confidence 99.9%
+(1, 1) → 0   confidence 100.0%`,
+      inside: `<p>These four lines are the exact probabilities the interpreter printed, from <code>softmax</code> over the final logits. The machine is not approximating XOR — it <em>is</em> XOR, certain to the third decimal, assembled entirely from error.</p>`,
+    },
+  ]}
+/>
+
+## What the committee actually discovered
+
+Here is the part nobody programmed. During those two thousand steps, the eight neurons specialized: some became sensitive to *both inputs on*, some to *both off*, some to the difference — carving the square into regions no single line could. The vote then reads: "fire class 1 when exactly one region is active". The geometry that was impossible for one judge became trivial for eight crooked ones plus a reader.
+
+You have now seen the two facts at the foundation of everything:
+
+1. **One layer cannot represent every truth** — some answers need bent geometry.
+2. **Bent geometry is built by stacking linear judges with a kink between them** — and the error signal trains the whole stack at once.
+
+Depth, the subject of the zoo's second lesson, is nothing but this discovery repeated.
+
+## The papers behind this lesson
+
+- **Minsky & Papert, *Perceptrons* (MIT Press, 1969)** — the book that proved single-layer machines cannot compute XOR, and froze the field for a decade. Historical, argumentative, still worth reading for its mathematical clarity.
+- **Rumelhart, Hinton & Williams, "Learning representations by back-propagating errors" (*Nature*, 1986)** — the paper that ended the winter: the demonstration that layered machines can be trained by propagating error backwards. The `backward()` you just used is this paper, distilled to one word.
+
+## Run it yourself
+
+[`examples/academy/21-xor-first-network.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/21-xor-first-network.gva) — verified byte for byte by the compiler's test suite:
+
+```bash
+galva run examples/academy/21-xor-first-network.gva
+```
+
+Try shrinking the committee to two neurons — it still learns, slower and less certainly. Try removing `relu` and watch two thousand steps accomplish nothing: the loss will plateau forever, and you will have reproduced Minsky and Papert's winter in your own terminal.

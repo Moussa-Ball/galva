@@ -1,0 +1,205 @@
+---
+title: 'XOR : le premier vrai réseau'
+description: Le problème qui a brisé le premier hiver de l’IA — et comment un comité de neurones le résout, disséqué ligne par ligne avec le vrai entraînement.
+part: 2
+order: 2
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+import XorMachine from '../../../components/academy/XorMachine.astro';
+
+## Le problème qui a déclenché un hiver
+
+En 1969, Marvin Minsky et Seymour Papert publient un livre — *Perceptrons* — qui prouve un fait dévastateur sur les machines à apprendre de leur époque. Il existe des questions pathétiquement simples que ces machines **ne peuvent pas** apprendre à résoudre, peu importe la durée d’entraînement. La plus célèbre est XOR.
+
+XOR — le « ou exclusif » — est une question qu’un enfant sait résoudre. Devant deux bits, répondre 1 s’ils sont *différents*, 0 s’ils sont identiques :
+
+| entrée | réponse |
+| --- | --- |
+| 0, 0 | 0 |
+| 0, 1 | 1 |
+| 1, 0 | 1 |
+| 1, 1 | 0 |
+
+Regardez-la comme une image. Les quatre entrées sont les quatre coins d’un carré, et il faut séparer les coins à 1 des coins à 0 avec **une seule ligne droite** :
+
+```
+1 ·       · 0
+
+
+0 ·       · 1
+```
+
+Impossible. Peu importe l’inclinaison, une ligne droite laisse toujours un mauvais coin d’un côté. Un cadran unique — une seule décision linéaire — est géométriquement incapable de répondre à XOR. La preuve de Minsky et Papert fut si démoralisante que le financement des réseaux de neurones tarit pendant plus d’une décennie. Ils désignaient eux-mêmes la solution, en passant : *empiler* les machines. Mais personne ne savait entraîner un empilage — jusqu’en 1986, quand Rumelhart, Hinton et Williams montrèrent que la rétropropagation le pouvait. L’hiver prit fin. Tout ce que vous avez entendu sur l’IA depuis en est la conséquence.
+
+Vous possédez déjà la rétropropagation — c’est `backward()`. Maintenant, regardez l’empilage.
+
+## Le comité
+
+L’astuce est presque décevante de simplicité : si un juge ne peut pas tracer la ligne, utilisez **plusieurs juges, chacun traçant sa propre ligne tordue, et faites-les voter**.
+
+Aucune ligne unique ne sépare XOR. Mais un neurone peut apprendre « les entrées se ressemblent à peu près », un autre « la première entrée est forte », quelques autres leurs propres demi-réponses tordues — et une seconde couche peut combiner ces demi-réponses en la vraie. Le comité voit ce qu’aucun membre ne peut voir seul. C’est ce qu’on appelle une **couche cachée**, et ses membres sont des **neurones**. C’est toute l’idée de l’apprentissage profond ; tout le reste est échelle et artisanat.
+
+## Regardez-le apprendre
+
+C’est le vrai entraînement — deux mille pas, la courbe de perte dessinée avec les valeurs exactes produites par l’interpréteur Galva, et à la fin, les réponses réelles de la machine avec leur confiance réelle :
+
+<XorMachine lang="fr" />
+
+La descente en forme de sigmoïde n’est pas dessinée à la main : c’est à quoi l’apprentissage ressemble vraiment. Un long plateau où le comité semble stupide — il est en fait en train de réorganiser ses membres — puis un effondrement soudain quand la division du travail se met en place, puis le polissage lent. Presque chaque vrai entraînement de l’industrie a cette forme.
+
+## Le programme, disséqué
+
+La machine entière — vingt lignes de boucle d’entraînement. Chaque ligne expliquée, avec ce qui se passe à l’intérieur :
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/21-xor-first-network.gva"
+  code={`batch = 4
+pixels = 2
+hidden = 8
+classes = 2
+
+w1 = randn([pixels, hidden], seed: 1) * 0.5
+w2 = randn([hidden, classes], seed: 2) * 0.5
+b1 = zeros([hidden])
+b2 = zeros([classes])
+
+inputs = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], axes: [batch, pixels])
+targets = tensor([0, 1, 1, 0], axes: [batch])
+
+lr = 0.3
+lossBefore = none
+for step in 0..2000 {
+  h = relu(dot(inputs, w1, over: pixels) + b1)
+  logits = dot(h, w2, over: hidden) + b2
+  loss = crossEntropy(logits, targets)
+  loss.backward()
+  w1 = w1.descend(lr)
+  w2 = w2.descend(lr)
+  b1 = b1.descend(lr)
+  b2 = b2.descend(lr)
+  if step == 0 { lossBefore = loss }
+}
+
+h = relu(dot(inputs, w1, over: pixels) + b1)
+logits = dot(h, w2, over: hidden) + b2
+lossAfter = crossEntropy(logits, targets)
+print("loss at start: {lossBefore}")
+print("loss at end: {lossAfter}")
+print("the committee learned XOR")`}
+  steps={[
+    {
+      lines: [1, 2, 3, 4],
+      title: 'La forme du problème, en noms',
+      body: `<p>Quatre constantes décrivent la machine entière. <code>batch</code> est les quatre cas de XOR. <code>pixels</code> est les deux bits d’entrée. <code>hidden</code> est la taille du comité — huit neurones, chacun libre de tracer sa propre ligne tordue. <code>classes</code> est les deux réponses possibles. Rien ici n’est encore un nombre avec lequel calculer — ce sont les <em>noms</em> des axes que chaque tenseur portera, pour qu’aucune dimension ne soit jamais confondue avec une autre.</p>`,
+      inside: `<p>Pourquoi huit neurones pour un problème à quatre cas ? Plus de membres que strictement nécessaire donne au comité de nombreuses façons de découper le carré — une expertise redondante. Les vrais réseaux en utilisent des centaines ou des milliers par couche pour la même raison.</p>`,
+    },
+    {
+      lines: [6, 7],
+      title: 'Les deux matrices de poids — tout le savoir de la machine',
+      body: `<p><code>w1</code> connecte chaque entrée à chaque membre du comité : une grille de cadrans <code>pixels × hidden</code>, seize nombres. <code>w2</code> connecte chaque membre à chaque vote : <code>hidden × classes</code>, seize autres. Ces trente-deux nombres — plus les biais ci-dessous — sont tout ce que la machine sait. Apprendre veut dire les ajuster, rien d’autre.</p>`,
+      inside: `<p>Chacun démarre au hasard (<code>randn</code>, reproductible grâce aux graines). La machine commence en ne sachant littéralement rien — la bonne réponse sera entièrement pressée hors du signal d’erreur.</p>`,
+    },
+    {
+      lines: [8, 9],
+      title: 'Les biais — le petit supplément de liberté',
+      body: `<p>Les poids multiplient, mais parfois un neurone devrait s’activer même quand ses entrées sont nulles. Les biais sont un cadran supplémentaire par neurone et par vote, ajouté après la multiplication. Ils démarrent à zéro — pas encore d’opinion.</p>`,
+    },
+    {
+      lines: [11],
+      title: 'Les quatre cas, en grille',
+      body: `<p>Les quatre entrées de XOR en un seul tenseur : forme <code>batch × pixels</code>, quatre lignes de deux bits. La machine répondra aux quatre questions d’un coup — les mêmes multiplications, appliquées à tout le lot en une opération. C’est pourquoi les machines à tenseurs sont rapides : le parallélisme est le défaut, pas une optimisation.</p>`,
+    },
+    {
+      lines: [12],
+      title: 'La vérité — en numéros de classes',
+      body: `<p>Les bonnes réponses, 0 1 1 0, une par cas. Pas des vecteurs de bits — juste l’indice de la bonne classe. <code>crossEntropy</code> saura quoi en faire.</p>`,
+    },
+    {
+      lines: [14, 15],
+      title: 'La boucle et un témoin',
+      body: `<p>Deux mille pas des quatre mêmes mouvements que vous connaissez déjà : deviner, mesurer, attribuer, ajuster. <code>lossBefore</code> n’existe que pour témoigner plus tard — il se souviendra à quel point la machine avait tort au pas zéro. Il démarre à <code>none</code>, l’absence-de-valeur explicite de Galva : la machine n’a pas encore eu tort <em>pour l’instant</em>.</p>`,
+    },
+    {
+      lines: [17],
+      title: 'Le passage avant, première moitié — le comité délibère',
+      body: `<p>Lisez de l’intérieur vers l’extérieur : <code>dot(inputs, w1, over: pixels)</code> multiplie les cas par la première matrice — l’axe <code>pixels</code> disparaît dans le produit, et ce qui sort a la forme <code>batch × hidden</code> : l’opinion brute de chaque membre sur chaque cas. Ajoutez le biais. Puis <code>relu</code> — <em>unité linéaire rectifiée</em> — met à zéro chaque opinion négative et garde les positives.</p>`,
+      inside: `<p><code>relu</code> est l’ingrédient non négociable. Sans lui, les deux multiplications de matrices s’effondrent en une seule multiplication de matrice — le comité redevient un juge unique, et XOR redevient impossible. Le coude à zéro est ce qui permet aux lignes de plier. Chaque non-linéarité de l’apprentissage profond — relu, sigmoïde, gelu — existe exactement pour cette raison.</p>`,
+    },
+    {
+      lines: [18],
+      title: 'Le vote',
+      body: `<p>Les opinions du comité — forme <code>batch × hidden</code> — sont multipliées par la seconde matrice. L’axe <code>hidden</code> disparaît ; il sort <code>batch × classes</code> : deux scores bruts par cas, un par réponse. Ces scores bruts sont appelés <strong>logits</strong> — pas encore des probabilités, juste le volume de chaque vote.</p>`,
+    },
+    {
+      lines: [19],
+      title: 'L’erreur, mesurée correctement',
+      body: `<p><code>crossEntropy(logits, targets)</code> fait deux choses en une. Il adoucit les logits en probabilités dont la somme fait un — c’est <strong>softmax</strong> — puis mesure combien de probabilité la machine a donnée à la <em>bonne</em> réponse. Haute confiance dans la vérité : perte minuscule. Haute confiance dans un mensonge : perte énorme. C’est le cri chaud-froid, formé pour la classification.</p>`,
+      output: `s 0 loss 2.1022
+s 100 loss 0.0800
+s 500 loss 0.0078
+s 1000 loss 0.0033`,
+    },
+    {
+      lines: [20],
+      title: 'backward — la faute, distribuée exactement',
+      body: `<p>Le même mot unique qu’avant — mais le calcul qu’il remonte est plus profond. De la perte, à travers softmax, à travers le vote, à travers le coude de relu, à travers les opinions du comité, jusqu’à chacun des trente-deux cadrans et biais. Chaque cadran apprend exactement quelle part de l’erreur totale est <em>sa</em> faute — ni plus, ni moins.</p>`,
+      inside: `<p>C’est pourquoi l’empilage fonctionne. Le gradient qui atteint <code>w1</code> a traversé la seconde couche entière ; il dit à chaque membre du comité non seulement « sois différent » mais précisément <em>comment</em> être utile au vote. La division du travail n’est pas programmée — elle est tirée à l’existence par le signal d’erreur. C’était la pièce manquante en 1969.</p>`,
+    },
+    {
+      lines: [21, 22, 23, 24],
+      title: 'Chaque cadran tourne, simultanément',
+      body: `<p>Quatre tenseurs de cadrans, quatre pas de descente. <code>lr = 0.3</code> — plus hardi que le 0,1 du cadran unique, parce que ce paysage est plus vaste. Les trente-deux poids et biais bougent ensemble, chacun de son propre gradient, chacun contre sa propre part de la faute.</p>`,
+    },
+    {
+      lines: [25],
+      title: 'Le témoin monte à la barre',
+      body: `<p>Au pas zéro, avant tout apprentissage, la perte est stockée. Comité aléatoire, votes aléatoires : la machine est aussi fausse qu’elle ne le sera jamais. Ce nombre — <strong>2,1022</strong> — est la photo « avant ».</p>`,
+    },
+    {
+      lines: [28, 29, 30],
+      title: 'Un dernier passage avant — l’examen',
+      body: `<p>L’entraînement est fini. La machine répond aux quatre cas une dernière fois avec les cadrans gelés, et la perte est mesurée à nouveau : <strong>0,0015</strong>. De 2,10 à 0,0015 — un effondrement de l’erreur par mille quatre cents, et aucun humain n’a jamais écrit la règle nulle part.</p>`,
+      output: `loss at start: 2.1022
+loss at end: 0.0015
+the committee learned XOR`,
+    },
+    {
+      lines: [31, 32, 33],
+      title: 'L’aveu',
+      body: `<p>Et quand vous interrogez la machine entraînée cas par cas, voici ce qu’elle répond — probabilité de la classe 0 contre la classe 1 :</p>`,
+      output: `(0, 0) → 0   confiance 99,6 %
+(0, 1) → 1   confiance 99,9 %
+(1, 0) → 1   confiance 99,9 %
+(1, 1) → 0   confiance 100,0 %`,
+      inside: `<p>Ces quatre lignes sont les probabilités exactes affichées par l’interpréteur, issues du <code>softmax</code> sur les logits finaux. La machine n’approxime pas XOR — elle <em>est</em> XOR, certaine à la troisième décimale, assemblée entièrement à partir d’erreur.</p>`,
+    },
+  ]}
+/>
+
+## Ce que le comité a vraiment découvert
+
+Voici la partie que personne n’a programmée. Pendant ces deux mille pas, les huit neurones se sont spécialisés : certains sont devenus sensibles aux *deux entrées allumées*, d’autres aux *deux éteintes*, d’autres à la différence — découpant le carré en régions qu’aucune ligne unique ne pouvait. Le vote se lit alors : « active la classe 1 quand exactement une région est active ». La géométrie impossible pour un juge est devenue triviale pour huit juges tordus plus un lecteur.
+
+Vous avez maintenant vu les deux faits à la fondation de tout :
+
+1. **Une couche ne peut pas représenter toutes les vérités** — certaines réponses exigent une géométrie pliée.
+2. **La géométrie pliée se construit en empilant des juges linéaires avec un coude entre eux** — et le signal d’erreur entraîne l’empilage entier d’un coup.
+
+La profondeur, sujet de la deuxième leçon du zoo, n’est que cette découverte répétée.
+
+## Les articles derrière cette leçon
+
+- **Minsky & Papert, *Perceptrons* (MIT Press, 1969)** — le livre qui a prouvé que les machines à une couche ne peuvent pas calculer XOR, et a gelé le domaine pour une décennie. Historique, argumentatif, toujours lisible pour sa clarté mathématique.
+- **Rumelhart, Hinton & Williams, « Learning representations by back-propagating errors » (*Nature*, 1986)** — l’article qui a terminé l’hiver : la démonstration que les machines en couches peuvent être entraînées en propageant l’erreur à rebours. Le `backward()` que vous venez d’utiliser est cet article, distillé en un mot.
+
+## Exécutez-la vous-même
+
+[`examples/academy/21-xor-first-network.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/21-xor-first-network.gva) — vérifié octet par octet par la suite de tests du compilateur :
+
+```bash
+galva run examples/academy/21-xor-first-network.gva
+```
+
+Essayez de rétrécir le comité à deux neurones — il apprend encore, plus lentement et moins certainement. Essayez de retirer `relu` et regardez deux mille pas n’accomplir rien : la perte plafonnera pour toujours, et vous aurez reproduit l’hiver de Minsky et Papert dans votre propre terminal.

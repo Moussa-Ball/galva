@@ -595,3 +595,29 @@ h1.lesson-title em {
 @media (prefers-reduced-motion: reduce) {
   .dm-led { animation: none; }
 }
+
+/* ── XorMachine: the committee learning ──────────────── */
+.xormachine {
+  margin: 32px 0 36px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--ink-2);
+}
+.xm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--ink-3);
+}
+.xm-body { padding: 18px 14px 8px; display: flex; justify-content: center; }
+.xm-canvas { max-width: 100%; height: auto; }
+.xm-note {
+  padding: 8px 16px 12px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+}
