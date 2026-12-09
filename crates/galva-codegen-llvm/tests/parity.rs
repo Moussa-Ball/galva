@@ -790,3 +790,21 @@ fn nested_layer_composition_parity() {
         "tensor(n 2) [5.839, 4.765]\ntensor(n 2) [3.709, 0.684]\ntensor(n 2) [2.839, -1.235]\n",
     );
 }
+
+#[test]
+fn repeat_chains_compile_byte_exact() {
+    assert_output(
+        "repeat-chains",
+        "layer Scale(factor) {\n  run(x) { return x * factor }\n}\nlayer Shift(amount) {\n  run(x) { return x + amount }\n}\nlayer Pipeline(n, factor) {\n  blocks = repeat n as i {\n    Scale(factor + i)\n    Shift(10)\n  }\n  run(x) { return blocks(x) }\n}\np = Pipeline(3, 1)\nprint(p(0))\n",
+        "100\n",
+    );
+}
+
+#[test]
+fn pipe_through_layers_and_chains_byte_exact() {
+    assert_output(
+        "pipe-chains",
+        "layer Scale(factor) {\n  run(x) { return x * factor }\n}\nlayer Shift(amount) {\n  run(x) { return x + amount }\n}\nlayer Pipeline(n) {\n  pre = Scale(2)\n  blocks = repeat n as i {\n    Scale(1 + i)\n    Shift(10)\n  }\n  post = Shift(1000)\n  run(x) { return x -> pre -> blocks -> post }\n}\np = Pipeline(2)\nprint(p(5))\n",
+        "1050\n",
+    );
+}

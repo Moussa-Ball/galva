@@ -663,6 +663,11 @@ export!(galva_rt_list_drop(handle: *mut ListHandle, _elem_tag: c_longlong) -> i3
                 // recurses with no compile-time knowledge needed.
                 // SAFETY: every list element in a list is a live owned clone.
                 unsafe { galva_rt_list_drop(*word as *mut ListHandle, 0) };
+            } else if elem_tag == 4 {
+                // Object handles — chain elements are layer instances, the
+                // same store underneath (ADR 0004).
+                // SAFETY: every object element in a list is a live owned clone.
+                unsafe { galva_rt_obj_drop(*word as *mut ObjHandle) };
             }
         }
     }
@@ -682,6 +687,8 @@ export!(galva_rt_list_push(handle: *const ListHandle, word: c_longlong, elem_tag
         wrap_str(text.clone()) as c_longlong
     } else if elem_tag == 3 {
         wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
+    } else if elem_tag == 4 {
+        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
     } else {
         word
     };
@@ -710,6 +717,8 @@ export!(galva_rt_list_get(handle: *const ListHandle, index: c_longlong, elem_tag
         wrap_str(text.clone()) as c_longlong
     } else if elem_tag == 3 {
         wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
+    } else if elem_tag == 4 {
+        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
     } else {
         word
     }

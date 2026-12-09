@@ -44,6 +44,10 @@ enum ScalarTy {
     /// registry, so slots and specialization keys preserve exactly which
     /// layer a value is (ADR 0004).
     LayerType(usize),
+    /// A `repeat` chain: a runtime list of layer-instance handles, the usize
+    /// indexes the chain-type table — the fixed sequence of line types the
+    /// blocks repeat, so invocation dispatches statically per line.
+    ChainType(usize),
     /// A reference-counted object — the compile-time shape (key types) is
     /// tracked per value in the compiler's shape registry (M5 slice 7).
     Object,
@@ -99,6 +103,7 @@ impl ScalarTy {
             | ScalarTy::ListListFloat
             | ScalarTy::ListListBool
             | ScalarTy::ListListText => 3,
+            ScalarTy::ChainType(_) => 4,
             _ => 0,
         }
     }
@@ -147,6 +152,7 @@ impl ScalarTy {
                 | ScalarTy::Object
                 | ScalarTy::NoneTy
                 | ScalarTy::LayerType(_)
+                | ScalarTy::ChainType(_)
         ) || self.is_list()
     }
 }
@@ -173,6 +179,9 @@ enum Val<'ctx> {
     /// compile-time type: calling it dispatches to the layer's `run` (ADR 0004).
     /// The usize indexes the compiler's layer-type registry.
     LayerInstance(PointerValue<'ctx>, usize),
+    /// A chain handle — the runtime list underneath, the compile-time chain
+    /// type that knows each line's layer type.
+    Chain(PointerValue<'ctx>, usize),
     /// The `none` literal — no payload, no ownership.
     NoneLit,
     /// The loaded handle of a holey variable whose type is not yet resolved
@@ -326,6 +335,9 @@ struct Compiler<'ctx> {
     layer_decls: std::collections::HashMap<String, LayerDeclInfo>,
     /// Layer types as they instantiate — the Val index is into this registry.
     layer_types: Vec<LayerTypeInfo>,
+    /// Chain types: each chain is the fixed sequence of line layer types its
+    /// blocks repeat — invocation unrolls over this table entry.
+    chain_types: Vec<Vec<usize>>,
     /// Constructor specialization key → the layer type it produces.
     layer_type_of: std::collections::HashMap<(String, Vec<Option<ScalarTy>>), usize>,
     /// While a `run` body compiles: the borrowed hidden instance pointer and
@@ -364,6 +376,7 @@ impl<'ctx> Compiler<'ctx> {
             obj_shapes: Vec::new(),
             layer_decls: std::collections::HashMap::new(),
             layer_types: Vec::new(),
+            chain_types: Vec::new(),
             layer_type_of: std::collections::HashMap::new(),
             layer_ctx: None,
             scopes: Vec::new(),
@@ -1131,6 +1144,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
                     Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                    Val::Chain(_, ct) => ScalarTy::ChainType(ct),
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -1227,7 +1241,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Tensor(p) => p.into(),
                     Val::List(p, _) => p.into(),
                     Val::Text(p) => p.into(),
-                    Val::Object(p, _) | Val::LayerInstance(p, _) => p.into(),
+                    Val::Object(p, _) | Val::LayerInstance(p, _) | Val::Chain(p, _) => p.into(),
                     Val::Holey(p) => p.into(),
                     Val::NoneLit => self
                         .context
@@ -1279,6 +1293,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
                     Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                    Val::Chain(_, ct) => ScalarTy::ChainType(ct),
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -1299,6 +1314,7 @@ impl<'ctx> Compiler<'ctx> {
                         | Val::Text(p)
                         | Val::Object(p, _)
                         | Val::LayerInstance(p, _)
+                        | Val::Chain(p, _)
                         | Val::Holey(p) => p.into(),
                         Val::NoneLit => self
                             .context
@@ -1326,6 +1342,7 @@ impl<'ctx> Compiler<'ctx> {
                         | Val::Text(p)
                         | Val::Object(p, _)
                         | Val::LayerInstance(p, _)
+                        | Val::Chain(p, _)
                         | Val::Holey(p) => p.into(),
                         Val::NoneLit => self
                             .context
@@ -1360,6 +1377,7 @@ impl<'ctx> Compiler<'ctx> {
                             Val::Text(_) => ScalarTy::Text,
                             Val::Object(_, _) => ScalarTy::Object,
                             Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                            Val::Chain(_, ct) => ScalarTy::ChainType(ct),
                             Val::NoneLit => ScalarTy::NoneTy,
                             Val::Holey(_) => {
                                 return err(
@@ -1623,6 +1641,9 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(_, lty) => (2u64, lty.elem_tag()),
             Val::Text(_) => (3u64, 0u64),
             Val::LayerInstance(_, _) => (4u64, 0u64),
+            // A chain is the list runtime underneath — stored as a list of
+            // object handles, its compile-time type lives in the members table.
+            Val::Chain(_, _) => (2u64, 4u64),
             Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
                 self.drop_value(v)?;
                 return err("this value cannot be a layer member");
@@ -1632,11 +1653,13 @@ impl<'ctx> Compiler<'ctx> {
             Val::Tensor(p) => Some((*p, 1u8)),
             Val::Text(p) => Some((*p, 2u8)),
             Val::List(p, _) => Some((*p, 3u8)),
+            Val::Chain(p, _) => Some((*p, 3u8)),
             Val::LayerInstance(p, _) => Some((*p, 4u8)),
             _ => None,
         };
         let list_lty = match &v {
             Val::List(_, lty) => Some(*lty),
+            Val::Chain(_, ct) => Some(ScalarTy::ChainType(*ct)),
             _ => None,
         };
         let key_cstr = self
@@ -1801,6 +1824,9 @@ impl<'ctx> Compiler<'ctx> {
             (ScalarTy::LayerType(lt), Ok(Val::LayerInstance(p, _))) => self
                 .rt_call_tensor("galva_rt_obj_clone", &[p.into()])
                 .map(|c| Val::LayerInstance(c, *lt)),
+            (ScalarTy::ChainType(ct), Ok(Val::Chain(p, _))) => self
+                .rt_call_tensor("galva_rt_list_clone", &[p.into()])
+                .map(|c| Val::Chain(c, *ct)),
             (_, other) => other.map_err(|e| CompileError(format!("builder error: {e}"))),
         };
         loaded.map_err(|e| CompileError(format!("builder error: {e}")))
@@ -1819,6 +1845,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Text(_) => err("expected an integer here, found a string"),
             Val::Object(_, _) => err("expected an integer here, found an object"),
             Val::LayerInstance(_, _) => err("expected an integer here, found a layer instance"),
+            Val::Chain(_, _) => err("expected an integer here, found a chain"),
             Val::NoneLit | Val::Holey(_) => err("expected an integer here, found none"),
         }
     }
@@ -1845,6 +1872,9 @@ impl<'ctx> Compiler<'ctx> {
             ),
             Val::LayerInstance(_, _) => err(
                 "expected true or false here, but found a layer instance — Galva does not guess truthiness",
+            ),
+            Val::Chain(_, _) => err(
+                "expected true or false here, but found a chain — Galva does not guess truthiness",
             ),
             Val::Object(_, _) => err(
                 "expected true or false here, but found an object — Galva does not guess truthiness",
@@ -1936,6 +1966,9 @@ impl<'ctx> Compiler<'ctx> {
                     (UnOp::Neg, Val::LayerInstance(_, _)) => {
                         err("negating a layer instance is not in the compiled subset")
                     }
+                    (UnOp::Neg, Val::Chain(_, _)) => {
+                        err("negating a chain is not in the compiled subset")
+                    }
                     (UnOp::Neg, Val::Object(_, _)) => {
                         err("negating an object is not in the compiled subset")
                     }
@@ -1948,8 +1981,52 @@ impl<'ctx> Compiler<'ctx> {
                     BinOp::NullCoalesce => return self.null_coalesce(left, right),
                     BinOp::Pipe => {
                         if let ExprKind::Ident(name) = &right.kind {
-                            let arg = self.expr(left)?;
-                            return self.call_function_typed(name, vec![(None, arg)]);
+                            // The pipe flows through any callable — a plain
+                            // function, a layer instance, or a chain — exactly
+                            // the oracle's `x -> embed -> blocks -> norm`.
+                            let piped_layer = self
+                                .slots
+                                .get(name.as_str())
+                                .or_else(|| self.globals.get(name.as_str()))
+                                .map(|(_, ty)| *ty)
+                                .or_else(|| {
+                                    let (_, outer_lt) = self.layer_ctx?;
+                                    Some(
+                                        self.layer_types
+                                            .get(outer_lt)?
+                                            .members
+                                            .iter()
+                                            .find(|(k, _)| k == name.as_str())?
+                                            .1,
+                                    )
+                                });
+                            match piped_layer {
+                                Some(ScalarTy::LayerType(lt)) => {
+                                    let instance_val = self.load_layered(name)?;
+                                    let Val::LayerInstance(instance, _) = instance_val else {
+                                        return err(
+                                            "internal: layer slot did not hold an instance"
+                                                .to_string(),
+                                        );
+                                    };
+                                    let arg = self.expr(left)?;
+                                    return self.call_layer_run(instance, lt, vec![(None, arg)]);
+                                }
+                                Some(ScalarTy::ChainType(ct)) => {
+                                    let chain_val = self.load_layered(name)?;
+                                    let Val::Chain(chain_ptr, _) = chain_val else {
+                                        return err(
+                                            "internal: chain slot did not hold a chain".to_string()
+                                        );
+                                    };
+                                    let arg = self.expr(left)?;
+                                    return self.invoke_chain(chain_ptr, ct, arg);
+                                }
+                                _ => {
+                                    let arg = self.expr(left)?;
+                                    return self.call_function_typed(name, vec![(None, arg)]);
+                                }
+                            }
                         }
                         return err("the right side of `->` must be a plain function name for now");
                     }
@@ -2042,6 +2119,51 @@ impl<'ctx> Compiler<'ctx> {
                                 None
                             }
                         });
+                    let callee_chain = self
+                        .slots
+                        .get(name.as_str())
+                        .or_else(|| self.globals.get(name.as_str()))
+                        .and_then(|(_, ty)| {
+                            if let ScalarTy::ChainType(ct) = ty {
+                                Some(*ct)
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| {
+                            let (_, outer_lt) = self.layer_ctx?;
+                            let member_ty = self
+                                .layer_types
+                                .get(outer_lt)?
+                                .members
+                                .iter()
+                                .find(|(k, _)| k == name.as_str())?
+                                .1;
+                            if let ScalarTy::ChainType(ct) = member_ty {
+                                Some(ct)
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(ct) = callee_chain {
+                        let chain_val = self.load_layered(name)?;
+                        if args.len() != 1 || args[0].name.is_some() {
+                            self.drop_value(chain_val)?;
+                            return err(
+                                "a chain takes exactly one input — the value flowing through",
+                            );
+                        }
+                        let input = self.expr(&args[0].value)?;
+                        let chain_ptr = match chain_val {
+                            Val::Chain(p, _) => p,
+                            other => {
+                                self.drop_value(other)?;
+                                self.drop_value(input)?;
+                                return err("internal: chain callee did not load as a chain");
+                            }
+                        };
+                        return self.invoke_chain(chain_ptr, ct, input);
+                    }
                     if let Some(lt) = callee_layer {
                         let instance_val = self.load_layered(name)?;
                         let Val::LayerInstance(instance, _) = instance_val else {
@@ -2167,6 +2289,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Text(_) => err("a string cannot become a tensor"),
             Val::Object(_, _) => err("an object cannot become a tensor"),
             Val::LayerInstance(_, _) => err("a layer instance cannot become a tensor"),
+            Val::Chain(_, _) => err("a chain cannot become a tensor"),
             Val::NoneLit | Val::Holey(_) => err("none cannot become a tensor"),
         }
     }
@@ -2640,6 +2763,10 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ms")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
+            Val::Chain(p, _) => self
+                .builder
+                .build_ptr_to_int(p, self.i64(), "mc")
+                .map_err(|e| CompileError(format!("builder error: {e}"))),
             Val::Object(_, _) => {
                 err("objects do not cross function boundaries in the compiled subset yet")
             }
@@ -2685,6 +2812,15 @@ impl<'ctx> Compiler<'ctx> {
                         .build_int_to_ptr(word, ptr_ty, "uly")
                         .map_err(|e| CompileError(format!("builder error: {e}")))?,
                     lt,
+                ))
+            }
+            ScalarTy::ChainType(ct) => {
+                let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+                Ok(Val::Chain(
+                    self.builder
+                        .build_int_to_ptr(word, ptr_ty, "uc")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    ct,
                 ))
             }
             _ if ty.is_list() => {
@@ -2782,6 +2918,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
+                        Val::Chain(_, ct) => ScalarTy::ChainType(*ct),
                         Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
                     }));
                     supplied.push(v);
@@ -2899,6 +3036,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
+                        Val::Chain(_, ct) => ScalarTy::ChainType(*ct),
                         Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
                     }));
                     supplied.push(v);
@@ -3009,6 +3147,9 @@ impl<'ctx> Compiler<'ctx> {
                     Some(ScalarTy::LayerType(lt)) => {
                         Box::leak(format!("L{lt}").into_boxed_str())
                     }
+                    Some(ScalarTy::ChainType(ct)) => {
+                        Box::leak(format!("C{ct}").into_boxed_str())
+                    }
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -3059,6 +3200,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                        Val::Chain(_, ct) => ScalarTy::ChainType(ct),
                         Val::NoneLit => ScalarTy::NoneTy,
                         Val::Holey(_) => ScalarTy::NoneTy,
                     };
@@ -3072,7 +3214,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(x) => x.into(),
                 Val::List(x, _) => x.into(),
                 Val::Text(x) => x.into(),
-                Val::Object(x, _) | Val::LayerInstance(x, _) => x.into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) | Val::Chain(x, _) => x.into(),
                 Val::Holey(x) => x.into(),
                 Val::NoneLit => self
                     .context
@@ -3163,7 +3305,13 @@ impl<'ctx> Compiler<'ctx> {
             let galva_syntax::ast::ExprKind::Ident(member_name) = &targets[0].kind else {
                 return err("layer members are plain names — `name = value`");
             };
-            let v = self.expr(value)?;
+            // `blocks = repeat n as i { … }` in member position is the chain
+            // constructor — everywhere else repeat stays the plain loop.
+            let v = if let galva_syntax::ast::ExprKind::Repeat { count, var, body } = &value.kind {
+                self.compile_chain_construction(count, var, body)?
+            } else {
+                self.expr(value)?
+            };
             let (tag, aux, ty) = match &v {
                 Val::Int(_) => (0u64, 0u64, ScalarTy::Int),
                 Val::Float(_) => (0u64, 0u64, ScalarTy::Float),
@@ -3172,6 +3320,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::List(_, lty) => (2u64, lty.elem_tag(), *lty),
                 Val::Text(_) => (3u64, 0u64, ScalarTy::Text),
                 Val::LayerInstance(_, lt) => (4u64, 0u64, ScalarTy::LayerType(*lt)),
+                Val::Chain(_, ct) => (2u64, 4u64, ScalarTy::ChainType(*ct)),
                 Val::Object(_, _) => {
                     self.drop_value(v)?;
                     return err(
@@ -3192,7 +3341,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(x) => (*x).into(),
                 Val::List(x, _) => (*x).into(),
                 Val::Text(x) => (*x).into(),
-                Val::Object(x, _) | Val::LayerInstance(x, _) => (*x).into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) | Val::Chain(x, _) => (*x).into(),
                 Val::Holey(x) => (*x).into(),
                 Val::NoneLit => self
                     .context
@@ -3309,6 +3458,9 @@ impl<'ctx> Compiler<'ctx> {
                     Some(ScalarTy::LayerType(lt)) => {
                         Box::leak(format!("L{lt}").into_boxed_str())
                     }
+                    Some(ScalarTy::ChainType(ct)) => {
+                        Box::leak(format!("C{ct}").into_boxed_str())
+                    }
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -3375,6 +3527,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                        Val::Chain(_, ct) => ScalarTy::ChainType(ct),
                         Val::NoneLit => ScalarTy::NoneTy,
                         Val::Holey(_) => ScalarTy::NoneTy,
                     };
@@ -3388,7 +3541,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(x) => x.into(),
                 Val::List(x, _) => x.into(),
                 Val::Text(x) => x.into(),
-                Val::Object(x, _) | Val::LayerInstance(x, _) => x.into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) | Val::Chain(x, _) => x.into(),
                 Val::Holey(x) => x.into(),
                 Val::NoneLit => self
                     .context
@@ -3429,6 +3582,211 @@ impl<'ctx> Compiler<'ctx> {
     /// Dispatch a call on a layer instance: bind arguments by the oracle's
     /// rules against the `run` parameters, pass the instance as the borrowed
     /// hidden first word — the caller keeps ownership and drops after.
+    /// Calling a chain: the input flows through every line of every block in
+    /// order. The block loop is runtime (the count was runtime), the lines
+    /// unroll at compile time — the chain type knows each line's layer type,
+    /// so every call dispatches to a static `run` specialization. The flowing
+    /// value lives in a slot: each line consumes it exactly once and stores
+    /// its result back — no sharing, no leaks, one owner at a time.
+    fn invoke_chain(
+        &mut self,
+        chain: inkwell::values::PointerValue<'ctx>,
+        ct: usize,
+        input: Val<'ctx>,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let Some(lines) = self.chain_types.get(ct).cloned() else {
+            return err("internal: unknown chain type at call".to_string());
+        };
+        if lines.is_empty() {
+            self.emit_drop_list(chain, ScalarTy::ChainType(ct))?;
+            self.drop_value(input)?;
+            return err("a chain with no lines cannot be called");
+        }
+        let lines_len = lines.len() as u64;
+        // The flowing value crosses the loop in a raw-word slot — ownership
+        // moves with the word: written once, read once, rewritten.
+        let input_ty = match &input {
+            Val::Int(_) => ScalarTy::Int,
+            Val::Float(_) => ScalarTy::Float,
+            Val::Bool(_) => ScalarTy::Bool,
+            Val::Tensor(_) => ScalarTy::Tensor,
+            Val::List(_, lty) => *lty,
+            Val::Text(_) => ScalarTy::Text,
+            Val::Object(_, _) => ScalarTy::Object,
+            Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
+            Val::Chain(_, ct2) => ScalarTy::ChainType(*ct2),
+            Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
+        };
+        let flow_slot = self.temp_alloca("chain_flow", input_ty);
+        let initial = self.marshal_out(input)?;
+        self.builder
+            .build_store(flow_slot, initial)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        // nblocks = len / lines — exact by construction.
+        let len_fn = self
+            .module
+            .get_function("galva_rt_list_len")
+            .expect("declared in the runtime");
+        let len_call = self
+            .builder
+            .build_call(len_fn, &[chain.into()], "chainlen")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(total_len)) =
+            len_call.try_as_basic_value()
+        else {
+            return err("list length did not return a word — internal error");
+        };
+        let nblocks = self
+            .builder
+            .build_int_unsigned_div(
+                total_len,
+                self.i64().const_int(lines_len, false),
+                "chainblocks",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("inside a function");
+        let blk_slot = self.temp_alloca("chain_blk", ScalarTy::Int);
+        self.builder
+            .build_store(blk_slot, self.i64().const_zero())
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let cond_block = self.context.append_basic_block(function, "chainrun_cond");
+        let body_block = self.context.append_basic_block(function, "chainrun_body");
+        let inc_block = self.context.append_basic_block(function, "chainrun_inc");
+        let after_block = self.context.append_basic_block(function, "chainrun_after");
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(cond_block);
+        let blk = self
+            .builder
+            .build_load(self.i64(), blk_slot, "chainrun_blk")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        let cont = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, blk, nblocks, "chainrun_cont")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_conditional_branch(cont, body_block, after_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(body_block);
+        let flow_ty = input_ty;
+        for (line_no, lt) in lines.iter().enumerate() {
+            // index = blk * lines + line_no
+            let base = self
+                .builder
+                .build_int_mul(
+                    self.builder
+                        .build_load(self.i64(), blk_slot, "chainrun_blk2")
+                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .into_int_value(),
+                    self.i64().const_int(lines_len, false),
+                    "chainbase",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let index = self
+                .builder
+                .build_int_add(
+                    base,
+                    self.i64().const_int(line_no as u64, false),
+                    "chainidx",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let get_fn = self
+                .module
+                .get_function("galva_rt_list_get")
+                .expect("declared in the runtime");
+            let tag4 = self.i64().const_int(4, false);
+            let get_call = self
+                .builder
+                .build_call(
+                    get_fn,
+                    &[chain.into(), index.into(), tag4.into()],
+                    "chainelem",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(elem_word)) =
+                get_call.try_as_basic_value()
+            else {
+                return err("list read did not return a word — internal error");
+            };
+            let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+            let elem = self
+                .builder
+                .build_int_to_ptr(elem_word, ptr_ty, "chainelemp")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            // The flowing word becomes the call's argument — ownership moves
+            // into the callee exactly once.
+            let flow_word = self
+                .builder
+                .build_load(self.i64(), flow_slot, "chainflow")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .into_int_value();
+            let flow_val = self.unmarshal_in(flow_word, flow_ty)?;
+            let result = self.call_layer_run(elem, *lt, vec![(None, flow_val)])?;
+            let result_ty = match &result {
+                Val::Int(_) => ScalarTy::Int,
+                Val::Float(_) => ScalarTy::Float,
+                Val::Bool(_) => ScalarTy::Bool,
+                Val::Tensor(_) => ScalarTy::Tensor,
+                Val::List(_, lty) => *lty,
+                Val::Text(_) => ScalarTy::Text,
+                Val::Object(_, _) => ScalarTy::Object,
+                Val::LayerInstance(_, lt2) => ScalarTy::LayerType(*lt2),
+                Val::Chain(_, ct2) => ScalarTy::ChainType(*ct2),
+                Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
+            };
+            if result_ty != flow_ty {
+                self.drop_value(result)?;
+                self.emit_drop_list(chain, ScalarTy::ChainType(ct))?;
+                return err(
+                    "chain lines must keep the flowing type — the value changes type mid-chain",
+                );
+            }
+            let word = self.marshal_out(result)?;
+            self.builder
+                .build_store(flow_slot, word)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        self.builder
+            .build_unconditional_branch(inc_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(inc_block);
+        let cur = self
+            .builder
+            .build_load(self.i64(), blk_slot, "chainrun_cur")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        let next = self
+            .builder
+            .build_int_add(cur, self.i64().const_int(1, false), "chainrun_next")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_store(blk_slot, next)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(after_block);
+        self.emit_drop_list(chain, ScalarTy::ChainType(ct))?;
+        let final_word = self
+            .builder
+            .build_load(self.i64(), flow_slot, "chainfinal")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        self.unmarshal_in(final_word, flow_ty)
+    }
+
     fn call_layer_run(
         &mut self,
         instance: inkwell::values::PointerValue<'ctx>,
@@ -3494,6 +3852,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
+                        Val::Chain(_, ct) => ScalarTy::ChainType(*ct),
                         Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
                     }));
                     supplied.push(v);
@@ -3682,6 +4041,9 @@ impl<'ctx> Compiler<'ctx> {
                         // the count of layer types is small and bounded.
                         Box::leak(format!("L{lt}").into_boxed_str())
                     }
+                    Some(ScalarTy::ChainType(ct)) => {
+                        Box::leak(format!("C{ct}").into_boxed_str())
+                    }
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -3740,6 +4102,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::Text(_) => ScalarTy::Text,
                         Val::Object(_, _) => ScalarTy::Object,
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                        Val::Chain(_, ct) => ScalarTy::ChainType(ct),
                         Val::NoneLit => ScalarTy::NoneTy,
                         Val::Holey(_) => ScalarTy::NoneTy,
                     };
@@ -3753,7 +4116,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(x) => x.into(),
                 Val::List(x, _) => x.into(),
                 Val::Text(x) => x.into(),
-                Val::Object(x, _) | Val::LayerInstance(x, _) => x.into(),
+                Val::Object(x, _) | Val::LayerInstance(x, _) | Val::Chain(x, _) => x.into(),
                 Val::Holey(x) => x.into(),
                 Val::NoneLit => self
                     .context
@@ -3783,6 +4146,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Text(_) => ScalarTy::Text,
                     Val::Object(_, _) => ScalarTy::Object,
                     Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                    Val::Chain(_, ct) => ScalarTy::ChainType(ct),
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -4322,6 +4686,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(_, _)
                     | Val::Object(_, _)
                     | Val::LayerInstance(_, _)
+                    | Val::Chain(_, _)
                     | Val::NoneLit
                     | Val::Holey(_) => {
                         self.emit_drop_list(handle, lty)?;
@@ -4367,6 +4732,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::List(_, _)
                 | Val::Object(_, _)
                 | Val::LayerInstance(_, _)
+                | Val::Chain(_, _)
                 | Val::NoneLit
                 | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
@@ -4387,6 +4753,145 @@ impl<'ctx> Compiler<'ctx> {
     /// to `none`; the compiled subset has no none yet, so the expression
     /// yields a zero integer — unobservable in statement position, which is
     /// the only documented use until optionals land.
+    /// `repeat n as i { A(…) B(…) }` in member position — the chain
+    /// constructor. Compiles to one runtime loop: every iteration evaluates
+    /// the lines (layer instantiations, with `i` bound) and pushes each
+    /// handle into the chain list. The compile-time chain type is the fixed
+    /// sequence of line layer types, captured while the body compiles once —
+    /// invocation later unrolls over exactly it (ADR 0004).
+    fn compile_chain_construction(
+        &mut self,
+        count: &Expr,
+        var: &Option<galva_syntax::ast::Ident>,
+        body: &galva_syntax::ast::Block,
+    ) -> Result<Val<'ctx>, CompileError> {
+        // Every line must be a bare expression — the oracle's words: one per
+        // line, no assignments — and each must instantiate a layer, because
+        // invocation dispatches on layer types.
+        for inner in &body.stmts {
+            let galva_syntax::ast::StmtKind::Expr(line) = &inner.kind else {
+                return err(
+                    "a repeat chain applies bare layer lines — one per line, no assignments",
+                );
+            };
+            if !matches!(line.kind, galva_syntax::ast::ExprKind::Call { .. }) {
+                return err("chain lines instantiate layers — `Attention(…)`, one per line");
+            }
+        }
+        let count_val = self.expr(count)?;
+        let count_v = self.as_int(count_val)?;
+        let chain = self.rt_call_tensor("galva_rt_list_new", &[])?;
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("inside a function");
+        self.begin_scope();
+        let idx_slot = self.temp_alloca("chain_idx", ScalarTy::Int);
+        self.builder
+            .build_store(idx_slot, self.i64().const_zero())
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        if let Some(var) = var {
+            let slot = self.alloca(&var.name, ScalarTy::Int);
+            self.slots.insert(var.name.clone(), (slot, ScalarTy::Int));
+            if let Some(scope) = self.scopes.last_mut() {
+                scope.push(var.name.clone());
+            }
+        }
+
+        let cond_block = self.context.append_basic_block(function, "chain_cond");
+        let body_block = self.context.append_basic_block(function, "chain_body");
+        let inc_block = self.context.append_basic_block(function, "chain_inc");
+        let after_block = self.context.append_basic_block(function, "chain_after");
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(cond_block);
+        let cur = self
+            .builder
+            .build_load(self.i64(), idx_slot, "chain_cur")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        let cont = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, cur, count_v, "chain_cont")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_conditional_branch(cont, body_block, after_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(body_block);
+        // Bind the iteration variable for the line expressions.
+        if let Some(var) = var {
+            let (slot, _) = self.slots[&var.name.clone()];
+            self.builder
+                .build_store(slot, cur)
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        }
+        let mut line_types: Vec<usize> = Vec::new();
+        for inner in &body.stmts {
+            let galva_syntax::ast::StmtKind::Expr(line) = &inner.kind else {
+                unreachable!("checked above")
+            };
+            let v = self.expr(line)?;
+            let Val::LayerInstance(handle, lt) = v else {
+                self.drop_value(v)?;
+                self.emit_drop_list(chain, ScalarTy::ChainType(0))?;
+                return err("chain lines must instantiate layers — nothing else compiles here");
+            };
+            line_types.push(lt);
+            // The list owns its clone — the original drops right after,
+            // exactly like every push.
+            let tag4 = self.i64().const_int(4, false);
+            let word = self
+                .builder
+                .build_ptr_to_int(handle, self.i64(), "chainword")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let push_fn = self
+                .module
+                .get_function("galva_rt_list_push")
+                .expect("declared in the runtime");
+            self.builder
+                .build_call(
+                    push_fn,
+                    &[chain.into(), word.into(), tag4.into()],
+                    "chainpush",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            self.emit_drop_obj(handle)?;
+        }
+        self.builder
+            .build_unconditional_branch(inc_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(inc_block);
+        let cur2 = self
+            .builder
+            .build_load(self.i64(), idx_slot, "chain_cur2")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        let next = self
+            .builder
+            .build_int_add(cur2, self.i64().const_int(1, false), "chain_next")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_store(idx_slot, next)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_unconditional_branch(cond_block)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(after_block);
+        self.end_scope()?;
+        // Homogeneous repetition: every line type sequence must be identical
+        // across the lines — they are, by construction, since the same code
+        // compiles once. Register the chain type.
+        self.chain_types.push(line_types);
+        let ct = self.chain_types.len() - 1;
+        Ok(Val::Chain(chain, ct))
+    }
+
     fn compile_repeat(
         &mut self,
         count: &Expr,
@@ -4701,6 +5206,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(_, _)
             | Val::Object(_, _)
             | Val::LayerInstance(_, _)
+            | Val::Chain(_, _)
             | Val::NoneLit
             | Val::Holey(_) => {
                 self.emit_drop_list(list, lty)?;
@@ -4769,7 +5275,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
             Val::Text(_) => ScalarTy::Text,
-            Val::LayerInstance(_, _) => {
+            Val::LayerInstance(_, _) | Val::Chain(_, _) => {
                 self.drop_value(v)?;
                 return err("lists of layer instances are not in the compiled subset yet");
             }
@@ -4915,7 +5421,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Int(i) => ("galva_rt_str_from_i64", i.into()),
             Val::Bool(i) => ("galva_rt_str_from_bool", i.into()),
             Val::Float(f) => ("galva_rt_str_from_f64", f.into()),
-            Val::LayerInstance(_, _) => {
+            Val::LayerInstance(_, _) | Val::Chain(_, _) => {
                 return err(
                     "converting a layer instance to a string is not in the compiled subset yet",
                 );
@@ -5222,7 +5728,8 @@ impl<'ctx> Compiler<'ctx> {
                         _ => ScalarTy::Bool,
                     },
                 ),
-                Val::LayerInstance(_, lt) => (5u64, 0u64, ScalarTy::LayerType(*lt)),
+                Val::LayerInstance(_, lt) => (4u64, 0u64, ScalarTy::LayerType(*lt)),
+                Val::Chain(_, ct) => (2u64, 4u64, ScalarTy::ChainType(*ct)),
                 Val::Tensor(_) => (1u64, 0u64, ScalarTy::Tensor),
                 Val::List(_, lty) => {
                     let elem_tag = match lty {
@@ -5298,7 +5805,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::Text(_) => ScalarTy::Text,
-                Val::LayerInstance(_, _) => {
+                Val::LayerInstance(_, _) | Val::Chain(_, _) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
                     return err("lists of layer instances are not in the compiled subset yet");
@@ -5390,6 +5897,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(p, lty) => self.emit_drop_list(p, lty),
             Val::Text(p) => self.emit_drop_str(p),
             Val::Object(p, _) | Val::LayerInstance(p, _) => self.emit_drop_obj(p),
+            Val::Chain(p, ct) => self.emit_drop_list(p, ScalarTy::ChainType(ct)),
             _ => Ok(()),
         }
     }
@@ -5518,6 +6026,7 @@ impl<'ctx> Compiler<'ctx> {
         match v {
             Val::NoneLit | Val::Holey(_) => err(format!("`{name}` does not apply to none")),
             Val::LayerInstance(_, _) => err(format!("`{name}` does not apply to a layer instance")),
+            Val::Chain(_, _) => err(format!("`{name}` does not apply to a chain")),
             Val::Tensor(handle) => {
                 let rt = format!("galva_rt_{name}");
                 let result = self.rt_call_tensor(&rt, &[handle.into()]);
@@ -5858,6 +6367,10 @@ impl<'ctx> Compiler<'ctx> {
             Val::LayerInstance(p, _) => {
                 self.emit_drop_obj(p)?;
                 return err("printing a layer instance is not in the compiled subset yet");
+            }
+            Val::Chain(p, ct) => {
+                self.emit_drop_list(p, ScalarTy::ChainType(ct))?;
+                return err("printing a chain is not in the compiled subset yet");
             }
             Val::Object(p, _) => {
                 self.emit_drop_obj(p)?;

@@ -22,7 +22,13 @@ The design questions the interpreter never had to answer:
    writes the member** — `w = descend(w, loss, lr)` must update the model,
    not a local. How does that map onto the slot machinery?
 4. How do `repeat` chains type-check, when their blocks are heterogeneous
-   and their count is a runtime value?
+   and their count is a runtime value? — answered in the implementation:
+   the runtime chain is a plain list of object handles, the compile-time
+   chain type is the fixed sequence of line layer types. Invocation runs a
+   runtime block loop with the lines statically unrolled inside it, so
+   heterogeneous blocks dispatch statically and the count stays runtime.
+   The flowing value must keep one type line to line — a compile error in
+   clear words otherwise.
 
 ## Decision
 

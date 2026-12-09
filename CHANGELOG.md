@@ -6,6 +6,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — repeat chains in the compiled backend
+
+- `blocks = repeat n as i { Attention(…) Experts(…) }` in member position
+  compiles: one runtime loop pushes each instantiation into the chain list,
+  and the compile-time chain type — the fixed sequence of line layer types —
+  makes invocation dispatch fully static. `blocks(x)` flows the input through
+  every line of every block with exact ownership: each element read is a
+  clone, each flowing value consumed exactly once per line.
+- The pipe operator flows through layer instances and chains, not just plain
+  functions — `tokens -> embed -> blocks -> norm -> output`, the exact
+  gpt-oss pattern, compiles byte-exact. Memory flat at 2 MB over 20,000
+  chain constructions and invocations.
+- Heterogeneous chains (different layer types per line) dispatch statically
+  by construction; the flowing type must stay uniform line to line, a
+  compile error in clear words otherwise.
+
 ### Added — training through layers, byte-exact end to end
 
 - Member-path assignment `mlp.up.w = mlp.up.w.descend(lr)` in both engines:
