@@ -31,6 +31,11 @@ enum ScalarTy {
     ListBool,
     ListText,
     ListEmpty,
+    /// A list of objects — homogeneous, every element the same shape; the
+    /// usize is that shape, so iteration and indexing unmarshal exactly.
+    /// Runtime-wise this is the chain representation generalized: a list of
+    /// tag-4 handles, ownership already correct.
+    ListObject(usize),
     /// Depth-2 nested lists — `[[1, 2], [3]]`. The runtime is self-describing,
     /// so ownership recurses automatically; depth 3+ is honestly rejected.
     ListListTensor,
@@ -75,6 +80,7 @@ impl ScalarTy {
                 | ScalarTy::ListListFloat
                 | ScalarTy::ListListBool
                 | ScalarTy::ListListText
+                | ScalarTy::ListObject(_)
         )
     }
 
@@ -91,6 +97,7 @@ impl ScalarTy {
             ScalarTy::ListListFloat => Some(ScalarTy::ListFloat),
             ScalarTy::ListListBool => Some(ScalarTy::ListBool),
             ScalarTy::ListListText => Some(ScalarTy::ListText),
+            ScalarTy::ListObject(_) => Some(ScalarTy::Object),
             _ => None,
         }
     }
@@ -107,7 +114,7 @@ impl ScalarTy {
             | ScalarTy::ListListFloat
             | ScalarTy::ListListBool
             | ScalarTy::ListListText => 3,
-            ScalarTy::ChainType(_) => 4,
+            ScalarTy::ChainType(_) | ScalarTy::ListObject(_) => 4,
             _ => 0,
         }
     }
@@ -3137,6 +3144,28 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// Decode one element read from a list — object elements carry no shape
+    /// in ScalarTy::Object, so the shape comes from the list type itself.
+    fn unmarshal_list_elem(
+        &mut self,
+        word: IntValue<'ctx>,
+        lty: ScalarTy,
+    ) -> Result<Val<'ctx>, CompileError> {
+        if let ScalarTy::ListObject(shape) = lty {
+            let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+            return Ok(Val::Object(
+                self.builder
+                    .build_int_to_ptr(word, ptr_ty, "ulo")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                shape,
+            ));
+        }
+        let Some(elem) = lty.list_elem() else {
+            return err("reading elements of an untyped list — internal error");
+        };
+        self.unmarshal_in(word, elem)
+    }
+
     /// Record a return statement's type for the specialization being
     /// compiled — consistency across returns is enforced in words.
     fn record_return_type(&mut self, ty: ScalarTy) -> Result<(), CompileError> {
@@ -3452,6 +3481,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     Some(ScalarTy::ChainType(ct)) => {
                         Box::leak(format!("C{ct}").into_boxed_str())
+                    }
+                    Some(ScalarTy::ListObject(shape)) => {
+                        Box::leak(format!("O{shape}").into_boxed_str())
                     }
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
@@ -3776,6 +3808,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     Some(ScalarTy::ChainType(ct)) => {
                         Box::leak(format!("C{ct}").into_boxed_str())
+                    }
+                    Some(ScalarTy::ListObject(shape)) => {
+                        Box::leak(format!("O{shape}").into_boxed_str())
                     }
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
@@ -4369,6 +4404,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     Some(ScalarTy::ChainType(ct)) => {
                         Box::leak(format!("C{ct}").into_boxed_str())
+                    }
+                    Some(ScalarTy::ListObject(shape)) => {
+                        Box::leak(format!("O{shape}").into_boxed_str())
                     }
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
@@ -5023,9 +5061,14 @@ impl<'ctx> Compiler<'ctx> {
             self.emit_drop_list(handle, lty)?;
             return err("destructuring an untyped empty list");
         };
-        let is_tensor = self
-            .i64()
-            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
+        let is_tensor = self.i64().const_int(
+            if elem == ScalarTy::Object {
+                4
+            } else {
+                ScalarTy::list_of(elem).elem_tag()
+            },
+            false,
+        );
         for (i, target) in targets.iter().enumerate() {
             let ExprKind::Ident(name) = &target.kind else {
                 self.emit_drop_list(handle, lty)?;
@@ -5050,7 +5093,7 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop_list(handle, lty)?;
                 return err("list read did not return a word — internal error");
             };
-            let element = self.unmarshal_in(word, elem)?;
+            let element = self.unmarshal_list_elem(word, lty)?;
             // The oracle's rule: destructuring writes the nearest existing
             // binding or declares fresh — reassignment is the optimizer-loop
             // pattern (`w, b = updated`), with the same ownership discipline
@@ -5068,13 +5111,16 @@ impl<'ctx> Compiler<'ctx> {
                         "`{name}` changes type through destructuring — a variable keeps one type in the compiled subset"
                     ));
                 }
+                if let Val::Object(_, shape) = element {
+                    self.obj_var_shapes.insert(name.clone(), shape);
+                }
                 let stored: inkwell::values::BasicValueEnum = match element {
                     Val::Int(x) | Val::Bool(x) => x.into(),
                     Val::Float(x) => x.into(),
                     Val::Tensor(x) => x.into(),
                     Val::Text(x) => x.into(),
+                    Val::Object(x, _) => x.into(),
                     Val::List(_, _)
-                    | Val::Object(_, _)
                     | Val::LayerInstance(_, _)
                     | Val::Chain(_, _)
                     | Val::Closure(_, _)
@@ -5082,7 +5128,7 @@ impl<'ctx> Compiler<'ctx> {
                     | Val::Holey(_) => {
                         self.emit_drop_list(handle, lty)?;
                         return err(
-                            "lists of lists, objects or layers are not in the compiled subset",
+                            "lists of lists, layers or closures are not in the compiled subset",
                         );
                     }
                 };
@@ -5114,21 +5160,26 @@ impl<'ctx> Compiler<'ctx> {
             if let Some(scope) = self.scopes.last_mut() {
                 scope.push(name.clone());
             }
+            if let Val::Object(_, shape) = element {
+                self.obj_var_shapes.insert(name.clone(), shape);
+            }
             let slot = self.alloca(name, elem);
             let stored: inkwell::values::BasicValueEnum = match element {
                 Val::Int(x) | Val::Bool(x) => x.into(),
                 Val::Float(x) => x.into(),
                 Val::Tensor(x) => x.into(),
                 Val::Text(x) => x.into(),
+                Val::Object(x, _) => x.into(),
                 Val::List(_, _)
-                | Val::Object(_, _)
                 | Val::LayerInstance(_, _)
                 | Val::Chain(_, _)
                 | Val::Closure(_, _)
                 | Val::NoneLit
                 | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
-                    return err("lists of lists, objects or layers are not in the compiled subset");
+                    return err(
+                        "lists of lists, layers or closures are not in the compiled subset",
+                    );
                 }
             };
             self.builder
@@ -5966,9 +6017,14 @@ impl<'ctx> Compiler<'ctx> {
 
         self.builder.position_at_end(body_block);
         // Extract this iteration's element — owned by the loop variable.
-        let is_tensor = self
-            .i64()
-            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
+        let is_tensor = self.i64().const_int(
+            if elem == ScalarTy::Object {
+                4
+            } else {
+                ScalarTy::list_of(elem).elem_tag()
+            },
+            false,
+        );
         let get_fn = self
             .module
             .get_function("galva_rt_list_get")
@@ -5988,7 +6044,7 @@ impl<'ctx> Compiler<'ctx> {
             return err("list read did not return a word — internal error");
         };
         // Drop the previous iteration's element, store the new one.
-        if elem == ScalarTy::Tensor || elem == ScalarTy::Text {
+        if elem == ScalarTy::Tensor || elem == ScalarTy::Text || elem == ScalarTy::Object {
             let old = self
                 .builder
                 .build_load(
@@ -6000,25 +6056,30 @@ impl<'ctx> Compiler<'ctx> {
                 .into_pointer_value();
             if elem == ScalarTy::Tensor {
                 self.emit_drop(old)?;
+            } else if elem == ScalarTy::Object {
+                self.emit_drop_obj(old)?;
             } else {
                 self.emit_drop_str(old)?;
             }
         }
-        let element = self.unmarshal_in(word, elem)?;
+        let element = self.unmarshal_list_elem(word, lty)?;
+        if let Val::Object(_, shape) = element {
+            self.obj_var_shapes.insert(var.to_string(), shape);
+        }
         let stored: inkwell::values::BasicValueEnum = match element {
             Val::Int(x) | Val::Bool(x) => x.into(),
             Val::Float(x) => x.into(),
             Val::Tensor(x) => x.into(),
             Val::Text(x) => x.into(),
+            Val::Object(x, _) => x.into(),
             Val::List(_, _)
-            | Val::Object(_, _)
             | Val::LayerInstance(_, _)
             | Val::Chain(_, _)
             | Val::Closure(_, _)
             | Val::NoneLit
             | Val::Holey(_) => {
                 self.emit_drop_list(list, lty)?;
-                return err("lists of lists, objects or layers are not in the compiled subset");
+                return err("lists of lists, layers or closures are not in the compiled subset");
             }
         };
         self.builder
@@ -6082,6 +6143,7 @@ impl<'ctx> Compiler<'ctx> {
             return err(format!("`{var}` is not a list — `push` needs one"));
         }
         let v = self.expr(&args[0].value)?;
+        let mut obj_shape: Option<usize> = None;
         let vt = match v {
             Val::Int(_) => ScalarTy::Int,
             Val::Float(_) => ScalarTy::Float,
@@ -6101,15 +6163,25 @@ impl<'ctx> Compiler<'ctx> {
                 }
                 lty
             }
-            Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+            Val::Object(_, shape) => {
+                // Homogeneous like everything else: the shape is part of the
+                // element type, so a different-shaped object mismatches below.
+                obj_shape = Some(shape);
+                ScalarTy::Object
+            }
+            Val::NoneLit | Val::Holey(_) => {
                 self.drop_value(v)?;
-                return err("lists of objects or none are not in the compiled subset yet");
+                return err("lists of none are not in the compiled subset yet");
             }
         };
         // Type check or upgrade — an empty list learns its type exactly once.
+        let want = match obj_shape {
+            Some(shape) => ScalarTy::ListObject(shape),
+            None => ScalarTy::list_of(vt),
+        };
         let final_ty = match slot_ty {
-            ScalarTy::ListEmpty => ScalarTy::list_of(vt),
-            t if t == ScalarTy::list_of(vt) => t,
+            ScalarTy::ListEmpty => want,
+            t if t == want => t,
             other => {
                 self.drop_value(v)?;
                 return err(format!(
@@ -6748,6 +6820,7 @@ impl<'ctx> Compiler<'ctx> {
     ) -> Result<Val<'ctx>, CompileError> {
         let handle = self.rt_call_tensor("galva_rt_list_new", &[])?;
         let mut elem_ty: Option<ScalarTy> = None;
+        let mut obj_shape: Option<usize> = None;
         for entry in entries {
             if entry.label.is_some() {
                 self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
@@ -6780,10 +6853,22 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     lty
                 }
-                Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+                Val::Object(_, shape) => {
+                    match obj_shape {
+                        None => obj_shape = Some(shape),
+                        Some(existing) if existing == shape => {}
+                        Some(_) => {
+                            self.drop_value(v)?;
+                            self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
+                            return err("a list of objects holds one shape — this element differs");
+                        }
+                    }
+                    ScalarTy::Object
+                }
+                Val::NoneLit | Val::Holey(_) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
-                    return err("lists of objects or none are not in the compiled subset yet");
+                    return err("lists of none are not in the compiled subset yet");
                 }
             };
             match elem_ty {
@@ -6799,7 +6884,10 @@ impl<'ctx> Compiler<'ctx> {
             }
             self.list_push_value(handle, v, vt)?;
         }
-        let lty = elem_ty.map_or(ScalarTy::ListEmpty, ScalarTy::list_of);
+        let lty = match (elem_ty, obj_shape) {
+            (Some(ScalarTy::Object), Some(shape)) => ScalarTy::ListObject(shape),
+            (other, _) => other.map_or(ScalarTy::ListEmpty, ScalarTy::list_of),
+        };
         Ok(Val::List(handle, lty))
     }
 
@@ -6811,16 +6899,22 @@ impl<'ctx> Compiler<'ctx> {
         v: Val<'ctx>,
         elem: ScalarTy,
     ) -> Result<(), CompileError> {
-        let is_tensor = self
-            .i64()
-            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
-        // The runtime clones tensor elements into the list — the caller's own
-        // handle is still owned here and must drop after the call, exactly
+        // Object elements tag 4 directly — ScalarTy::Object is shapeless, so
+        // list_of cannot answer for it; the runtime only needs the tag.
+        let tag = if elem == ScalarTy::Object {
+            4u64
+        } else {
+            ScalarTy::list_of(elem).elem_tag()
+        };
+        let is_tensor = self.i64().const_int(tag, false);
+        // The runtime clones reference elements into the list — the caller's
+        // own handle is still owned here and must drop after the call, exactly
         // like the operands of a binary tensor operation.
         let owned = match v {
             Val::Tensor(p) => Some((p, 1u8)),
             Val::Text(p) => Some((p, 2)),
             Val::List(p, _) => Some((p, 3)),
+            Val::Object(p, _) | Val::LayerInstance(p, _) | Val::Closure(p, _) => Some((p, 4)),
             _ => None,
         };
         let word = self.marshal_out(v)?;
@@ -6839,6 +6933,7 @@ impl<'ctx> Compiler<'ctx> {
             match kind {
                 1 => self.emit_drop(p)?,
                 2 => self.emit_drop_str(p)?,
+                4 => self.emit_drop_obj(p)?,
                 _ => self.emit_drop_list(p, ScalarTy::ListEmpty)?,
             }
         }
@@ -6876,9 +6971,14 @@ impl<'ctx> Compiler<'ctx> {
         };
         let iv = self.expr(&indices[0])?;
         let idx = self.as_int(iv)?;
-        let is_tensor = self
-            .i64()
-            .const_int(ScalarTy::list_of(elem).elem_tag(), false);
+        let is_tensor = self.i64().const_int(
+            if elem == ScalarTy::Object {
+                4
+            } else {
+                ScalarTy::list_of(elem).elem_tag()
+            },
+            false,
+        );
         let function = self
             .module
             .get_function("galva_rt_list_get")
@@ -6897,7 +6997,7 @@ impl<'ctx> Compiler<'ctx> {
         else {
             return err("list read did not return a word — internal error");
         };
-        self.unmarshal_in(word, elem)
+        self.unmarshal_list_elem(word, lty)
     }
 
     /// Compile an axis-spec list like `[batch, dim]` or `[pixels: 784]` into

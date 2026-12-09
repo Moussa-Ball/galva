@@ -6,6 +6,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — lists of objects in the compiled backend
+
+- `[cfg1, cfg2]` compiles byte-exact — construction, indexing, `push`,
+  iteration and member reads through list elements. The element shape is
+  compile-time information the scalar type cannot carry, so
+  `ListObject(shape)` records it in the list type itself and element reads
+  recover it exactly — the same guided-typing discipline as chains. The
+  runtime already cloned tag-4 handles symmetrically on push and read, so
+  ownership needed no runtime change: memory flat at 2 MB over 20,000
+  iterations of build-index-iterate. Homogeneity is enforced per shape —
+  a list of objects holds one shape, mismatches are compile-time errors.
+
 ### Added — tensor negation in the compiled backend
 
 - `-x` on tensors compiles byte-exact through the shared unary-op

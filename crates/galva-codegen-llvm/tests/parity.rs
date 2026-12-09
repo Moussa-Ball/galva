@@ -732,6 +732,15 @@ fn object_literals_and_member_access() {
 }
 
 #[test]
+fn lists_of_objects_parity() {
+    assert_output(
+        "listobj",
+        "cfg1 = { width: 784 }\ncfg2 = { width: 128 }\ncfgs = [cfg1, cfg2]\nprint(cfgs[0].width)\nprint(cfgs[1].width)\nprint(len(cfgs))\ncfgs.push({ width: 512 })\ntotal = 0\nfor c in cfgs {\n    total += c.width\n}\nprint(total)\nprint(len(cfgs))\n",
+        "784\n128\n2\n1424\n3\n",
+    );
+}
+
+#[test]
 fn tensor_comparisons_masks_parity() {
     assert_output(
         "tensor-comparisons",
