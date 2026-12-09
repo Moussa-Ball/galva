@@ -6,6 +6,35 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — `none` safety in `galva check` (ADR 0007, SPEC §4.1)
+
+- The checker infers optional types from the program's flow. Using a value
+  that may be `none` is error **E0110**. The message points at the use, shows
+  where the `none` comes from, says why and proposes a fix (`!= none` or
+  `??`). The checker follows `if`/`else if`/`else`, loops (which may run zero
+  times), `break`/`continue`/`return`, `and`/`or`/`not` and `??`.
+- Assignment in the checker now reassigns the nearest binding (SPEC §4). A
+  write inside a branch used to create an invisible inner binding, so the
+  checker forgot what happened after the branch.
+- Documented limit: optional types do not cross function calls yet. A
+  parameter that receives `none` is not checked inside the body.
+- Every runnable example and the standard library still check clean. The
+  rendered diagnostic is snapshot-tested. Docs: E0110 section on the
+  error-messages page, in English and French.
+
+### Fixed — `x == none` / `x != none` on every value
+
+- The interpreter rejected `tensor != none` ("cannot mix tensors with none")
+  even though the spec requires exactly that check. A comparison with `none`
+  now tests presence for every value in both engines, and parity tests cover
+  tensors, lists, objects and text. This resolves the divergence recorded in
+  the M5 notes.
+
+### Fixed — French typography in the docs
+
+- Non-breaking spaces before `: ; ! ?` and inside « » in every French docs
+  page, as AGENTS.md §8 requires.
+
 ### Added — `none` inside objects in the compiled backend
 
 - `{ width: 784, dropout: none }` compiles byte-exact — optional config

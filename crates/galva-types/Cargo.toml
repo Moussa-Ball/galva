@@ -10,3 +10,6 @@ repository.workspace = true
 [dependencies]
 galva-syntax = { version = "0.1.0", path = "../galva-syntax" }
 galva-diagnostics = { version = "0.1.0", path = "../galva-diagnostics" }
+
+[dev-dependencies]
+insta = "1.49.0"

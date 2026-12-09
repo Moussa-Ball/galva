@@ -58,7 +58,19 @@ Progress so far:
   a shape mistake deep inside `forward` is caught at the call that causes it.
 - Modules work end to end: `use`/`export`, privacy, cycle detection,
   checked statically and enforced in CI.
-- Still missing: `none` safety and units.
+- `none` safety — **done** (ADR 0007, SPEC §4.1): optional types inferred
+  from the flow, narrowing through `!= none`, `== none`, `not`, `and`, `or`,
+  early `return`/`break`/`continue` and `??`, error E0110 with the origin of
+  the `none`. The checker's assignment rule now follows SPEC §4 (reassign the
+  nearest binding). The interpreter's refusal of `tensor != none` was fixed in
+  the same change. Limit: optional types do not cross function calls until
+  annotations are checked.
+- Still missing: units of measure (SPEC §11). After that, checked annotations
+  (`x: T?`, `[axes] dtype`) can extend `none` safety across calls.
+- Honest note on the exit criterion: `examples/gpt-oss.gva` cannot check
+  until the M8/M11 library it uses (`GptOss`, `load`, `generate`) exists. The
+  other half, a catalogue of wrong programs with documented diagnostics, grows
+  with each checker slice.
 
 Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
 interpreter had to exist first as the correctness oracle, and the checker needs real
@@ -216,9 +228,9 @@ each validated by parity against the interpreter:
    (ownership-correct through loop exits,
    memory-stable under 100k-iteration tensor stress), `none` with holey
    variables and `??` (the learn-xor pattern compiles byte-exact — with one
-   documented divergence: the interpreter rejects `tensor != none` at runtime
-   while the spec mandates absence checks, so the compiled subset follows the
-   spec; reconciling the oracle waits on optional types). Completing the
+   documented divergence: the interpreter rejected `tensor != none` at runtime
+   while the spec mandates absence checks; resolved by the M2 none-safety
+   slice, both engines now agree). Completing the
    language comes before further optimization (directive of 2026-12-08); each
    feature lands interpreter-oracle first, then compiled, with parity tests.
 

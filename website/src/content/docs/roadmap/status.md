@@ -13,7 +13,7 @@ Galva is built in twelve milestones, each with a verifiable finish line. This pa
 |---|---|---|
 | M0 | Foundations: repository, CI, this website | **Available** |
 | M1 | Syntax: lexer, parser, `galva check`, `galva fmt` | **Available** |
-| M2 | Checking: name resolution, types, named-axis shape checking | Being built |
+| M2 | Checking: name resolution, types, named-axis shape checking, `none` safety | Being built |
 | M3 | Reference interpreter: tensors, autodiff, real training | **Available** |
 | M4 | Standard library: layers, attention, optimizers, `train` | Being built |
 | M5 | Native CPU compiler | Planned |
@@ -49,7 +49,7 @@ cargo run --release -- run examples/tiny-gpt.gva
 **Honest limits, stated plainly:**
 
 - The interpreter is a tree-walking reference implementation. It is correct, not fast — native compilation is milestones M5 and M6.
-- Static checking (M2) is underway: `galva check` already catches undefined names, broadcast mismatches, bad contractions and duplicate axes — but inference through user function signatures, modules, `none` safety and units are still missing, so some shape mistakes are only caught at runtime.
+- Static checking (M2) is underway: `galva check` catches undefined names, broadcast mismatches, bad contractions and duplicate axes, follows shapes through user functions and modules, and stops a value that may be `none` from being used unchecked (E0110). Units of measure are still missing, and `none` safety does not cross function calls yet.
 - The `layer`, `model`, `neuron`, `agent` and `kernel` constructs parse but do not execute yet — everything in the examples is written with plain functions and values.
 
 Every example in `examples/` — and every Galva block in the specification — is enforced to parse cleanly by the test suite.

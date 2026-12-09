@@ -188,3 +188,86 @@ fn recursive_functions_do_not_hang() {
         "recursion is capped, no explosion: {msgs:?}"
     );
 }
+
+// ── `none` safety (SPEC §4.1, ADR 0007) ─────────────────────────────────────
+
+fn none_errors(source: &str) -> usize {
+    check_source(source)
+        .items
+        .iter()
+        .filter(|d| d.code == Some("E0110"))
+        .count()
+}
+
+#[test]
+fn using_a_value_that_may_be_none_is_caught() {
+    for source in [
+        "x = none\ny = x + 1\n",
+        "c = true\nx = none\nif c { x = 3 }\ny = x * 2\n",
+        "c = true\ncfg = none\nif c { cfg = { a: 1 } }\nprint(cfg.a)\n",
+        "best = none\nfor s in [1, 2] { best = s }\nprint(best + 1)\n",
+        "c = true\nx = none\nif c { x = 3 }\nif x == none { print(x + 1) }\n",
+        "c = true\nx = none\nif c { x = 1 }\nx += 1\n",
+        "c = true\nf = none\nif c { f = 1 }\nf()\n",
+        "x = none\nprint(-x)\n",
+        "c = true\nxs = none\nif c { xs = [1] }\nprint(xs[0])\n",
+        "c = true\nxs = none\nif c { xs = [1] }\nfor v in xs { print(v) }\n",
+    ] {
+        assert_eq!(
+            none_errors(source),
+            1,
+            "exactly one E0110 expected for:\n{source}"
+        );
+    }
+}
+
+#[test]
+fn checked_values_pass_in_silence() {
+    for source in [
+        "c = true\nx = none\nif c { x = 3 }\nif x != none { print(x + 1) }\n",
+        "c = true\nx = none\nif c { x = 3 }\nprint((x ?? 0) + 1)\n",
+        "fn f(c) {\n  x = none\n  if c { x = 3 }\n  if x == none { return 0 }\n  return x + 1\n}\nprint(f(true))\n",
+        "c = true\nx = none\nif c { x = 3 }\nif x != none and x > 1 { print(x) }\n",
+        "best = none\nfor s in [3, 1] {\n  if best == none or s < best { best = s }\n}\nprint(best ?? 0)\n",
+        "c = true\nx = none\nif c { x = 3 }\nif x == none { print(0) } else { print(x + 1) }\n",
+        "x = none\nx = 5\nprint(x + 1)\n",
+        "c = true\nx = none\nif c { x = 3 }\nif not (x == none) { print(x + 1) }\n",
+        "x = none\nprint(x)\nprint(\"{x}\")\nprint(x == none)\n",
+        "fn g(v) {\n  if v == none { return 0 }\n  return v + 1\n}\nprint(g(none))\nprint(g(2))\n",
+        "c = true\nx = none\nif c { x = 3 }\nwhile x != none {\n  print(x + 1)\n  x = none\n}\n",
+        "x = none\nfor s in [1, 2] {\n  if s == 2 {\n    x = s\n    break\n  }\n}\nprint(x ?? 0)\n",
+    ] {
+        let msgs = messages(source);
+        assert!(
+            msgs.is_empty(),
+            "no errors expected for:\n{source}\ngot: {msgs:?}"
+        );
+    }
+}
+
+#[test]
+fn optional_types_do_not_cross_calls_yet() {
+    // ADR 0007's documented limit: a parameter that receives `none` is
+    // unchecked inside the body — silence, never a guess.
+    assert!(messages("fn h(a) = a + 1\nprint(h(2))\nprint(h(none) ?? 0)\n").is_empty());
+}
+
+#[test]
+fn the_none_diagnostic_explains_where_and_why() {
+    let source = "ready = true\nlr = none\nif ready { lr = 0.1 }\nstep = lr * 2\n";
+    let diagnostics = check_source(source);
+    let rendered: Vec<String> = diagnostics
+        .items
+        .iter()
+        .map(|d| {
+            galva_diagnostics::render(
+                d,
+                source,
+                "train.gva",
+                galva_diagnostics::ColorChoice::Never,
+            )
+            .text
+        })
+        .collect();
+    insta::assert_snapshot!(rendered.join("\n"));
+}

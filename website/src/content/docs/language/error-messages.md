@@ -35,6 +35,39 @@ error[E0202]: semicolons are not needed in Galva — remove the `;`
 
 Try it yourself after [building from source](/getting-started/installation/): `galva check` on any `.gva` file.
 
+## E0110 — a value that may be none
+
+**Status: Available** in `galva check`.
+
+`none` is the only absence of value in Galva. When a variable can still be `none` where you use it, the checker stops you before the program runs. It shows the line where the `none` comes from:
+
+```galva
+ready = true
+lr = none
+if ready { lr = 0.1 }
+step = lr * 2
+```
+
+```text
+error[E0110]: `lr` may be none here — check it before using it
+  --> train.gva:4:8
+    |
+  2 | lr = none
+    |      ---- none comes from here
+  4 | step = lr * 2
+    |        ^^ arithmetic needs a value
+    |
+ why: on at least one path to this line, `lr` is still none
+ fix: check it first with `if lr != none { … }`, or give a default with `lr ?? fallback`
+```
+
+Two fixes:
+
+- check the value: inside `if lr != none { … }`, `lr` is a number. `if lr == none { return }` works too, and after it `lr` is a number;
+- give a default: `step = (lr ?? 0.01) * 2`.
+
+The checker follows every path through `if`, loops, `and` and `or`. Comparing with `==` or `!=`, `??`, assigning, passing as an argument and printing are always allowed. Arithmetic, comparisons such as `<`, member access, indexing and calling need a real value. One current limit: when you pass `none` to a function, the parameter is not checked inside the function body yet.
+
 ## Where this goes next
 
 As the type checker and the learning-aware debugger land, the same voice explains shape mismatches, unit errors (`20ms + 5mV` is a compile error), NaN origins and gradient pathologies — always in plain sentences, always with the fix next to the problem.

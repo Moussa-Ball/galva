@@ -3,7 +3,10 @@
 //!
 //! The checker's first law: **never a false positive**. When a type or shape is
 //! not statically knowable, the checker stays silent rather than guess. An error
-//! it reports is an error the program really has.
+//! it reports is an error the program really has: a failure a run can reach,
+//! or a rule the spec mandates — using a value that may be `none` without
+//! checking it first (SPEC §4.1, ADR 0007) is wrong even on a run that happens
+//! to take the other path.
 
 use std::collections::HashMap;
 
@@ -11,6 +14,9 @@ use galva_diagnostics::Span;
 use galva_diagnostics::{Diagnostic, Diagnostics, Label};
 use galva_syntax::ast::*;
 use galva_syntax::parser::parse_str;
+
+/// What a condition proves: variables retyped by name.
+type Facts = Vec<(String, Ty)>;
 
 /// One axis of a statically known tensor shape.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +40,49 @@ enum Ty {
     Object,
     Function,
     Tensor(Vec<Axis>),
+    /// `T?` — a `T` on some paths, `none` on others (ADR 0007).
+    Optional(Box<Ty>),
+}
+
+impl Ty {
+    /// Whether this value may be absent — `none` itself or an optional.
+    fn may_be_none(&self) -> bool {
+        matches!(self, Ty::None | Ty::Optional(_))
+    }
+
+    /// The type once a check proved the value present. A value known to be
+    /// `none` cannot be present — that branch is dead, so it stays silent.
+    fn present(&self) -> Ty {
+        match self {
+            Ty::Optional(inner) => (**inner).clone(),
+            Ty::None => Ty::Unknown,
+            other => other.clone(),
+        }
+    }
+
+    /// Where two paths meet (ADR 0007 merge table).
+    fn join(&self, other: &Ty) -> Ty {
+        match (self, other) {
+            (a, b) if a == b => a.clone(),
+            (Ty::None, Ty::Optional(t)) | (Ty::Optional(t), Ty::None) => Ty::Optional(t.clone()),
+            (Ty::Optional(t), u) | (u, Ty::Optional(t)) => {
+                Ty::Optional(Box::new(t.join(&u.present())))
+            }
+            (Ty::None, t) | (t, Ty::None) => Ty::Optional(Box::new(t.clone())),
+            (Ty::Tensor(_), Ty::Tensor(_)) => Ty::Tensor(vec![]),
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// Optional-ness does not cross calls yet (ADR 0007): a none-ish
+    /// argument or return becomes unknown, checked in silence.
+    fn across_call(self) -> Ty {
+        if self.may_be_none() {
+            Ty::Unknown
+        } else {
+            self
+        }
+    }
 }
 
 /// A name in scope, with what the checker knows about it.
@@ -42,9 +91,11 @@ struct Binding {
     ty: Ty,
     /// Constant integer value when the binding is a compile-time integer.
     const_int: Option<i64>,
+    /// Where the `none` this binding may hold came from — the "why" of E0110.
+    origin: Option<Span>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Scope {
     names: HashMap<String, Binding>,
 }
@@ -65,6 +116,9 @@ pub struct Checker {
     pub base_dir: Option<std::path::PathBuf>,
     /// Module files already checked — each one is checked once.
     modules: std::collections::HashSet<std::path::PathBuf>,
+    /// For each enclosing loop, the states of paths that left the body early
+    /// through `break` or `continue` — they reach the loop's merge too.
+    loop_exits: Vec<Vec<Vec<Scope>>>,
 }
 
 impl Default for Checker {
@@ -84,6 +138,7 @@ impl Checker {
             depth: 0,
             base_dir: None,
             modules: std::collections::HashSet::new(),
+            loop_exits: Vec::new(),
         };
         // Names every program can use without defining them.
         for name in [
@@ -126,6 +181,7 @@ impl Checker {
                 Binding {
                     ty: Ty::Function,
                     const_int: None,
+                    origin: None,
                 },
             );
         }
@@ -145,6 +201,217 @@ impl Checker {
             }
         }
         None
+    }
+
+    /// `name = value` reassigns the nearest existing binding and declares in
+    /// the current block otherwise (SPEC §4) — so a write inside a branch
+    /// reaches the merge after it.
+    fn assign(&mut self, name: &str, binding: Binding) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(slot) = scope.names.get_mut(name) {
+                *slot = binding;
+                return;
+            }
+        }
+        self.define(name, binding);
+    }
+
+    /// Apply what a condition proved: each fact retypes the nearest binding.
+    fn narrow(&mut self, facts: &[(String, Ty)]) {
+        for (name, ty) in facts {
+            for scope in self.scopes.iter_mut().rev() {
+                if let Some(slot) = scope.names.get_mut(name) {
+                    slot.ty = ty.clone();
+                    if !ty.may_be_none() {
+                        slot.origin = None;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// What a condition proves about plain variables: (when true, when false).
+    /// Only variables that may be none narrow — a check on a value known to
+    /// be present proves nothing new, and narrowing it to `none` would flag
+    /// uses in a branch that never runs.
+    fn facts(&self, cond: &Expr) -> (Facts, Facts) {
+        match &cond.kind {
+            ExprKind::Binary {
+                op: op @ (BinOp::Eq | BinOp::NotEq),
+                left,
+                right,
+            } => {
+                let name = match (&left.kind, &right.kind) {
+                    (ExprKind::Ident(n), ExprKind::NoneLit)
+                    | (ExprKind::NoneLit, ExprKind::Ident(n)) => n,
+                    _ => return (vec![], vec![]),
+                };
+                let Some(b) = self.lookup(name).filter(|b| b.ty.may_be_none()) else {
+                    return (vec![], vec![]);
+                };
+                let present = vec![(name.clone(), b.ty.present())];
+                let absent = vec![(name.clone(), Ty::None)];
+                if *op == BinOp::NotEq {
+                    (present, absent)
+                } else {
+                    (absent, present)
+                }
+            }
+            ExprKind::Unary {
+                op: UnOp::Not,
+                operand,
+            } => {
+                let (t, f) = self.facts(operand);
+                (f, t)
+            }
+            ExprKind::Binary {
+                op: BinOp::And,
+                left,
+                right,
+            } => {
+                let (mut t, _) = self.facts(left);
+                t.extend(self.facts(right).0);
+                (t, vec![])
+            }
+            ExprKind::Binary {
+                op: BinOp::Or,
+                left,
+                right,
+            } => {
+                let (_, mut f) = self.facts(left);
+                f.extend(self.facts(right).1);
+                (vec![], f)
+            }
+            _ => (vec![], vec![]),
+        }
+    }
+
+    /// Merge the states of the paths that reach one point (ADR 0007). Only
+    /// the bindings that existed before the fork matter — the rest died with
+    /// their block.
+    fn merge(before: &[Scope], outs: &[Vec<Scope>]) -> Vec<Scope> {
+        let mut merged = before.to_vec();
+        for (i, scope) in merged.iter_mut().enumerate() {
+            for (name, binding) in scope.names.iter_mut() {
+                let mut found = outs.iter().filter_map(|o| o.get(i)?.names.get(name));
+                let Some(first) = found.next() else { continue };
+                let mut ty = first.ty.clone();
+                let mut const_int = first.const_int;
+                let mut origin = first.origin;
+                for other in found {
+                    ty = ty.join(&other.ty);
+                    if const_int != other.const_int {
+                        const_int = None;
+                    }
+                    origin = origin.or(other.origin);
+                }
+                *binding = Binding {
+                    ty,
+                    const_int,
+                    origin,
+                };
+            }
+        }
+        merged
+    }
+
+    /// Check a loop body: it may run zero times, so after the loop each
+    /// variable holds the merge of before, the end of the body, and every
+    /// path that left early through `break` or `continue`.
+    fn check_loop(&mut self, entry: &[(String, Ty)], vars: &[Ident], body: &Block) {
+        let before = self.scopes.clone();
+        self.narrow(entry);
+        self.scopes.push(Scope::default());
+        for var in vars {
+            self.define(
+                &var.name,
+                Binding {
+                    ty: Ty::Unknown,
+                    const_int: None,
+                    origin: None,
+                },
+            );
+        }
+        self.loop_exits.push(Vec::new());
+        self.check_block(&body.stmts);
+        let mut outs = self.loop_exits.pop().unwrap_or_default();
+        self.scopes.pop();
+        outs.push(std::mem::take(&mut self.scopes));
+        outs.push(before.clone());
+        self.scopes = Self::merge(&before, &outs);
+    }
+
+    /// Check one branch body in its own block. Its end state joins `outs`
+    /// when the branch can finish; a `break`/`continue` hands it to the
+    /// enclosing loop instead, and a `return` leaves for good.
+    fn check_branch(&mut self, stmts: &[Stmt], outs: &mut Vec<Vec<Scope>>) {
+        self.scopes.push(Scope::default());
+        self.check_block(stmts);
+        self.scopes.pop();
+        match stmts.last().map(|s| &s.kind) {
+            Some(StmtKind::Break | StmtKind::Continue) => {
+                let state = std::mem::take(&mut self.scopes);
+                if let Some(exits) = self.loop_exits.last_mut() {
+                    exits.push(state);
+                }
+            }
+            _ if ends_flow(stmts) => {}
+            _ => outs.push(std::mem::take(&mut self.scopes)),
+        }
+    }
+
+    /// Where a `none` reaching this expression came from, for the "why".
+    fn origin_of(&self, expr: &Expr, ty: &Ty) -> Option<Span> {
+        if !ty.may_be_none() {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Ident(name) => self.lookup(name).and_then(|b| b.origin),
+            _ => Some(expr.span),
+        }
+    }
+
+    /// A use needs a real value (ADR 0007): `none` or `T?` here is E0110.
+    fn require_value(&mut self, expr: &Expr, ty: &Ty, role: &str) {
+        if !ty.may_be_none() {
+            return;
+        }
+        let definite = matches!(ty, Ty::None);
+        let (headline, why, fix) = match &expr.kind {
+            ExprKind::Ident(name) if definite => (
+                format!("`{name}` is none here, so it has no value to use"),
+                format!("every path to this line leaves `{name}` as none"),
+                format!("give `{name}` a value before this line"),
+            ),
+            ExprKind::Ident(name) => (
+                format!("`{name}` may be none here — check it before using it"),
+                format!("on at least one path to this line, `{name}` is still none"),
+                format!(
+                    "check it first with `if {name} != none {{ … }}`, or give a default with `{name} ?? fallback`"
+                ),
+            ),
+            _ if definite => (
+                "this value is none, so it has no value to use".to_string(),
+                "the expression always produces none".to_string(),
+                "use a real value here".to_string(),
+            ),
+            _ => (
+                "this value may be none here — check it before using it".to_string(),
+                "on at least one path, the expression produces none".to_string(),
+                "bind it to a variable and check it with `!= none`, or add a default with `??`"
+                    .to_string(),
+            ),
+        };
+        let mut d = Diagnostic::error(headline)
+            .with_code("E0110")
+            .with_label(Label::primary(expr.span, format!("{role} needs a value")));
+        if let ExprKind::Ident(_) = &expr.kind
+            && let Some(origin) = self.origin_of(expr, ty)
+        {
+            d = d.with_label(Label::secondary(origin, "none comes from here"));
+        }
+        self.error(expr.span, d.why(why).fix(fix));
     }
 
     fn nearest_name(&self, target: &str) -> Option<String> {
@@ -177,6 +444,7 @@ impl Checker {
                     Binding {
                         ty: Ty::Function,
                         const_int: None,
+                        origin: None,
                     },
                 );
             }
@@ -197,6 +465,7 @@ impl Checker {
                     Binding {
                         ty: Ty::Unknown,
                         const_int: None,
+                        origin: None,
                     },
                 );
             }
@@ -214,20 +483,32 @@ impl Checker {
             StmtKind::Expr(expr) => {
                 self.infer(expr);
             }
-            StmtKind::Assign {
-                targets,
-                op: _,
-                value,
-            } => {
-                let vt = self.infer(value);
-                let const_int = const_int(value, self);
+            StmtKind::Assign { targets, op, value } => {
+                let mut vt = self.infer(value);
+                let mut const_int = const_int(value, self);
+                if *op != AssignOp::Assign {
+                    // `x += v` is `x = x + v` — the target is a use.
+                    if let [target] = targets.as_slice() {
+                        let tt = self.infer(target);
+                        self.require_value(target, &tt, "this compound assignment");
+                    }
+                    vt = Ty::Unknown;
+                    const_int = None;
+                }
+                let origin = self.origin_of(value, &vt);
+                // Destructuring spreads a list over names: what each element
+                // holds is not tracked, so none-ness stays silent there.
+                if targets.len() > 1 && vt.may_be_none() {
+                    vt = Ty::Unknown;
+                }
                 for target in targets {
                     if let ExprKind::Ident(name) = &target.kind {
-                        self.define(
+                        self.assign(
                             name,
                             Binding {
                                 ty: vt.clone(),
                                 const_int,
+                                origin,
                             },
                         );
                     }
@@ -241,6 +522,7 @@ impl Checker {
                         Binding {
                             ty: Ty::Unknown,
                             const_int: None,
+                            origin: None,
                         },
                     );
                 }
@@ -253,38 +535,45 @@ impl Checker {
                 branches,
                 else_body,
             } => {
+                // Each branch sees its condition true and every earlier one
+                // false; the implicit "none taken" path sees them all false.
+                let before = self.scopes.clone();
+                let mut earlier_false: Facts = Vec::new();
+                let mut outs = Vec::new();
                 for (cond, body) in branches {
+                    self.scopes = before.clone();
+                    self.narrow(&earlier_false);
                     self.infer(cond);
-                    self.scopes.push(Scope::default());
-                    self.check_block(&body.stmts);
-                    self.scopes.pop();
+                    let (when_true, when_false) = self.facts(cond);
+                    self.narrow(&when_true);
+                    self.check_branch(&body.stmts, &mut outs);
+                    earlier_false.extend(when_false);
                 }
-                if let Some(body) = else_body {
-                    self.scopes.push(Scope::default());
-                    self.check_block(&body.stmts);
-                    self.scopes.pop();
+                self.scopes = before.clone();
+                self.narrow(&earlier_false);
+                match else_body {
+                    Some(body) => self.check_branch(&body.stmts, &mut outs),
+                    None => outs.push(std::mem::take(&mut self.scopes)),
                 }
+                self.scopes = if outs.is_empty() {
+                    before
+                } else {
+                    Self::merge(&before, &outs)
+                };
             }
             StmtKind::For { vars, iter, body } => {
-                self.infer(iter);
-                self.scopes.push(Scope::default());
-                for var in vars {
-                    self.define(
-                        &var.name,
-                        Binding {
-                            ty: Ty::Unknown,
-                            const_int: None,
-                        },
-                    );
-                }
-                self.check_block(&body.stmts);
-                self.scopes.pop();
+                let it = self.infer(iter);
+                self.require_value(iter, &it, "a `for` loop");
+                self.check_loop(&[], vars, body);
             }
             StmtKind::While { cond, body } => {
                 self.infer(cond);
-                self.scopes.push(Scope::default());
-                self.check_block(&body.stmts);
-                self.scopes.pop();
+                let (when_true, _) = self.facts(cond);
+                self.check_loop(&when_true, &[], body);
+            }
+            StmtKind::Every { period, body, .. } => {
+                self.infer(period);
+                self.check_loop(&[], &[], body);
             }
             StmtKind::Return(Some(value)) => {
                 let t = self.infer(value);
@@ -317,13 +606,16 @@ impl Checker {
             ExprKind::Lambda { .. } => Ty::Function,
             ExprKind::List(entries) => {
                 let mut elem = Ty::Unknown;
+                let mut none_inside = false;
                 for entry in entries {
                     let t = self.infer(&entry.value);
+                    none_inside |= t.may_be_none();
                     if matches!(elem, Ty::Unknown) {
                         elem = t;
                     }
                 }
-                Ty::List(Box::new(elem))
+                // Element none-ness is not tracked (ADR 0007 tracks variables).
+                Ty::List(Box::new(if none_inside { Ty::Unknown } else { elem }))
             }
             ExprKind::Ident(name) => match self.lookup(name) {
                 Some(b) => b.ty.clone(),
@@ -341,11 +633,20 @@ impl Checker {
                     Ty::Unknown
                 }
             },
-            ExprKind::Unary { operand, .. } => self.infer(operand),
+            ExprKind::Unary { op, operand } => {
+                let t = self.infer(operand);
+                let role = match op {
+                    UnOp::Neg => "`-`",
+                    UnOp::Not => "`not`",
+                };
+                self.require_value(operand, &t, role);
+                t
+            }
             ExprKind::Binary { op, left, right } => self.infer_binary(*op, left, right, expr.span),
             ExprKind::Member { object, name } => self.infer_member(object, &name.name, expr.span),
             ExprKind::Index { object, indices } => {
                 let ot = self.infer(object);
+                self.require_value(object, &ot, "indexing");
                 for idx in indices {
                     self.infer(idx);
                 }
@@ -370,7 +671,40 @@ impl Checker {
 
     fn infer_binary(&mut self, op: BinOp, left: &Expr, right: &Expr, span: Span) -> Ty {
         let lt = self.infer(left);
+        // `and`/`or` check their right side with the left side's proof in
+        // force: `x != none and x > 0`, `x == none or x > 0`.
+        if matches!(op, BinOp::And | BinOp::Or) {
+            let (when_true, when_false) = self.facts(left);
+            let saved = self.scopes.clone();
+            self.narrow(if op == BinOp::And {
+                &when_true
+            } else {
+                &when_false
+            });
+            self.infer(right);
+            self.scopes = saved;
+            return Ty::Bool;
+        }
         let rt = self.infer(right);
+        match op {
+            BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
+                self.require_value(left, &lt, "a comparison");
+                self.require_value(right, &rt, "a comparison");
+            }
+            BinOp::In => self.require_value(right, &rt, "`in`"),
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => {
+                self.require_value(left, &lt, "arithmetic");
+                self.require_value(right, &rt, "arithmetic");
+            }
+            _ => {}
+        }
+        if op == BinOp::NullCoalesce {
+            return match lt {
+                Ty::Optional(inner) if !matches!(*inner, Ty::Unknown) => *inner,
+                Ty::Unknown | Ty::None | Ty::Optional(_) => rt,
+                other => other,
+            };
+        }
         match op {
             BinOp::Eq
             | BinOp::NotEq
@@ -435,6 +769,7 @@ impl Checker {
 
     fn infer_member(&mut self, object: &Expr, name: &str, _span: Span) -> Ty {
         let ot = self.infer(object);
+        self.require_value(object, &ot, "member access");
         if name == "grad" && matches!(ot, Ty::Tensor(_)) {
             return ot;
         }
@@ -453,6 +788,7 @@ impl Checker {
             ExprKind::Ident(name) => (name.clone(), None),
             ExprKind::Member { object, name } => {
                 let rt = self.infer(object);
+                self.require_value(object, &rt, "a method call");
                 (name.name.clone(), Some(rt))
             }
             _ => {
@@ -467,6 +803,9 @@ impl Checker {
         if receiver.is_none()
             && let ExprKind::Ident(name) = &callee.kind
         {
+            if let Some(ty) = self.lookup(name).map(|b| b.ty.clone()) {
+                self.require_value(callee, &ty, "this call");
+            }
             {
                 if self.lookup(name).is_none() {
                     let mut d = Diagnostic::error(format!("there is no `{name}` in scope"))
@@ -794,6 +1133,7 @@ impl Checker {
                         Binding {
                             ty: Ty::Function,
                             const_int: None,
+                            origin: None,
                         },
                     );
                 }
@@ -808,6 +1148,7 @@ impl Checker {
                         Binding {
                             ty: Ty::Function,
                             const_int: None,
+                            origin: None,
                         },
                     );
                 }
@@ -839,8 +1180,9 @@ impl Checker {
             self.scopes.last_mut()?.names.insert(
                 param.name.name.clone(),
                 Binding {
-                    ty: args.get(i).cloned().unwrap_or(Ty::Unknown),
+                    ty: args.get(i).cloned().unwrap_or(Ty::Unknown).across_call(),
                     const_int: None,
+                    origin: None,
                 },
             );
         }
@@ -848,7 +1190,12 @@ impl Checker {
         if let FnBody::Block(block) = &f.body {
             self.check_block(&block.stmts);
         }
-        let ret = self.returns.first().cloned().unwrap_or(Ty::Unknown);
+        let ret = self
+            .returns
+            .first()
+            .cloned()
+            .unwrap_or(Ty::Unknown)
+            .across_call();
         self.returns = outer_returns;
         self.scopes.pop();
         self.depth -= 1;
@@ -889,6 +1236,20 @@ fn levenshtein(a: &str, b: &str) -> usize {
         row = next;
     }
     row[b.len()]
+}
+
+/// Whether a block can never finish normally — its last statement leaves
+/// through `return`, `break` or `continue`, or is an `if` whose every branch
+/// does.
+fn ends_flow(stmts: &[Stmt]) -> bool {
+    match stmts.last().map(|s| &s.kind) {
+        Some(StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue) => true,
+        Some(StmtKind::If {
+            branches,
+            else_body: Some(else_body),
+        }) => branches.iter().all(|(_, b)| ends_flow(&b.stmts)) && ends_flow(&else_body.stmts),
+        _ => false,
+    }
 }
 
 fn collect_assignments(stmts: &[Stmt], out: &mut Vec<String>) {
@@ -1127,6 +1488,7 @@ fn fingerprint(ty: &Ty) -> String {
         Ty::Range => "range".into(),
         Ty::Object => "obj".into(),
         Ty::Function => "fn".into(),
+        Ty::Optional(inner) => format!("{}?", fingerprint(inner)),
         Ty::Tensor(axes) => format!(
             "tensor[{}]",
             axes.iter()

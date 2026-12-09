@@ -1,0 +1,14 @@
+---
+source: crates/galva-types/tests/checker.rs
+expression: "rendered.join(\"\\n\")"
+---
+error[E0110]: `lr` may be none here — check it before using it
+  --> train.gva:4:8
+    |
+  2 | lr = none
+    |      ---- none comes from here
+  4 | step = lr * 2
+    |        ^^ arithmetic needs a value
+    |
+ why: on at least one path to this line, `lr` is still none
+ fix: check it first with `if lr != none { … }`, or give a default with `lr ?? fallback`

@@ -87,6 +87,43 @@ a, b = pair()           // destructuring
   errors when a `const` is reassigned.
 - `none` is the only absence of value. A value that may be absent has an optional type
   (`text?`) and must be checked before use: `if name != none { … }` or `name ?? "default"`.
+  `x == none` and `x != none` work on every value. They are presence checks, never
+  elementwise tensor comparisons.
+
+### 4.1 `none` safety
+
+The type `T?` is inferred from the program's flow (ADR 0007). A variable is `T?` where
+`none` reaches it on one path and a `T` on another. Where branches meet, `T` and `none`
+merge into `T?`. A branch that ends in `return`, `break` or `continue` does not reach the
+merge. A loop body may run zero times.
+
+Checks narrow plain variables. In the branch where `x != none` is true, `x` is `T`. Where
+it is false, `x` is `none`. `x == none` works the other way round. `not` swaps the two
+cases. With `a and b`, `b` is checked with `a` true; with `a or b`, `b` is checked with
+`a` false. `x ?? d` is `T` when `x` is `T?`.
+
+```galva
+best = none
+for x in scores {
+  if best == none or x > best { best = x }   // `or` narrows: best is a number on the right
+}
+print(best ?? 0)
+
+fn first(xs) {
+  if len(xs) == 0 { return none }
+  return xs[0]
+}
+```
+
+Using a value that may be `none` is a compile error (E0110). A use is: an operand of
+`+ - * / % **` or of `< <= > >=`, a compound assignment, unary `-` and `not`, member
+access, indexing, calling, and the right side of `in` or a `for` list. Comparing with
+`==`/`!=`, `??`, assigning, passing as an argument, returning, storing, printing and
+interpolating are not uses.
+
+Only plain variables narrow. Members do not, because another reference can change them.
+Bind the member to a local to narrow it. Optional types do not cross function calls yet:
+when a call passes `none`, the parameter is unchecked inside the body.
 
 ## 5. Types
 
@@ -429,7 +466,6 @@ A built model executable exposes `generate`, `serve`, `train` and `inspect` subc
 Tracked here until decided by an ADR:
 
 1. Exact dynamic-axis naming for all data sources.
-2. Semantics of `every` outside loops with a step counter.
-3. Generics syntax for user-defined layers polymorphic over dtype.
-4. Error handling for I/O (result values vs. exceptions).
-5. Package manager and registry design.
+2. Generics syntax for user-defined layers polymorphic over dtype.
+3. Error handling for I/O (result values vs. exceptions).
+4. Package manager and registry design.
