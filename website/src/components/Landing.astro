@@ -241,6 +241,10 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
               <code><span class="t-p">$</span> {clone}</code>
               <button type="button" data-copy={clone} data-done={s.copied}>{s.copy}</button>
             </div>
+            <p class="platforms">
+              <span>linux</span><i>·</i><span>macOS</span><i>·</i><span>windows</span>
+              <em>{fr ? 'un seul outil natif, compilé depuis la source' : 'one native toolchain, built from source'}</em>
+            </p>
           </div>
           <div class="hero-visual">
             <canvas

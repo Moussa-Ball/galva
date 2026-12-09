@@ -34,6 +34,14 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
   const pulses: Pulse[] = [];
   const noise = Array.from({ length: 16 * 12 }, () => rnd());
 
+  // The network notices the visitor: nodes near the pointer wake up.
+  let mx = -9999, my = -9999, smx = -9999, smy = -9999;
+  canvas.addEventListener('pointermove', (e) => {
+    const r = canvas.getBoundingClientRect();
+    mx = e.clientX - r.left; my = e.clientY - r.top;
+  });
+  canvas.addEventListener('pointerleave', () => { mx = -9999; my = -9999; });
+
   const pos = (l: number, i: number) => {
     const x0 = W * 0.06, x1 = W * 0.47;
     const x = x0 + ((x1 - x0) * l) / (layers.length - 1);
@@ -130,6 +138,9 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
       c.fillStyle = `rgba(255,255,255,${s.v})`; c.beginPath(); c.arc(x, y, 1.3, 0, Math.PI * 2); c.fill();
     }
 
+    smx += (mx - smx) * Math.min(1, dt * 7);
+    smy += (my - smy) * Math.min(1, dt * 7);
+
     // Nodes
     for (let l = 0; l < layers.length; l++) {
       for (let i = 0; i < layers[l]; i++) {
@@ -138,6 +149,8 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
         const on = isOut && i === m;
         let a = act[l][i];
         if (on) a = Math.max(a, 0.55 + 0.45 * Math.sin(time * 4) ** 2);
+        const near = Math.max(0, 1 - Math.hypot(x - smx, y - smy) / 110);
+        if (near > 0) a = Math.max(a, near * 0.85);
         act[l][i] = Math.max(0, act[l][i] - dt * 2.4);
         const r = (isOut ? 7 : 4.6) * (W < 560 ? 0.75 : 1);
         if (a > 0.05) {
