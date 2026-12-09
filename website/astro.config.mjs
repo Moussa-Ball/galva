@@ -67,6 +67,11 @@ export default defineConfig({
               slug: 'language/named-axes',
             },
             {
+              label: 'Functions and closures',
+              translations: { fr: 'Fonctions et closures' },
+              slug: 'language/functions-and-closures',
+            },
+            {
               label: 'Layers and models',
               translations: { fr: 'Couches et modèles' },
               slug: 'language/layers-and-models',
