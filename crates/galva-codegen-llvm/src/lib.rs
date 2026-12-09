@@ -382,6 +382,9 @@ struct Compiler<'ctx> {
         inkwell::basic_block::BasicBlock<'ctx>,
         usize,
     )>,
+    /// Compile-time stack of the hidden iteration-counter slots, innermost
+    /// loop last — `every N steps` compiles against the nearest one (ADR 0006).
+    loop_counters: Vec<inkwell::values::PointerValue<'ctx>>,
 }
 
 impl<'ctx> Compiler<'ctx> {
@@ -410,6 +413,7 @@ impl<'ctx> Compiler<'ctx> {
             layer_ctx: None,
             scopes: Vec::new(),
             loop_stack: Vec::new(),
+            loop_counters: Vec::new(),
         }
     }
 
@@ -1565,6 +1569,12 @@ impl<'ctx> Compiler<'ctx> {
                 let cond_block = self.context.append_basic_block(function, "while_cond");
                 let body_block = self.context.append_basic_block(function, "while_body");
                 let after_block = self.context.append_basic_block(function, "while_after");
+                // The hidden iteration counter of ADR 0006, zeroed once on
+                // the entry path — never inside the loop itself.
+                let counter_slot = self.temp_alloca("every_counter", ScalarTy::Int);
+                self.builder
+                    .build_store(counter_slot, self.i64().const_int(0, false))
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
                 self.builder
                     .build_unconditional_branch(cond_block)
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
@@ -1577,15 +1587,79 @@ impl<'ctx> Compiler<'ctx> {
                     .build_conditional_branch(bit, body_block, after_block)
                     .map_err(|e| CompileError(format!("builder error: {e}")))?;
 
+                let inc_block = self.context.append_basic_block(function, "while_inc");
                 self.builder.position_at_end(body_block);
                 let depth = self.scopes.len();
-                self.loop_stack.push((after_block, cond_block, depth));
+                self.loop_stack.push((after_block, inc_block, depth));
+                self.loop_counters.push(counter_slot);
                 self.begin_scope();
                 self.block(body)?;
                 self.end_scope()?;
                 self.loop_stack.pop();
-                self.jump_unless_terminated(cond_block)?;
+                self.loop_counters.pop();
+                self.jump_unless_terminated(inc_block)?;
+                self.builder.position_at_end(inc_block);
+                let count_loaded = self
+                    .builder
+                    .build_load(self.i64(), counter_slot, "everycount")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .into_int_value();
+                let count_next = self
+                    .builder
+                    .build_int_add(count_loaded, self.i64().const_int(1, false), "everynext")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.builder
+                    .build_store(counter_slot, count_next)
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.builder
+                    .build_unconditional_branch(cond_block)
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
                 self.builder.position_at_end(after_block);
+                Ok(())
+            }
+            StmtKind::Every { period, body, .. } => {
+                // ADR 0006: exactly `if counter % N == 0 { body }` against the
+                // nearest enclosing loop's hidden counter — a compile error
+                // outside loops, where the oracle can only fail at runtime.
+                let Some(counter_slot) = self.loop_counters.last().copied() else {
+                    return err("`every` needs an enclosing loop — there is no step counter here");
+                };
+                let period_v = self.expr(period)?;
+                let n = self.as_int(period_v)?;
+                let count = self
+                    .builder
+                    .build_load(self.i64(), counter_slot, "everycount")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .into_int_value();
+                let rem = self
+                    .builder
+                    .build_int_signed_rem(count, n, "everyrem")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let fires = self
+                    .builder
+                    .build_int_compare(
+                        IntPredicate::EQ,
+                        rem,
+                        self.i64().const_int(0, false),
+                        "everyfires",
+                    )
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let function = self
+                    .builder
+                    .get_insert_block()
+                    .and_then(|b| b.get_parent())
+                    .expect("inside a function");
+                let then_block = self.context.append_basic_block(function, "every_then");
+                let merge = self.context.append_basic_block(function, "every_merge");
+                self.builder
+                    .build_conditional_branch(fires, then_block, merge)
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                self.builder.position_at_end(then_block);
+                self.begin_scope();
+                self.block(body)?;
+                self.end_scope()?;
+                self.jump_unless_terminated(merge)?;
+                self.builder.position_at_end(merge);
                 Ok(())
             }
             other => err(format!(
@@ -5652,6 +5726,13 @@ impl<'ctx> Compiler<'ctx> {
         self.builder
             .build_store(slot, start_v)
             .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        // The hidden iteration counter of ADR 0006 — a plain integer slot
+        // invisible to user code, incremented on the back-edge like the
+        // oracle's counter.
+        let counter_slot = self.temp_alloca("every_counter", ScalarTy::Int);
+        self.builder
+            .build_store(counter_slot, self.i64().const_int(0, false))
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
 
         let cond_block = self.context.append_basic_block(function, "for_cond");
         let body_block = self.context.append_basic_block(function, "for_body");
@@ -5682,13 +5763,28 @@ impl<'ctx> Compiler<'ctx> {
         self.builder.position_at_end(body_block);
         let depth = self.scopes.len();
         self.loop_stack.push((after_block, inc_block, depth));
+        self.loop_counters.push(counter_slot);
         self.begin_scope();
         self.block(body)?;
         self.end_scope()?;
         self.loop_stack.pop();
+        self.loop_counters.pop();
         self.jump_unless_terminated(inc_block)?;
 
         self.builder.position_at_end(inc_block);
+        // Iteration count first — completed iterations, exactly the oracle.
+        let count_loaded = self
+            .builder
+            .build_load(self.i64(), counter_slot, "everycount")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_int_value();
+        let count_next = self
+            .builder
+            .build_int_add(count_loaded, self.i64().const_int(1, false), "everynext")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.builder
+            .build_store(counter_slot, count_next)
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
         let loaded = self.load(var)?;
         let current = self.as_int(loaded)?;
         let next = self
@@ -5861,10 +5957,15 @@ impl<'ctx> Compiler<'ctx> {
         let inc_block = self.context.append_basic_block(function, "forl_inc");
         let depth = self.scopes.len();
         self.loop_stack.push((after_block, inc_block, depth));
+        // The element index counts iterations exactly as ADR 0006 requires —
+        // zeroed before the loop, incremented once on the back-edge — so it
+        // serves as the every-counter directly, no hidden slot needed.
+        self.loop_counters.push(idx_slot);
         self.begin_scope();
         self.block(body)?;
         self.end_scope()?;
         self.loop_stack.pop();
+        self.loop_counters.pop();
         self.jump_unless_terminated(inc_block)?;
 
         self.builder.position_at_end(inc_block);

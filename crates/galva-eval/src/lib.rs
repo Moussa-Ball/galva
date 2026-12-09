@@ -263,6 +263,9 @@ pub struct Interpreter {
     /// True while layer members evaluate — `repeat` reads as the chain
     /// constructor there, not the plain loop.
     building_layer_members: bool,
+    /// Implicit iteration counters of the enclosing loops, innermost last —
+    /// `every N steps` reads the nearest one (ADR 0006).
+    loop_counters: Vec<usize>,
 }
 
 impl Default for Interpreter {
@@ -279,6 +282,7 @@ impl Interpreter {
             modules: std::collections::HashMap::new(),
             loading: Vec::new(),
             building_layer_members: false,
+            loop_counters: Vec::new(),
         }
     }
 
@@ -578,7 +582,36 @@ impl Interpreter {
             StmtKind::Parallel { .. } => Err(self.unsupported(stmt.span, "`parallel`")),
             StmtKind::When { .. } => Err(self.unsupported(stmt.span, "`when`")),
             StmtKind::EachStep { .. } => Err(self.unsupported(stmt.span, "`each step`")),
-            StmtKind::Every { .. } => Err(self.unsupported(stmt.span, "`every`")),
+            StmtKind::Every { period, body, .. } => {
+                // ADR 0006: exactly `if counter % N == 0 { body }` against the
+                // nearest enclosing loop's implicit counter.
+                let Some(counter) = self.loop_counters.last().copied() else {
+                    return Err(RuntimeError::new(
+                        stmt.span,
+                        "`every` needs an enclosing loop — there is no step counter here",
+                    ));
+                };
+                let period_value = self.expr(period, env)?;
+                let Value::Int(n) = period_value else {
+                    return Err(RuntimeError::new(
+                        period.span,
+                        format!(
+                            "`every` needs a whole number, found {}",
+                            period_value.type_name()
+                        ),
+                    ));
+                };
+                if n <= 0 {
+                    return Err(RuntimeError::new(
+                        period.span,
+                        "`every` needs a positive period — `every 100 steps`",
+                    ));
+                }
+                if counter % (n as usize) == 0 {
+                    return self.block(body, env);
+                }
+                Ok(Flow::Normal(Value::None))
+            }
             StmtKind::Assign { targets, op, value } => {
                 let value = self.expr(value, env)?;
                 self.assign(targets, *op, value, env, stmt.span)?;
@@ -599,18 +632,33 @@ impl Interpreter {
                 Ok(Flow::Normal(Value::None))
             }
             StmtKind::While { cond, body } => {
+                // One implicit counter per loop, pushed once, popped once —
+                // break falls through to the single pop, return/error pop early.
+                self.loop_counters.push(0);
                 while self.expr(cond, env)?.truthy(cond.span)? {
-                    match self.block(body, env)? {
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                    match self.block(body, env) {
+                        Err(e) => {
+                            self.loop_counters.pop();
+                            return Err(e);
+                        }
+                        Ok(Flow::Break) => break,
+                        Ok(Flow::Return(v)) => {
+                            self.loop_counters.pop();
+                            return Ok(Flow::Return(v));
+                        }
                         _ => {}
                     }
+                    if let Some(top) = self.loop_counters.last_mut() {
+                        *top += 1;
+                    }
                 }
+                self.loop_counters.pop();
                 Ok(Flow::Normal(Value::None))
             }
             StmtKind::For { vars, iter, body } => {
                 let iterated = self.expr(iter, env)?;
                 let items = self.iterate(&iterated, iter.span)?;
+                self.loop_counters.push(0);
                 for item in items {
                     match vars.len() {
                         1 => assign(env, &vars[0].name, item),
@@ -635,12 +683,23 @@ impl Interpreter {
                             ));
                         }
                     }
-                    match self.block(body, env)? {
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                    match self.block(body, env) {
+                        Err(e) => {
+                            self.loop_counters.pop();
+                            return Err(e);
+                        }
+                        Ok(Flow::Break) => break,
+                        Ok(Flow::Return(v)) => {
+                            self.loop_counters.pop();
+                            return Ok(Flow::Return(v));
+                        }
                         _ => {}
                     }
+                    if let Some(top) = self.loop_counters.last_mut() {
+                        *top += 1;
+                    }
                 }
+                self.loop_counters.pop();
                 Ok(Flow::Normal(Value::None))
             }
             StmtKind::Return(value) => {
@@ -1083,16 +1142,28 @@ impl Interpreter {
                         format!("`repeat` needs a whole number, found {}", count.type_name()),
                     ));
                 };
+                self.loop_counters.push(0);
                 for i in 0..n {
                     if let Some(var) = var {
                         assign(env, &var.name, Value::Int(i));
                     }
-                    match self.block(body, env)? {
-                        Flow::Break => break,
-                        Flow::Return(v) => return Ok(v),
+                    match self.block(body, env) {
+                        Err(e) => {
+                            self.loop_counters.pop();
+                            return Err(e);
+                        }
+                        Ok(Flow::Break) => break,
+                        Ok(Flow::Return(v)) => {
+                            self.loop_counters.pop();
+                            return Ok(v);
+                        }
                         _ => {}
                     }
+                    if let Some(top) = self.loop_counters.last_mut() {
+                        *top += 1;
+                    }
                 }
+                self.loop_counters.pop();
                 Ok(Value::None)
             }
         }

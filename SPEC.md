@@ -268,7 +268,13 @@ for batch, step in data {
 
 - Differentiation is reverse-mode, performed by the compiler on the IR.
 - `grad(f, wrt: params)` exposes gradients directly for custom algorithms.
-- `every N steps { … }` is valid inside a loop that provides a step counter.
+- `every N steps { … }` runs its body when the enclosing loop's iteration counter
+  satisfies `counter % N == 0`. Every `for`, `while` and `repeat` loop counts its
+  iterations from 0 — the counter is implicit, never a variable. The body therefore
+  fires on the first iteration and every N iterations after. The period is an ordinary
+  expression evaluated at each check, `steps` is optional, and outside any loop the
+  statement is an error. The exact desugaring is `if counter % N == 0 { body }` —
+  see ADR 0006.
 
 ### The manual loop — implemented today
 

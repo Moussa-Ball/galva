@@ -6,6 +6,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — `every N steps` in both engines (ADR 0006)
+
+- The training-loop cadence sugar is exactly defined and implemented:
+  every loop carries an implicit iteration counter starting at 0, and
+  `every N steps { body }` is precisely `if counter % N == 0 { body }` —
+  the body fires on the first iteration and every N after, scoped to the
+  nearest enclosing loop. Outside any loop the compiled backend rejects it
+  at compile time; the oracle reports it at runtime. Byte-exact in `for`
+  range loops, list loops, `while` loops and nested loops.
+
 ### Fixed — compound assignment silently dropped its operator
 
 - `x += 1` compiled as `x = 1` in the native backend — the compound

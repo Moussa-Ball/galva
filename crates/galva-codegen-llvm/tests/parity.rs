@@ -899,3 +899,32 @@ fn compound_assignment_float_accumulation_byte_exact() {
         "150\n",
     );
 }
+
+#[test]
+fn every_steps_fires_on_cadence_byte_exact() {
+    // ADR 0006: the body fires on the first iteration and every N after —
+    // the initial-loss print a training loop always wants.
+    assert_output(
+        "every-cadence",
+        "for i in 0..10 {\n  every 3 steps { print(i) }\n}\n",
+        "0\n3\n6\n9\n",
+    );
+}
+
+#[test]
+fn every_steps_in_while_and_list_loops_byte_exact() {
+    assert_output(
+        "every-loop-shapes",
+        "w = 0\nwhile w < 7 {\n  every 2 steps { print(w) }\n  w += 1\n}\nitems = [10, 20, 30]\nfor x in items {\n  every 2 steps { print(x) }\n}\n",
+        "0\n2\n4\n6\n10\n30\n",
+    );
+}
+
+#[test]
+fn every_steps_nearest_enclosing_loop_byte_exact() {
+    assert_output(
+        "every-nested",
+        "for outer in 0..2 {\n  for inner in 0..6 {\n    every 4 steps { print(inner) }\n  }\n}\n",
+        "0\n4\n0\n4\n",
+    );
+}

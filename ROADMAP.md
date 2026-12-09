@@ -182,9 +182,12 @@ each validated by parity against the interpreter:
     by probing: compound assignment (`+= -= *= /=`) compiled as plain
     assignment, silently discarding the operator — fixed by desugaring
     exactly like the oracle, with regression tests.
-12. Next measured gaps, in order: `every N steps` and `when` parse but no
-    engine implements them yet; objects as layer members; the high-level
-    `use galva` API (M8). Done since the audit: object literals,
+12. `every N steps` compiles — **done** (ADR 0006): the exact desugaring
+    `if counter % N == 0 { body }` in both engines, an implicit counter per
+    loop starting at 0 so the first iteration fires, nearest-enclosing-loop
+    scoping, compile-time error outside loops in the compiled backend.
+    Next measured gaps, in order: `when` (M7 event sugar); objects as layer
+    members; the high-level `use galva` API (M8). Done since the audit: object literals,
    nested lists depth-two (self-describing runtime lists — the element tag
    is adopted at first push, drops recurse; memory-flat under stress),
    printing whole lists byte-exact, tensor comparisons in both engines
