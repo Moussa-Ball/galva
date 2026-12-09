@@ -25,6 +25,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   volt highlights, an empty state with suggested pages and keyboard hints),
   sidebar, table of contents, tables, asides, pagination. The landing hero
   fills the first screen, with a scroll cue to the product shot.
+- Hero motion: a canvas network learns (signals propagate, weights converge,
+  a loss curve falls), then its active output generates text, an image
+  denoising out of noise, a waveform and a video in turn. No dependency,
+  paused off-screen, a single still frame under `prefers-reduced-motion`.
 - Galva syntax highlighting in the docs: a TextMate grammar shared with the
   VS Code extension (`editors/vscode/syntaxes/galva.tmLanguage.json`) and a
   matching `galva-ink` code theme; the 32 `galva` code blocks were plain text.

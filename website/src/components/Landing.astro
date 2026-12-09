@@ -224,8 +224,6 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
             <h1>
               {s.titleA} <em>{s.titleEm}</em> {s.titleB}
             </h1>
-          </div>
-          <div class="hero-side">
             <p class="lede">{s.sub}</p>
             <div class="ctas">
               <a class="btn btn-light" href={docs}>
@@ -242,8 +240,15 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
               <button type="button" data-copy={clone} data-done={s.copied}>{s.copy}</button>
             </div>
           </div>
+          <div class="hero-visual">
+            <canvas
+              class="net"
+              aria-hidden="true"
+              data-labels={JSON.stringify(s.modes)}
+              data-words={JSON.stringify(s.genWords)}
+            ></canvas>
+          </div>
         </div>
-
         <a class="scroll-cue" href="#shot" aria-label={fr ? 'Voir le code' : 'See the code'}><span></span></a>
         </div>
 
@@ -463,6 +468,9 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
     </footer>
 
     <script>
+      import { mountNeuralHero } from '../scripts/neural-hero';
+      const net = document.querySelector<HTMLCanvasElement>('canvas.net');
+      if (net) mountNeuralHero(net, JSON.parse(net.dataset.labels ?? '{}'), JSON.parse(net.dataset.words ?? '[]'));
       for (const b of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
         b.addEventListener('click', async () => {
           await navigator.clipboard.writeText(b.dataset.copy ?? '');

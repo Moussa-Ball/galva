@@ -115,7 +115,7 @@ a { color: inherit; text-decoration: none; }
 .btn-ghost:hover { border-color: rgba(255, 255, 255, 0.28); background: rgba(255, 255, 255, 0.05); }
 
 /* ---------- Hero ---------- */
-.hero { position: relative; overflow: hidden; }
+.hero { position: relative; overflow: hidden; padding-bottom: 40px; }
 .hero-stage {
   position: relative;
   min-height: calc(100svh - 61px);
@@ -183,10 +183,22 @@ a { color: inherit; text-decoration: none; }
 .hero-grid {
   position: relative;
   display: grid;
-  grid-template-columns: 1.35fr 1fr;
-  gap: 64px;
-  align-items: end;
+  grid-template-columns: 1fr 1.08fr;
+  gap: 48px;
+  align-items: center;
 }
+.hero-visual { position: relative; }
+.hero-visual::before {
+  content: '';
+  position: absolute;
+  inset: 8% 4%;
+  background: radial-gradient(closest-side, rgba(212, 255, 63, 0.08), transparent);
+  filter: blur(20px);
+  pointer-events: none;
+}
+.net { position: relative; display: block; width: 100%; aspect-ratio: 1.12; }
+@media (max-width: 960px) { .net { aspect-ratio: 1.25; } }
+@media (max-width: 560px) { .net { aspect-ratio: 1.05; } }
 @media (max-width: 960px) { .hero-grid { grid-template-columns: 1fr; gap: 32px; } }
 .hero-grid > *, .split > *, .engines > * { min-width: 0; }
 
@@ -203,7 +215,7 @@ a { color: inherit; text-decoration: none; }
 }
 .hero h1 {
   margin: 0;
-  font-size: clamp(46px, 8.4vw, 116px);
+  font-size: clamp(46px, 6.6vw, 100px);
   line-height: 0.93;
   letter-spacing: -0.058em;
   font-weight: 600;

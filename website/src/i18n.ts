@@ -21,6 +21,8 @@ export interface LandingStrings {
   copied: string;
   chipChecked: string;
   chipExact: string;
+  modes: { text: string; image: string; audio: string; video: string };
+  genWords: string[];
   proof: { value: string; label: string }[];
   proofNote: string;
   axes: { kicker: string; title: string; body: string; points: { title: string; body: string }[] };
@@ -82,6 +84,8 @@ export const en: LandingStrings = {
   copied: 'Copied',
   chipChecked: 'Checked before it runs',
   chipExact: 'Native = interpreter, byte for byte',
+  modes: { text: 'text', image: 'image', audio: 'audio', video: 'video' },
+  genWords: ['every', 'axis', 'has', 'a', 'name,', 'every', 'shape', 'is', 'checked', 'before', 'it', 'runs.'],
   proof: [
     { value: '310×', label: 'faster recursion, native binary vs interpreter' },
     { value: '95.88%', label: 'MNIST test accuracy, model written in Galva' },
@@ -199,6 +203,8 @@ export const fr: LandingStrings = {
   copied: 'Copié',
   chipChecked: 'Vérifié avant d’être exécuté',
   chipExact: 'Natif = interpréteur, octet pour octet',
+  modes: { text: 'texte', image: 'image', audio: 'son', video: 'vidéo' },
+  genWords: ['chaque', 'axe', 'a', 'un', 'nom,', 'chaque', 'forme', 'est', 'vérifiée', 'avant', 'de', 'tourner.'],
   proof: [
     { value: '310×', label: 'plus rapide en récursion, binaire natif contre interpréteur' },
     { value: '95,88\u00a0%', label: 'de précision MNIST en test, modèle écrit en Galva' },
