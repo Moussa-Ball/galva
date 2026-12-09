@@ -410,3 +410,36 @@ body:has(.academy-hero) h1#_top {
   max-width: 46rem;
   margin: 0 auto 1.2rem;
 }
+
+/* ── fine scrollbars, everywhere ─────────────────────── */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.11);
+  border-radius: 99px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 255, 63, 0.4);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner { background: transparent; }
+:root[data-theme='light'] {
+  scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
+}
+:root[data-theme='light'] ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.16);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+:root[data-theme='light'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(107, 143, 0, 0.45);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}

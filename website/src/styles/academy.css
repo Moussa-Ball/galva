@@ -80,11 +80,33 @@ body {
   color: var(--faint);
 }
 
+
+/* ── fine scrollbars, everywhere ─────────────────────── */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.13) transparent;
+}
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 99px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  transition: background 200ms;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 255, 63, 0.32);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner { background: transparent; }
+
 /* ── shell ───────────────────────────────────────────── */
 .shell {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
-  max-width: 1280px;
+  max-width: 1360px;
   margin: 0 auto;
   padding-top: 56px;
   min-height: 100vh;
@@ -162,8 +184,9 @@ body {
 .lessons li.on a { color: var(--paper); font-weight: 500; }
 
 /* ── the stage ───────────────────────────────────────── */
-.stage { padding: 48px 56px 120px; min-width: 0; }
-.measure { max-width: 680px; }
+.stage { padding: 48px 44px 120px; min-width: 0; }
+.measure { max-width: 960px; }
+.measure > p, .measure > ul, .measure > ol, .measure > blockquote { max-width: 700px; }
 
 /* lesson chrome */
 .chapter {
@@ -400,14 +423,14 @@ h1.lesson-title em {
 }
 .cw-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   min-height: 200px;
 }
 .cw-pane {
   border-right: 1px solid var(--line-soft);
   padding: 14px 0;
   font-family: var(--mono);
-  font-size: 12.8px;
+  font-size: 12px;
   line-height: 1.9;
   overflow-x: auto;
   align-content: start;
@@ -415,7 +438,7 @@ h1.lesson-title em {
 }
 .cw-line {
   display: flex;
-  padding: 0 14px 0 0;
+  padding: 0 10px 0 0;
   white-space: pre;
   cursor: pointer;
   opacity: 0.52;
@@ -429,10 +452,10 @@ h1.lesson-title em {
   border-left-color: var(--volt);
 }
 .cw-no {
-  width: 34px;
+  width: 30px;
   flex-shrink: 0;
   text-align: right;
-  padding-right: 14px;
+  padding-right: 10px;
   color: var(--faint);
   user-select: none;
   font-size: 11px;
