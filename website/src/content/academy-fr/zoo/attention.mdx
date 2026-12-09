@@ -1,0 +1,143 @@
+---
+title: 'L’attention : le projecteur'
+description: Le mécanisme au cœur du transformer — les mots qui se consultent, disséqués ligne par ligne depuis la vraie bibliothèque standard de Galva.
+part: 3
+order: 5
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+import AttentionWeave from '../../../components/academy/AttentionWeave.astro';
+
+## Le problème : les mots ne veulent rien dire seuls
+
+Lisez cette phrase :
+
+*L’animal n’a pas traversé la rue car il était trop fatigué.*
+
+À quoi renvoie **il** ? À l’animal, évidemment — la fatigue appartient aux créatures. Maintenant changez un mot : *car il était trop **large***. Soudain, **il** désigne la rue. Le sens d’un mot n’est pas dans le mot — il est dans ses *relations* avec tout ce qui l’entoure.
+
+Pendant des décennies, les machines lisaient les phrases de gauche à droite, un mot à la fois, la mémoire s’effritant en chemin — quand « il » arrivait, l’animal n’était plus qu’un flou lointain. L’attention, inventée en 2014–2017, a remplacé cela par quelque chose de plus humain : **laisser chaque mot consulter chaque autre mot, directement, avec un sens appris de ce qui compte.**
+
+## Regardez la consultation
+
+Avant les mathématiques, voici à quoi l’attention *ressemble*. Chaque mot prend la parole à tour de rôle et écoute les autres — plus le fil est épais, plus il écoute fort. Observez « il » :
+
+<AttentionWeave lang="fr" />
+
+Les poids ici sont choisis à la main pour enseigner — mais c’est exactement la forme de ce qu’un transformer entraîné calcule : « il » écoute surtout *animal*, un peu *rue*, presque pas le reste. La machine a résolu le pronom. Personne ne lui a dit ce qu’est un pronom.
+
+## Le mécanisme en trois mouvements
+
+Chaque mot porte ses coordonnées — son plongement. Maintenant :
+
+1. **Requête, clé, valeur.** Chaque mot est transformé de trois façons, produisant trois vecteurs : une *requête* (« que cherche-je ? »), une *clé* (« que contiens-je ? »), et une *valeur* (« qu’ai-je à dire si on me demande ? »). Trois produits scalaires appris — des machines que vous connaissez déjà.
+2. **Résonance.** La requête de chaque mot est multipliée scalairement avec la clé de chaque autre mot. Le produit scalaire — l’atome — mesure la résonance : à quel point cette clé correspond à cette requête. Résonance élevée : ces mots comptent l’un pour l’autre.
+3. **Mélange.** Chaque mot absorbe un mélange des *valeurs* des autres, pondéré par la résonance. « Il » absorbe surtout la valeur de l’animal, peu celle de la rue. Le sens coule le long des lignes de pertinence.
+
+## La vraie chose, disséquée
+
+Et voici le miracle de cette académie : **vous pouvez lire la vraie implémentation maintenant**, parce que la bibliothèque standard de Galva est écrite en Galva — pas de framework caché, pas de runtime étranger. Voici `causalAttention` depuis `std/nn.gva`, la fonction exacte avec laquelle le petit GPT s’entraîne, en production aujourd’hui. Chaque ligne expliquée :
+
+<CodeWalk
+  lang="fr"
+  file="std/nn.gva — causalAttention"
+  code={`export fn causalAttention(x, wq, wk, wv, wo, heads, headDim, tokens) {
+  h = rmsNorm(x)
+  hIn = h.rename(dim, dimIn)
+  q = hIn.dot(wq, over: [dimIn]).split(dim, into: [heads, headDim])
+  k = hIn.dot(wk, over: [dimIn]).split(dim, into: [heads, headDim])
+  v = hIn.dot(wv, over: [dimIn]).split(dim, into: [heads, headDim])
+  k = k.rename(tokens, keys)
+  v = v.rename(tokens, keys)
+  scores = q.dot(k, over: [headDim]) / (headDim ** 0.5)
+  scores = scores + causalMask(tokens)
+  attn = softmax(scores, over: keys)
+  out = attn.dot(v, over: [keys])
+  return out.dot(wo, over: [heads, headDim])
+}`}
+  steps={[
+    {
+      lines: [1],
+      title: 'La signature — chaque cadran passé au grand jour',
+      body: `<p><code>x</code> est la phrase en coordonnées : une ligne par token, forme <code>tokens × dim</code>. Viennent ensuite quatre matrices de poids — <code>wq</code>, <code>wk</code>, <code>wv</code> pour les requêtes, clés et valeurs, <code>wo</code> pour la sortie — et la géométrie des têtes : combien, et quelle largeur chacune. Remarquez ce qui manque : rien. Pas d’état caché, pas de mémoire globale. L’attention est une fonction pure de ce que vous voyez ici.</p>`,
+      inside: `<p>Dans d’autres frameworks cette machinerie se cache dans un objet <code>Attention</code> boîte noire. En Galva c’est du code ordinaire que vous pouvez lire, copier et modifier — la promesse de puissance progressive du langage rendue réelle.</p>`,
+    },
+    {
+      lines: [2],
+      title: 'Normaliser d’abord — garder les nombres sains',
+      body: `<p>Avant tout, l’entrée est ramenée à une magnitude standard : <code>rmsNorm</code> divise chaque token par la racine carrée moyenne de ses coordonnées. Sans cela, les valeurs explosent ou s’évanouissent en traversant des dizaines de couches. C’est un bouton de volume, pas de l’intelligence — mais sans lui, les empilages profonds ne peuvent pas s’entraîner du tout.</p>`,
+    },
+    {
+      lines: [3],
+      title: 'Une copie renommée — l’honnêteté de Galva sur les axes',
+      body: `<p>Les projections qui vont arriver sont des produits scalaires, et les produits scalaires contractent un axe partagé. Ici l’axe consommé doit s’appeler <code>dimIn</code> — parce qu’un tenseur ne peut pas porter deux axes tous deux nommés <code>dim</code>. L’entrée reçoit donc d’abord une copie renommée. Une ligne, et c’est toute la raison pour laquelle les axes de Galva sont des noms plutôt que des positions : la machine refuse de vous laisser confondre une dimension avec une autre.</p>`,
+    },
+    {
+      lines: [4],
+      title: 'Les requêtes naissent',
+      body: `<p><code>hIn.dot(wq, over: [dimIn])</code> — chaque token, multiplié par la matrice des requêtes. Chaque token pose sa question : <em>que cherche-je ?</em> Puis <code>split(dim, into: [heads, headDim])</code> — le large vecteur de requête est divisé en plusieurs plus courts, les <strong>têtes</strong>. Chaque tête écoutera un type de relation différent : l’une la grammaire, l’autre la position, l’autre le sens — une spécialisation que personne ne programme, découverte par l’entraînement.</p>`,
+      inside: `<p>Regardez les axes tenir la comptabilité : <code>dimIn</code> meurt dans la contraction, <code>dim</code> naît, puis se divise en <code>heads × headDim</code>. Le tenseur porte maintenant la forme <code>tokens × heads × headDim</code> — et si une ligne ci-dessous maltraitait ces noms, le programme ne compilerait même pas.</p>`,
+    },
+    {
+      lines: [5, 6],
+      title: 'Clés et valeurs — même machine, autres cadrans',
+      body: `<p>Deux produits scalaires de plus avec deux autres matrices apprises. Les <strong>clés</strong> sont ce que chaque mot annonce : <em>ce que je contiens</em>. Les <strong>valeurs</strong> sont ce que chaque mot transmettra vraiment si on le consulte : <em>ce que j’ai à dire</em>. Même forme que les requêtes, même division en têtes.</p>`,
+    },
+    {
+      lines: [7, 8],
+      title: 'tokens devient keys — le pivot de la causalité',
+      body: `<p>Les tenseurs de clés et de valeurs renomment leur axe de séquence de <code>tokens</code> en <code>keys</code>. Ce sont les mêmes positions, les mêmes mots — mais un <em>rôle différent</em>. Le côté requête demande depuis la position <code>tokens</code> ; le côté clé répond depuis la position <code>keys</code>. Deux noms pour la longueur de séquence sont ce qui permet à chaque position de se comparer à chaque position sans confusion.</p>`,
+      inside: `<p>C’est le design le plus profond de l’algèbre de tenseurs de Galva : le sens vit dans les noms d’axes, donc les rôles doivent être renommés explicitement. La position 3-en-tant-que-demandeur et la position 3-en-tant-que-consulté ne peuvent jamais être fusionnées silencieusement — la machine force la distinction que vous voulez dire.</p>`,
+    },
+    {
+      lines: [9],
+      title: 'La résonance — l’atome de l’IA, à pleine puissance',
+      body: `<p><code>q.dot(k, over: [headDim])</code> — chaque requête contre chaque clé, le produit scalaire que vous avez appris dans la partie 1, calculant maintenant la pertinence de chaque mot pour chaque mot dans chaque tête à la fois. Il en sort une grille carrée de scores : forme <code>tokens × keys</code> par tête. La division par <code>headDim ** 0.5</code> est la mise à l’échelle de l’article original — sans elle, les grandes dimensions poussent softmax dans des régions où les gradients meurent.</p>`,
+      inside: `<p>Cette seule ligne est la raison pour laquelle l’attention a remplacé la récurrence. La comparaison de toutes les paires de mots se fait en une seule opération de tenseur — parallélisme total. Il n’y a pas de chaîne séquentielle, pas de mémoire qui s’effrite : la distance entre deux mots est toujours exactement d’un saut.</p>`,
+    },
+    {
+      lines: [10],
+      title: 'Le masque causal — le vœu de silence sur le futur',
+      body: `<p><code>causalMask(tokens)</code> ajoute moins l’infini à chaque score qui pointe <em>vers l’avant</em> dans le temps. Quand la position 3 consulte la phrase, les positions 4, 5, 6… n’existent tout simplement pas pour elle. Après softmax, ces scores deviennent exactement zéro.</p>`,
+      inside: `<p>Pourquoi ? Parce que cette machine sera entraînée à prédire le mot suivant — et une machine autorisée à regarder le futur n’apprend rien d’autre que la triche. Le masque est la différence entre un élève et un plagiaire. Chaque modèle de type GPT vivant le porte. (« Causal » : les effets ne peuvent couler que depuis le passé.)</p>`,
+    },
+    {
+      lines: [11],
+      title: 'softmax — les scores deviennent un budget d’écoute',
+      body: `<p>Sur l’axe <code>keys</code>, les scores deviennent des probabilités : chaque token distribue maintenant exactement 100 % de son attention sur les mots qu’il peut consulter. Les fils que vous avez regardés dans l’animation — leur épaisseur est ces nombres. Surtout un fil lourd, quelques fins, des milliers de zéros.</p>`,
+    },
+    {
+      lines: [12],
+      title: 'Le mélange — le sens coule vraiment',
+      body: `<p><code>attn.dot(v, over: [keys])</code> — chaque token absorbe le mélange des valeurs, pondéré par le budget d’attention. L’axe <code>keys</code> disparaît dans la contraction : la consultation est terminée, et ce qui reste est chaque token enrichi de ce qu’il a entendu. « Il » porte maintenant, dans ses propres coordonnées, l’essentiel de ce que « animal » avait à dire.</p>`,
+    },
+    {
+      lines: [13],
+      title: 'La projection de sortie — les têtes fusionnent leurs trouvailles',
+      body: `<p>Un dernier produit scalaire fusionne les têtes en un seul vecteur par token. Chaque tête a entendu quelque chose de différent — grammaire, position, sens — et <code>wo</code> est le mélangeur appris qui combine ces rapports. La fonction le retourne, et l’appelant l’ajoutera à l’entrée originale : la connexion résiduelle, délibérément laissée visible en Galva plutôt que cachée dans la couche.</p>`,
+      inside: `<p>Comptez ce que vous venez de lire : sept produits scalaires, un softmax, un masque. C’est le mécanisme entier derrière chaque grand modèle de langue sur Terre — répété en têtes parallèles, empilé en dizaines de couches, mis à l’échelle de centaines de milliards de cadrans. Mais jamais, nulle part, conceptuellement différent de ces treize lignes.</p>`,
+    },
+  ]}
+/>
+
+## Ce qu’il faut retenir
+
+> L’attention n’est pas de la conscience. C’est du **routage** — une façon apprise et différentiable pour l’information de couler exactement là où elle est pertinente, en une étape parallèle, peu importe la distance entre les mots.
+
+La récurrence portait le sens pas à pas et oubliait. La convolution ne regardait que les voisins. L’attention *demande simplement à chaque mot directement* — et laisse l’entraînement décider ce qui mérite une réponse.
+
+Vous avez maintenant lu le vrai cœur du transformer, ligne par ligne. Dans la prochaine leçon, nous assemblons la machine entière — et nous regardons le petit GPT de Galva apprendre à écrire.
+
+## Les articles derrière cette leçon
+
+- **Bahdanau, Cho & Bengio, « Neural machine translation by jointly learning to align and translate » ([arXiv:1409.0473](https://arxiv.org/abs/1409.0473), 2014)** — la naissance de l’attention : laisser un traducteur regarder en arrière vers les mots sources au lieu de tout compresser en un seul vecteur.
+- **Vaswani et al., « Attention is all you need » ([arXiv:1706.03762](https://arxiv.org/abs/1706.03762), 2017)** — l’article qui a tout retiré d’autre : pas de récurrence, pas de convolution, seulement de l’attention. L’article d’architecture le plus influent de la décennie.
+- **À lire :** [Jay Alammar, « The illustrated transformer »](https://jalammar.github.io/illustrated-transformer/) — la visite visuelle classique, et [distill.pub, « Attention and augmented recurrent neural networks »](https://distill.pub/2016/augmented-rnns/) pour l’attention comme interface générale (en anglais).
+
+## Exécutez-la vous-même
+
+`causalAttention` vit dans [`std/nn.gva`](https://github.com/Moussa-Ball/galva/blob/main/std/nn.gva) — la bibliothèque standard, écrite en Galva. Et [`examples/tiny-gpt.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/tiny-gpt.gva) entraîne un vrai GPT avec :
+
+```bash
+galva run examples/tiny-gpt.gva
+```

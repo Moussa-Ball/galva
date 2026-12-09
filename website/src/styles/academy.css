@@ -621,3 +621,20 @@ h1.lesson-title em {
   color: var(--faint);
   letter-spacing: 0.02em;
 }
+
+/* ── AttentionWeave: words consulting each other ─────── */
+.weave {
+  margin: 32px 0 36px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--ink-2);
+  padding: 18px 10px 6px;
+}
+.weave-canvas { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+.weave-note {
+  padding: 6px 16px 12px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+}

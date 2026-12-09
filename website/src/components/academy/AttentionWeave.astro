@@ -1,0 +1,169 @@
+---
+// The attention weave. Each word in turn consults the others; the threads'
+// thickness is how much it listens. The weights are hand-chosen to teach —
+// they illustrate what a trained transformer's attention looks like; they
+// are not the output of a trained model, and the caption says so.
+interface Props {
+  lang?: 'en' | 'fr';
+}
+const { lang = 'en' } = Astro.props;
+const t = lang === 'fr'
+  ? {
+      note: 'chaque mot consulte les autres — épaisseur = intensité d’écoute. Poids illustratifs choisis pour enseigner, pas issus d’un modèle entraîné.',
+      words: ['l’', 'animal', 'n’a', 'pas', 'traversé', 'la', 'rue', 'car', 'il', 'était', 'trop', 'fatigué'],
+    }
+  : {
+      note: 'each word consults the others — thickness = listening strength. Illustrative weights chosen for teaching, not from a trained model.',
+      words: ['the', 'animal', 'didn’t', 'cross', 'the', 'street', 'because', 'it', 'was', 'too', 'tired'],
+    };
+---
+
+<div class="weave" data-weave data-labels={JSON.stringify(t)}>
+  <canvas class="weave-canvas" width="660" height="300"></canvas>
+  <div class="weave-note">{t.note}</div>
+</div>
+
+<script>
+  document.querySelectorAll('[data-weave]').forEach((root) => {
+    const canvas = root.querySelector('canvas') as HTMLCanvasElement;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const labels = JSON.parse((root as HTMLElement).dataset.labels || '{}');
+    const words = labels.words as string[];
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const VOLT = '#d4ff3f';
+    const DIM = '#63636b';
+    const PAPER = '#f4f4f2';
+
+    // hand-chosen attention patterns per querier word — pedagogy, not a model
+    const isEn = words[0] === 'the';
+    const focus = isEn
+      ? {
+          7: { 1: 0.72, 5: 0.14, 3: 0.08, 10: 0.06 }, // "it" -> animal
+          3: { 1: 0.5, 5: 0.3, 0: 0.2 },               // "cross" -> animal, street
+          10: { 7: 0.55, 1: 0.3, 8: 0.15 },            // "tired" -> it
+          1: { 0: 0.5, 3: 0.3, 10: 0.2 },              // "animal" context
+          5: { 4: 0.45, 3: 0.35, 1: 0.2 },             // "street"
+        }
+      : {
+          8: { 1: 0.72, 6: 0.14, 4: 0.08, 11: 0.06 },  // "il" -> animal
+          4: { 1: 0.5, 6: 0.3, 0: 0.2 },               // "traversé"
+          11: { 8: 0.55, 1: 0.3, 9: 0.15 },            // "fatigué"
+          1: { 0: 0.5, 4: 0.3, 11: 0.2 },              // "animal"
+          6: { 5: 0.45, 4: 0.35, 1: 0.2 },             // "rue"
+        };
+    const queriers = Object.keys(focus).map(Number);
+
+    const n = words.length;
+    const margin = 40;
+    const stepX = (canvas.width - margin * 2) / (n - 1);
+    const baseY = 210;
+    const xs = words.map((_, i) => margin + i * stepX);
+
+    let start: number | null = null;
+    let raf = 0;
+    const PER_WORD = 2400;
+
+    function draw(time: number) {
+      if (!ctx) return;
+      const tCycle = start === null ? 0 : (time - start) / PER_WORD;
+      const qi = queriers[Math.floor(tCycle) % queriers.length];
+      const phase = tCycle % 1; // 0..1 within this word
+      const grow = Math.min(1, phase / 0.35); // threads grow in first 35%
+      const targets = focus[qi] || {};
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // threads first (under words)
+      Object.entries(targets).forEach(([ti, weight]) => {
+        const t = Number(ti);
+        const x0 = xs[qi], x1 = xs[t];
+        const midX = (x0 + x1) / 2;
+        const lift = 60 + Math.abs(x1 - x0) * 0.35;
+        const prog = grow;
+        ctx.strokeStyle = VOLT;
+        ctx.globalAlpha = 0.25 + weight * 0.6;
+        ctx.lineWidth = 0.8 + weight * 4.5;
+        ctx.beginPath();
+        ctx.moveTo(x0, baseY - 22);
+        // partial bezier up to prog
+        const steps = 24;
+        for (let s = 0; s <= steps * prog; s++) {
+          const u = s / steps;
+          const bx = (1 - u) * (1 - u) * x0 + 2 * (1 - u) * u * midX + u * u * x1;
+          const by = (1 - u) * (1 - u) * (baseY - 22) + 2 * (1 - u) * u * (baseY - 22 - lift) + u * u * (baseY - 22);
+          if (s === 0) ctx.moveTo(bx, by); else ctx.lineTo(bx, by);
+        }
+        ctx.stroke();
+        // pulse travelling along the thread
+        if (prog >= 1) {
+          const u = ((time / 900) + weight) % 1;
+          const bx = (1 - u) * (1 - u) * x0 + 2 * (1 - u) * u * midX + u * u * x1;
+          const by = (1 - u) * (1 - u) * (baseY - 22) + 2 * (1 - u) * u * (baseY - 22 - lift) + u * u * (baseY - 22);
+          ctx.fillStyle = VOLT;
+          ctx.globalAlpha = 0.9;
+          ctx.beginPath();
+          ctx.arc(bx, by, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        // weight label near target
+        if (prog >= 1) {
+          ctx.fillStyle = DIM;
+          ctx.font = '9.5px "Geist Mono Variable", monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(`${Math.round((weight as number) * 100)}%`, x1, baseY - 34);
+        }
+      });
+
+      // words
+      ctx.font = '13px "Geist Variable", sans-serif';
+      words.forEach((w, i) => {
+        const isQ = i === qi;
+        const isT = targets[i] !== undefined;
+        ctx.textAlign = 'center';
+        if (isQ) {
+          ctx.fillStyle = VOLT;
+          ctx.font = 'bold 14px "Geist Variable", sans-serif';
+        } else if (isT) {
+          ctx.fillStyle = PAPER;
+          ctx.font = '13px "Geist Variable", sans-serif';
+        } else {
+          ctx.fillStyle = DIM;
+          ctx.font = '13px "Geist Variable", sans-serif';
+        }
+        ctx.fillText(w, xs[i], baseY);
+        if (isQ) {
+          ctx.fillStyle = VOLT;
+          ctx.beginPath();
+          ctx.arc(xs[i], baseY + 12, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+    }
+
+    function frame(ts: number) {
+      if (start === null) start = ts;
+      draw(ts);
+      raf = requestAnimationFrame(frame);
+    }
+
+    if (reduced) {
+      start = 0;
+      draw(1200); // a mid-thread moment, static
+    } else {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (en.isIntersecting) {
+            cancelAnimationFrame(raf);
+            start = null;
+            raf = requestAnimationFrame(frame);
+          } else {
+            cancelAnimationFrame(raf);
+          }
+        });
+      }, { threshold: 0.2 });
+      io.observe(canvas);
+    }
+  });
+</script>
