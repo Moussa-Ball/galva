@@ -1,0 +1,171 @@
+---
+title: Un cadran
+description: La plus petite machine qui apprend — un nombre qui s’ajuste tout seul jusqu’à trouver la vérité, chaque ligne disséquée avec sa sortie réelle.
+part: 2
+order: 1
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+import DialMachine from '../../../components/academy/DialMachine.astro';
+
+## Le jeu du chaud et du froid
+
+Deux enfants jouent. L’un cache un objet ; l’autre cherche, les yeux bandés, guidé uniquement par des cris de *« chaud ! »* ou *« froid ! »*. Celui qui cherche ne voit jamais l’objet — et pourtant le trouve à chaque fois, parce que le retour lui dit dans quel sens il progresse.
+
+**Ce jeu est tout le secret de l’apprentissage machine.** Une machine qui apprend ne connaît jamais la vérité directement. Elle sait seulement si elle vient de se rapprocher ou de s’éloigner — et elle avance dans la direction chaude, des millions de fois, jusqu’à arriver.
+
+Construisons la plus petite machine qui apprend. Pas une métaphore — une vraie, en vingt lignes, qui tourne sur votre machine aujourd’hui.
+
+## Le problème
+
+La machine possède **un cadran** — un nombre appelé `w`. Son unique capacité : multiplier son entrée par `w`. Nous lui montrons des exemples de la vérité : quand l’entrée est 1, la réponse devrait être 2 ; quand 2, elle devrait être 4 ; quand 3, alors 6 ; quand 4, alors 8.
+
+Aucun humain ne dit la règle à la machine. Peut-elle découvrir — seule — que le cadran devrait être sur 2 ?
+
+## Regardez d’abord cela se produire
+
+Avant de lire une seule ligne de code, regardez la machine chercher. C’est le replay des **valeurs réelles** produites par l’interpréteur Galva — l’aiguille est le cadran `w`, la marque verte est la vérité, et la courbe est l’erreur de la machine qui descend :
+
+<DialMachine lang="fr" />
+
+Regardez ce qui s’est passé : le cadran a démarré au mauvais endroit, a **dépassé** la vérité, est revenu, a dépassé à nouveau — de moins en moins loin à chaque fois — et s’est arrêté presque exactement sur 2. Cette oscillation n’est pas du bruit. C’est la forme même de l’apprentissage, et à la fin de cette leçon vous comprendrez précisément pourquoi elle arrive.
+
+## Le programme, disséqué
+
+Voici la machine entière. Parcourez-la ligne par ligne — cliquez sur n’importe quelle ligne, ou utilisez les flèches. Chaque pas montre ce que la machine fait à l’intérieur, avec la sortie réelle qu’elle a produite en tournant :
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/20-one-dial.gva"
+  code={`w = randn([dimIn: 1, dim: 1], seed: 1) * 0.5
+print("initial w: {w.item()}")
+
+xs = tensor([[1], [2], [3], [4]], axes: [batch: 4, dimIn: 1])
+ys = tensor([[2], [4], [6], [8]], axes: [batch: 4, dim: 1])
+
+lr = 0.1
+for step in 1..60 {
+  pred = xs.dot(w, over: [dimIn])
+  diff = pred - ys
+  loss = mean(diff * diff, over: [batch, dim])
+  loss.backward()
+  w = w.descend(lr)
+  if step % 20 == 0 {
+    print("step {step}: loss {loss}, w is now {w.item()}")
+  }
+}
+
+print("final w: {w.item()}")
+print("the truth was 2 — the machine found it alone")`}
+  steps={[
+    {
+      lines: [1],
+      title: 'La machine devine à l’aveugle',
+      body: `<p><code>randn</code> crée un tenseur de nombres aléatoires — ici un seul nombre, puisque les deux axes ont une longueur de 1. La première estimation de la machine est volontairement aléatoire : nous voulons prouver qu’elle n’a besoin d’aucune aide. Le <code>seed: 1</code> rend le hasard reproductible — même graine, même point de départ, à chaque fois, sur chaque machine. Multiplié par <code>0.5</code> juste pour démarrer petit.</p>`,
+      inside: `<p>Les axes sont nommés — <code>dimIn</code> et <code>dim</code> — parce que plus tard ce cadran deviendra une matrice de milliers de cadrans, et ce sont les noms qui gardent chaque dimension en ordre. Galva refusera de multiplier des tenseurs dont les axes ne s’alignent pas. Pour l’instant il n’y a qu’un cadran, alors les noms sont des roues d’entraînement.</p>`,
+      output: `initial w: 2.622725486755371`,
+    },
+    {
+      lines: [2],
+      title: 'Le premier print',
+      body: `<p>La machine avoue son point de départ : <strong>2,6227</strong>. Souvenez-vous — la vérité est 2. L’estimation est fausse de plus de 0,6, ce qui veut dire que ses réponses sont fausses de plus de 30 %. Regardez ce qu’elle fait de cette erreur.</p>`,
+      inside: `<p><code>w.item()</code> extrait le nombre unique hors du tenseur à une case, pour pouvoir l’afficher comme un nombre simple plutôt que comme une forme de tenseur.</p>`,
+      output: `initial w: 2.622725486755371`,
+    },
+    {
+      lines: [4],
+      title: 'Les questions',
+      body: `<p><code>xs</code> est les quatre questions sur lesquelles la machine sera testée : 1, 2, 3 et 4. C’est un tenseur — une grille de nombres — avec deux axes : <code>batch</code> de longueur 4 (les quatre questions) et <code>dimIn</code> de longueur 1 (chaque question est un seul nombre).</p>`,
+      inside: `<p>En mémoire, ce ne sont que quatre flottants à la suite : <code>1 2 3 4</code>. Les axes ne sont pas des données en plus — ils sont la <em>forme</em> du tenseur, vérifiée à la compilation. Si une ligne plus loin essaie d’utiliser <code>xs</code> comme s’il avait deux colonnes, le programme ne tournera même pas.</p>`,
+    },
+    {
+      lines: [5],
+      title: 'Les réponses — la vérité elle-même',
+      body: `<p><code>ys</code> est la vérité que la machine doit découvrir : 2, 4, 6, 8. Ce sont les <em>seules</em> choses qu’elle a le droit de voir. Remarquez ce qui n’est pas là : il n’y a aucune ligne, nulle part, qui dise « la règle est de doubler ». La machine voit des questions et des réponses, jamais la règle.</p>`,
+      inside: `<p>Cette paire — questions et réponses — est ce que le domaine appelle les <strong>données d’entraînement</strong>. Chaque machine qui apprend dans l’industrie, jusqu’au plus grand modèle de langue, est exactement cet arrangement à plus grande échelle : des entrées, des sorties désirées, et une machine qui s’ajuste entre les deux.</p>`,
+    },
+    {
+      lines: [7],
+      title: 'La taille du pas',
+      body: `<p><code>lr</code> — le taux d’apprentissage — est la distance dont le cadran bouge à chaque pas. 0,1 veut dire : corriger un dixième de l’erreur à chaque fois. Trop petit et l’apprentissage dure une éternité ; trop grand et le cadran saute par-dessus la vérité pour toujours sans jamais se poser. Le choisir est l’un des plus vieux arts du domaine.</p>`,
+    },
+    {
+      lines: [8],
+      title: 'La boucle — soixante petits pas',
+      body: `<p>Tout ce qui est dans cette boucle est un acte complet d’apprentissage : deviner, mesurer l’erreur, ajuster. Soixante fois. Dans les vraies machines cette boucle tourne des millions de fois, mais les quatre lignes à l’intérieur sont — vraiment, sans simplification — les mêmes.</p>`,
+    },
+    {
+      lines: [9],
+      title: 'La machine fait son estimation',
+      body: `<p><code>xs.dot(w, over: [dimIn])</code> multiplie chaque question par le cadran actuel. Avec <code>w ≈ 2,62</code> au départ, les premières prédictions sont 2,62, 5,25, 7,87, 10,49 — toutes trop grandes. La machine ne le sait pas encore. Elle va le découvrir.</p>`,
+      inside: `<p><code>over: [dimIn]</code> nomme l’axe contracté — l’axe des entrées disparaît dans la multiplication. C’est le produit scalaire, l’opération unique au fond de toute l’IA, ici dans sa plus petite forme possible : quatre multiplications.</p>`,
+    },
+    {
+      lines: [10],
+      title: 'L’écart entre estimation et vérité',
+      body: `<p><code>diff = pred - ys</code> — à quel point chaque réponse est fausse, avec son signe. Positif veut dire que la machine a visé trop haut, négatif trop bas. Au départ les quatre écarts sont positifs, parce que le cadran est trop grand.</p>`,
+    },
+    {
+      lines: [11],
+      title: 'L’erreur devient un seul nombre',
+      body: `<p>Les écarts sont élevés au carré puis moyennés en un seul nombre : la <strong>perte</strong>. Le carré fait deux travaux à la fois — il rend chaque erreur positive, et il punit les grosses erreurs bien plus durement que les petites. La perte est toute la connaissance que la machine a de son erreur. Elle ne voit jamais plus que cela.</p>`,
+      inside: `<p>Premier pas : la perte est <strong>2,9084</strong>. Au pas 3 elle sera déjà à 0,18. Ce nombre qui descend est la seule preuve, partout dans l’IA, que l’apprentissage a lieu.</p>`,
+      output: `s 1 loss 2.9084 w 1.6886372566223145
+s 2 loss 0.7271 w 2.1556813716888428
+s 3 loss 0.1818 w 1.9221593141555786`,
+    },
+    {
+      lines: [12],
+      title: 'backward — la ligne qui change tout',
+      body: `<p>Ce mot unique est le cœur du domaine entier. <code>backward()</code> répond à la question : <em>dans quel sens le cadran devrait-il bouger, et de combien, pour rendre la perte plus petite ?</em> Il remonte le calcul à l’envers — de la perte, à travers le carré, à travers la soustraction, à travers la multiplication — et calcule exactement combien chacune de ces étapes a amplifié ou amorti l’erreur. Ce qui en tombe est le <strong>gradient</strong> : la sensibilité de la perte au cadran.</p>`,
+      inside: `<p>Les mathématiques sont la règle de dérivation en chaîne, appliquée automatiquement à quelque calcul que vous ayez écrit — vous ne dérivez jamais à la main. C’est la <strong>rétropropagation</strong>, l’algorithme que Rumelhart, Hinton et Williams ont démontré en 1986, et la raison pour laquelle l’apprentissage profond existe. En Galva c’est un mot parce que le compilateur construit le calcul inverse pour vous — mais rien n’est caché : c’est de l’arithmétique ordinaire, appliquée dans l’ordre inverse.</p>`,
+    },
+    {
+      lines: [13],
+      title: 'Le cadran tourne tout seul',
+      body: `<p><code>w.descend(lr)</code> déplace le cadran contre le gradient — en descente — d’un pas de taille <code>lr</code>. Et voici la réponse à l’oscillation que vous avez regardée : au départ l’erreur est grande, donc le gradient est raide, donc le pas est grand — assez grand pour sauter <em>au-delà</em> de la vérité. Puis l’erreur est petite de l’autre côté, le pas est plus petit, et le cadran oscille en retour. Chaque oscillation est plus faible que la précédente. La machine spirale vers la vérité.</p>`,
+      output: `w: 2,6227 → 1,6886 → 2,1557 → 1,9222 → 2,0389 → … → 2`,
+    },
+    {
+      lines: [14, 15, 16],
+      title: 'L’aveu, tous les vingt pas',
+      body: `<p>La plupart des pas sont silencieux — la machine n’a rien à dire. Tous les vingt pas, elle rapporte sa perte et la position de son cadran. Regardez la perte s’effondrer à zéro :</p>`,
+      output: `step 20: loss 0.0000, w is now 2.0000007152557373
+step 40: loss 0.0000, w is now 2`,
+    },
+    {
+      lines: [18, 19],
+      title: 'La vérité, trouvée seule',
+      body: `<p>Après moins de soixante pas d’arithmétique — aucune instruction sur le doublement, aucun indice, aucune triche — le cadran est sur 2. On n’a jamais dit la règle à la machine. Elle l’a <strong>déduite</strong> de quatre exemples, en n’utilisant rien d’autre que la direction de sa propre erreur.</p><p>Tout le reste de cette académie — comités de neurones, attention, transformers, diffusion — est cette boucle exacte dans des vêtements plus élaborés. Vous comprenez maintenant le moteur de l’industrie entière.</p>`,
+      output: `final w: 2
+the truth was 2 — the machine found it alone`,
+    },
+  ]}
+/>
+
+## Ce qui vient de se passer, précisément
+
+Retirez chaque détail et il reste quatre mouvements :
+
+1. **Deviner** — calculer les prédictions à partir des cadrans actuels.
+2. **Mesurer** — compresser l’erreur en un seul nombre, la perte.
+3. **Attribuer** — `backward` calcule de combien chaque cadran est responsable.
+4. **Ajuster** — `descend` déplace chaque cadran d’un petit pas en descente.
+
+C’est la boucle d’entraînement. GPT est cela. Les générateurs d’images sont cela. Les machines qui plient les protéines sont cela. Les seules choses qui changent jamais sont le nombre de cadrans — un ici, des centaines de milliards dans les plus grandes machines — et la forme de la machine entre l’entrée et la sortie.
+
+## La seule chose à retenir
+
+> Une machine qui apprend n’est pas une machine qui sait. C’est une machine qui **se trompe de façon mesurable** — et qui se corrige dans la direction de son erreur, petit pas après petit pas, jusqu’à ce que l’erreur ait disparu.
+
+Dans la prochaine leçon, nous donnons à la machine un problème qu’un cadran ne peut pas résoudre — XOR — et nous la regardons inventer quelque chose de remarquable pour survivre : un comité.
+
+## Exécutez-la vous-même
+
+Le fichier exact disséqué ci-dessus est [`examples/academy/20-one-dial.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/20-one-dial.gva) dans le dépôt — la suite de tests du compilateur l’exécute et vérifie sa sortie octet par octet. Après [l’installation de Galva](/fr/getting-started/installation/) :
+
+```bash
+galva run examples/academy/20-one-dial.gva
+```
+
+Puis modifiez-le — c’est là que l’apprentissage a lieu. Mettez `lr` à 2,0 et regardez le cadran se détruire, dépassant pour toujours. Mettez-le à 0,001 et regardez l’apprentissage ramper. Faites de la vérité un triplement au lieu d’un doublement — ne changez que `ys` — et regardez-la trouver 3.

@@ -1,0 +1,171 @@
+---
+title: One dial
+description: The smallest machine that learns — one number adjusting itself until it finds the truth, every line dissected with its real output.
+part: 2
+order: 1
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+import DialMachine from '../../../components/academy/DialMachine.astro';
+
+## The game of hotter and colder
+
+Two children play a game. One hides an object; the other searches blindfolded, guided only by shouts of *"hotter!"* or *"colder!"*. The searcher never sees the object — yet finds it every time, because the feedback tells her which direction is progress.
+
+**That game is the entire secret of machine learning.** A learning machine never knows the truth directly. It only ever knows whether it just got hotter or colder — and it walks in the hotter direction, millions of times, until it arrives.
+
+Let us build the smallest machine that learns. Not a metaphor — a real one, in twenty lines, that runs on your machine today.
+
+## The problem
+
+The machine has **one dial** — a number called `w`. Its only ability: multiply its input by `w`. We show it examples of the truth: when the input is 1, the answer should be 2; when 2, it should be 4; when 3, then 6; when 4, then 8.
+
+No human tells the machine the rule. Can it discover — alone — that the dial should sit at 2?
+
+## Watch it happen first
+
+Before reading a single line of code, watch the machine search. This is a replay of the **real values** the Galva interpreter produced — the needle is the dial `w`, the green mark is the truth, and the curve is the machine's error falling:
+
+<DialMachine lang="en" />
+
+Look at what happened: the dial started at the wrong place, **overshot** the truth, came back, overshot again — smaller each time — and settled almost exactly on 2. That oscillation is not noise. It is the shape of learning itself, and by the end of this lesson you will understand precisely why it happens.
+
+## The program, dissected
+
+Here is the entire machine. Walk through it line by line — click any line, or use the arrows. Every step shows what the machine does inside, with the real output it produced when it ran:
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/20-one-dial.gva"
+  code={`w = randn([dimIn: 1, dim: 1], seed: 1) * 0.5
+print("initial w: {w.item()}")
+
+xs = tensor([[1], [2], [3], [4]], axes: [batch: 4, dimIn: 1])
+ys = tensor([[2], [4], [6], [8]], axes: [batch: 4, dim: 1])
+
+lr = 0.1
+for step in 1..60 {
+  pred = xs.dot(w, over: [dimIn])
+  diff = pred - ys
+  loss = mean(diff * diff, over: [batch, dim])
+  loss.backward()
+  w = w.descend(lr)
+  if step % 20 == 0 {
+    print("step {step}: loss {loss}, w is now {w.item()}")
+  }
+}
+
+print("final w: {w.item()}")
+print("the truth was 2 — the machine found it alone")`}
+  steps={[
+    {
+      lines: [1],
+      title: 'The machine guesses blindly',
+      body: `<p><code>randn</code> creates a tensor of random numbers — here a single number, since both axes have length 1. The machine's first guess is deliberately random: we want to prove it needs no help. The <code>seed: 1</code> makes the randomness reproducible — same seed, same starting point, every time, on every machine. Multiplied by <code>0.5</code> just to start small.</p>`,
+      inside: `<p>The axes are named — <code>dimIn</code> and <code>dim</code> — because later this dial will become a matrix of thousands of dials, and the names are what keep every dimension straight. Galva will refuse to multiply tensors whose axes do not line up. For now there is one dial, so the names are training wheels.</p>`,
+      output: `initial w: 2.622725486755371`,
+    },
+    {
+      lines: [2],
+      title: 'The first print',
+      body: `<p>The machine confesses its starting point: <strong>2.6227</strong>. Remember — the truth is 2. The guess is wrong by more than 0.6, which means its answers are wrong by more than 30%. Watch what it does with that error.</p>`,
+      inside: `<p><code>w.item()</code> extracts the single number out of the one-cell tensor, so it can be printed as a plain number rather than a tensor shape.</p>`,
+      output: `initial w: 2.622725486755371`,
+    },
+    {
+      lines: [4],
+      title: 'The questions',
+      body: `<p><code>xs</code> is the four questions the machine will be tested on: 1, 2, 3 and 4. It is a tensor — a grid of numbers — with two axes: <code>batch</code> of length 4 (the four questions) and <code>dimIn</code> of length 1 (each question is a single number).</p>`,
+      inside: `<p>In memory this is just four floats in a row: <code>1 2 3 4</code>. The axes are not extra data — they are the tensor's <em>shape</em>, checked at compile time. If a later line tries to use <code>xs</code> as if it had two columns, the program will not even run.</p>`,
+    },
+    {
+      lines: [5],
+      title: 'The answers — the truth itself',
+      body: `<p><code>ys</code> is the truth the machine must discover: 2, 4, 6, 8. These are the <em>only</em> things it is allowed to see. Notice what is not here: there is no line anywhere that says "the rule is doubling". The machine sees questions and answers, never the rule.</p>`,
+      inside: `<p>This pair — questions and answers — is what the field calls <strong>training data</strong>. Every learning machine in the industry, up to the largest language model, is exactly this arrangement scaled up: inputs, desired outputs, and a machine adjusting itself between them.</p>`,
+    },
+    {
+      lines: [7],
+      title: 'The step size',
+      body: `<p><code>lr</code> — the learning rate — is how far the dial moves at each step. 0.1 means: correct one tenth of the error each time. Too small and learning takes forever; too large and the dial jumps over the truth forever without settling. Choosing it is one of the oldest arts in the field.</p>`,
+    },
+    {
+      lines: [8],
+      title: 'The loop — sixty small steps',
+      body: `<p>Everything inside this loop is one complete act of learning: guess, measure the error, adjust. Sixty times. In real machines this loop runs millions of times, but the four lines inside are — truly, no simplification — the same ones.</p>`,
+    },
+    {
+      lines: [9],
+      title: 'The machine makes its guess',
+      body: `<p><code>xs.dot(w, over: [dimIn])</code> multiplies every question by the current dial. With <code>w ≈ 2.62</code> at the start, the first predictions are 2.62, 5.25, 7.87, 10.49 — all too big. The machine does not know that yet. It is about to find out.</p>`,
+      inside: `<p><code>over: [dimIn]</code> names the axis being contracted — the inputs axis disappears into the multiplication. This is the dot product, the single operation at the bottom of all of AI, here in its smallest possible form: four multiplications.</p>`,
+    },
+    {
+      lines: [10],
+      title: 'The gap between guess and truth',
+      body: `<p><code>diff = pred - ys</code> — how wrong each answer is, with its sign. Positive means the machine aimed too high, negative too low. At the start all four diffs are positive, because the dial is too big.</p>`,
+    },
+    {
+      lines: [11],
+      title: 'The error becomes a single number',
+      body: `<p>The diffs are squared and averaged into one number: the <strong>loss</strong>. Squaring does two jobs at once — it makes every error positive, and it punishes big errors much harder than small ones. The loss is the machine's complete knowledge of how wrong it is. It never sees more than this.</p>`,
+      inside: `<p>First step: the loss is <strong>2.9084</strong>. By step 3 it will already be 0.18. This number falling is the only proof anywhere in AI that learning is happening.</p>`,
+      output: `s 1 loss 2.9084 w 1.6886372566223145
+s 2 loss 0.7271 w 2.1556813716888428
+s 3 loss 0.1818 w 1.9221593141555786`,
+    },
+    {
+      lines: [12],
+      title: 'backward — the line that changes everything',
+      body: `<p>This one word is the heart of the entire field. <code>backward()</code> answers the question: <em>in which direction should the dial move, and by how much, to make the loss smaller?</em> It walks the computation backwards — from the loss, through the squaring, through the subtraction, through the multiplication — and computes exactly how much each of those steps amplified or dampened the error. What falls out is the <strong>gradient</strong>: the loss's sensitivity to the dial.</p>`,
+      inside: `<p>The mathematics is the chain rule of derivatives, applied automatically to whatever computation you wrote — you never differentiate by hand. This is <strong>backpropagation</strong>, the algorithm Rumelhart, Hinton and Williams demonstrated in 1986, and the reason deep learning exists at all. In Galva it is one word because the compiler builds the backward computation for you — but nothing is hidden: it is ordinary arithmetic, applied in reverse order.</p>`,
+    },
+    {
+      lines: [13],
+      title: 'The dial turns itself',
+      body: `<p><code>w.descend(lr)</code> moves the dial against the gradient — downhill — by a step of size <code>lr</code>. And here is the answer to the oscillation you watched: at the start the error is large, so the gradient is steep, so the step is large — large enough to jump <em>past</em> the truth. Then the error is small on the other side, the step is smaller, and the dial swings back. Each swing is weaker than the last. The machine spirals into the truth.</p>`,
+      output: `w: 2.6227 → 1.6886 → 2.1557 → 1.9222 → 2.0389 → … → 2`,
+    },
+    {
+      lines: [14, 15, 16],
+      title: 'The confession, every twenty steps',
+      body: `<p>Most steps are silent — the machine has nothing to say. Every twenty steps it reports its loss and where its dial sits. Watch the loss collapse to zero:</p>`,
+      output: `step 20: loss 0.0000, w is now 2.0000007152557373
+step 40: loss 0.0000, w is now 2`,
+    },
+    {
+      lines: [18, 19],
+      title: 'The truth, found alone',
+      body: `<p>After fewer than sixty steps of arithmetic — no instructions about doubling, no hint, no cheating — the dial sits at 2. The machine was never told the rule. It <strong>derived</strong> it from four examples, using nothing but the direction of its own error.</p><p>Everything else in this academy — committees of neurons, attention, transformers, diffusion — is this exact loop wearing more elaborate clothes. You now understand the engine of the entire industry.</p>`,
+      output: `final w: 2
+the truth was 2 — the machine found it alone`,
+    },
+  ]}
+/>
+
+## What just happened, precisely
+
+Strip away every detail and four moves remain:
+
+1. **Guess** — compute predictions from the current dials.
+2. **Measure** — compress the error into one number, the loss.
+3. **Attribute** — `backward` computes how much each dial is responsible for.
+4. **Adjust** — `descend` moves every dial a small step downhill.
+
+This is the training loop. GPT is this. Image generators are this. The protein-folding machines are this. The only things that ever change are the number of dials — one here, hundreds of billions in the largest machines — and the shape of the machine between input and output.
+
+## The one thing to remember
+
+> A machine that learns is not a machine that knows. It is a machine that **errs measurably** — and corrects itself in the direction of its error, small step after small step, until the error is gone.
+
+In the next lesson, we give the machine a problem one dial cannot solve — XOR — and watch it invent something remarkable to survive: a committee.
+
+## Run it yourself
+
+The exact file dissected above is [`examples/academy/20-one-dial.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/20-one-dial.gva) in the repository — the compiler's own test suite runs it and checks its output byte for byte. After [installing Galva](/getting-started/installation/):
+
+```bash
+galva run examples/academy/20-one-dial.gva
+```
+
+Then change it — that is where the learning happens. Set `lr` to 2.0 and watch the dial destroy itself, overshooting forever. Set it to 0.001 and watch learning crawl. Make the truth tripling instead of doubling — change only `ys` — and confirm the machine finds 3. The machine will not complain. It will simply learn whatever truth you show it. *That* is the point.

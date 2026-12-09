@@ -1,0 +1,191 @@
+---
+// The one-dial machine, learning live.
+// This is not a simulation or an illustration invented for the page:
+// the needle's positions and the loss curve replay the exact values the
+// Galva interpreter produced when examples/academy/20-one-dial.gva ran —
+// the same numbers the test suite checks byte for byte.
+import trajectory from './dial-trajectory.json';
+
+interface Props {
+  lang?: 'en' | 'fr';
+}
+const { lang = 'en' } = Astro.props;
+const t = lang === 'fr'
+  ? { step: 'pas', loss: 'perte', truth: 'la vérité : 2', watching: 'la machine cherche — valeurs réelles de l’interpréteur' }
+  : { step: 'step', loss: 'loss', truth: 'the truth: 2', watching: 'the machine searching — real interpreter values' };
+---
+
+<div class="dialmachine" data-dialmachine data-traj={JSON.stringify(trajectory)} data-labels={JSON.stringify(t)}>
+  <div class="dm-head">
+    <span class="dm-led"></span>
+    <span class="dm-title">{t.watching}</span>
+  </div>
+  <div class="dm-body">
+    <canvas class="dm-canvas" width="660" height="300" aria-label={lang === 'fr' ? 'Animation : le cadran apprend' : 'Animation: the dial learning'}></canvas>
+  </div>
+</div>
+
+<script>
+  document.querySelectorAll('[data-dialmachine]').forEach((root) => {
+    const canvas = root.querySelector('canvas') as HTMLCanvasElement;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const traj = JSON.parse((root as HTMLElement).dataset.traj || '{}');
+    const labels = JSON.parse((root as HTMLElement).dataset.labels || '{}');
+    const steps = traj.steps as { step: number; loss: number; w: number }[];
+    const w0 = traj.w0 as number;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const VOLT = '#d4ff3f';
+    const DIM = '#63636b';
+    const FAINT = '#3a3a41';
+    const PAPER = '#f4f4f2';
+
+    const W_MIN = 0.5, W_MAX = 3.5, TRUTH = 2.0;
+    // dial geometry
+    const cx = 150, cy = 218, R = 108;
+    const a0 = Math.PI * 1.08, a1 = Math.PI * 1.92; // arc sweep
+    const angleFor = (w: number) => a0 + ((w - W_MIN) / (W_MAX - W_MIN)) * (a1 - a0);
+
+    // loss curve geometry
+    const lx = 320, ly = 34, lw = 310, lh = 190;
+    const maxLoss = steps[0].loss;
+
+    let start: number | null = null;
+    let raf = 0;
+    const MS_PER_STEP = 110;
+    const HOLD_END = 2600;
+
+    function draw(progress: number) {
+      // progress: continuous step count elapsed
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const idx = Math.min(steps.length - 1, Math.floor(progress));
+      const frac = Math.min(1, progress - idx);
+      const cur = steps[idx];
+      const nxt = steps[Math.min(steps.length - 1, idx + 1)];
+      const w = idx === 0 && progress < 1
+        ? w0 + (steps[0].w - w0) * frac
+        : cur.w + (nxt.w - cur.w) * frac;
+      const loss = cur.loss + (nxt.loss - cur.loss) * frac;
+
+      // ── dial ──
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = FAINT;
+      ctx.beginPath();
+      ctx.arc(cx, cy, R, a0, a1);
+      ctx.stroke();
+      // ticks
+      for (let i = 0; i <= 12; i++) {
+        const a = a0 + (i / 12) * (a1 - a0);
+        const x1 = cx + Math.cos(a) * (R - 7), y1 = cy + Math.sin(a) * (R - 7);
+        const x2 = cx + Math.cos(a) * (R + 1), y2 = cy + Math.sin(a) * (R + 1);
+        ctx.strokeStyle = FAINT;
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      }
+      // truth marker
+      const ta = angleFor(TRUTH);
+      ctx.strokeStyle = VOLT;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ta) * (R - 14), cy + Math.sin(ta) * (R - 14));
+      ctx.lineTo(cx + Math.cos(ta) * (R + 5), cy + Math.sin(ta) * (R + 5));
+      ctx.stroke();
+      ctx.fillStyle = DIM;
+      ctx.font = '10px "Geist Mono Variable", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(labels.truth || 'truth', cx + Math.cos(ta) * (R - 26), cy + Math.sin(ta) * (R - 26) + 3);
+      // needle
+      const na = angleFor(w);
+      ctx.strokeStyle = PAPER;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(na) * (R - 18), cy + Math.sin(na) * (R - 18));
+      ctx.stroke();
+      ctx.fillStyle = VOLT;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      ctx.fill();
+      // w readout
+      ctx.fillStyle = PAPER;
+      ctx.font = '15px "Geist Mono Variable", monospace';
+      ctx.fillText(`w = ${w.toFixed(4)}`, cx, cy + 34);
+
+      // ── loss curve ──
+      ctx.strokeStyle = FAINT;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx, ly, lw, lh);
+      ctx.fillStyle = DIM;
+      ctx.font = '10px "Geist Mono Variable", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${labels.loss || 'loss'} →`, lx + 8, ly + 16);
+      // drawn portion
+      const total = steps.length - 1;
+      ctx.strokeStyle = VOLT;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i <= idx; i++) {
+        const x = lx + (steps[i].step - 1) / total * lw;
+        const y = ly + lh - (steps[i].loss / maxLoss) * lh;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      // partial segment toward next point
+      if (idx < total) {
+        const x0 = lx + (cur.step - 1) / total * lw;
+        const x1 = lx + (nxt.step - 1) / total * lw;
+        const y0 = ly + lh - (cur.loss / maxLoss) * lh;
+        const y1 = ly + lh - (nxt.loss / maxLoss) * lh;
+        ctx.lineTo(x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac);
+      }
+      ctx.stroke();
+      // live point
+      const px = lx + (cur.step - 1 + frac) / total * lw;
+      const py = ly + lh - (loss / maxLoss) * lh;
+      ctx.fillStyle = VOLT;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // readouts
+      ctx.fillStyle = PAPER;
+      ctx.font = '13px "Geist Mono Variable", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${labels.step || 'step'} ${Math.min(steps.length, Math.floor(progress) + 1)}`, lx, ly + lh + 34);
+      ctx.fillText(`${labels.loss || 'loss'} = ${loss.toFixed(4)}`, lx + 90, ly + lh + 34);
+    }
+
+    function frame(ts: number) {
+      if (start === null) start = ts;
+      const elapsed = ts - start;
+      const progress = elapsed / MS_PER_STEP;
+      if (progress < steps.length) {
+        draw(progress);
+        raf = requestAnimationFrame(frame);
+      } else if (elapsed < steps.length * MS_PER_STEP + HOLD_END) {
+        draw(steps.length - 0.001);
+        raf = requestAnimationFrame(frame);
+      } else {
+        start = null; // loop
+        raf = requestAnimationFrame(frame);
+      }
+    }
+
+    if (reduced) {
+      draw(steps.length - 0.001);
+    } else {
+      const io = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (en.isIntersecting) {
+            cancelAnimationFrame(raf);
+            start = null;
+            raf = requestAnimationFrame(frame);
+          } else {
+            cancelAnimationFrame(raf);
+          }
+        });
+      }, { threshold: 0.2 });
+      io.observe(canvas);
+    }
+  });
+</script>

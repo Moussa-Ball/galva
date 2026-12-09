@@ -371,3 +371,227 @@ h1.lesson-title em {
 @media (max-width: 960px) {
   .index-hero h1 { font-size: 36px; }
 }
+
+/* ── CodeWalk: the surgical dissection ───────────────── */
+.codewalk {
+  margin: 32px 0 36px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--ink-2);
+}
+.cw-file {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--faint);
+  background: var(--ink-3);
+}
+.cw-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--volt);
+  box-shadow: 0 0 8px rgba(212, 255, 63, 0.45);
+}
+.cw-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 200px;
+}
+.cw-pane {
+  border-right: 1px solid var(--line-soft);
+  padding: 14px 0;
+  font-family: var(--mono);
+  font-size: 12.8px;
+  line-height: 1.9;
+  overflow-x: auto;
+  align-content: start;
+  display: grid;
+}
+.cw-line {
+  display: flex;
+  padding: 0 14px 0 0;
+  white-space: pre;
+  cursor: pointer;
+  opacity: 0.52;
+  transition: opacity 200ms, background 200ms;
+  border-left: 2px solid transparent;
+}
+.cw-line:hover { opacity: 0.85; }
+.cw-line.on {
+  opacity: 1;
+  background: rgba(212, 255, 63, 0.06);
+  border-left-color: var(--volt);
+}
+.cw-no {
+  width: 34px;
+  flex-shrink: 0;
+  text-align: right;
+  padding-right: 14px;
+  color: var(--faint);
+  user-select: none;
+  font-size: 11px;
+  line-height: inherit;
+  padding-top: 1px;
+}
+.cw-code { flex: 1; }
+.cw-steps {
+  position: relative;
+  min-height: 200px;
+}
+.cw-step {
+  display: none;
+  padding: 20px 24px 24px;
+  animation: cw-in 240ms ease;
+}
+.cw-step.on { display: block; }
+@keyframes cw-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.cw-stephead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.cw-badge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--volt);
+  border: 1px solid rgba(212, 255, 63, 0.35);
+  border-radius: 99px;
+  padding: 2.5px 10px;
+  flex-shrink: 0;
+}
+.cw-step h4 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.cw-body { font-size: 14.5px; line-height: 1.65; color: #c9c9cf; }
+.cw-body p { margin: 0 0 10px; font-size: 14.5px; }
+.cw-body code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--ink-3);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: #ececf0;
+}
+.cw-inside {
+  margin-top: 14px;
+  border-left: 2px solid var(--volt);
+  background: rgba(212, 255, 63, 0.04);
+  padding: 10px 14px;
+  border-radius: 0 8px 8px 0;
+  font-size: 13.5px;
+  color: #b9b9c0;
+}
+.cw-inside p { margin: 6px 0 0; font-size: 13.5px; }
+.cw-inside code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  color: var(--volt);
+}
+.cw-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--faint);
+  display: block;
+  margin-bottom: 4px;
+}
+.cw-output {
+  margin-top: 14px;
+}
+.cw-output pre {
+  margin: 0;
+  background: #050506;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: #b6f3b0;
+  overflow-x: auto;
+  line-height: 1.6;
+}
+.cw-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 10px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--ink-3);
+}
+.cw-btn {
+  width: 34px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--paper);
+  font-size: 14px;
+  cursor: pointer;
+  transition: border-color 150ms, background 150ms;
+}
+.cw-btn:hover { border-color: var(--volt); background: var(--volt-dim); }
+.cw-pos {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--faint);
+  min-width: 52px;
+  text-align: center;
+}
+@media (max-width: 960px) {
+  .cw-grid { grid-template-columns: 1fr; }
+  .cw-pane { border-right: none; border-bottom: 1px solid var(--line-soft); }
+}
+
+/* ── DialMachine: the learning replayed ──────────────── */
+.dialmachine {
+  margin: 32px 0 36px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--ink-2);
+}
+.dm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--ink-3);
+}
+.dm-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--volt);
+  box-shadow: 0 0 8px rgba(212, 255, 63, 0.45);
+  animation: dm-pulse 2s infinite;
+}
+@keyframes dm-pulse { 50% { opacity: 0.4; } }
+.dm-title {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--faint);
+}
+.dm-body { padding: 18px 14px 8px; display: flex; justify-content: center; }
+.dm-canvas { max-width: 100%; height: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .dm-led { animation: none; }
+}

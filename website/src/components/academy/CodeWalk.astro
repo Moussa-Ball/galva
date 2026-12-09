@@ -1,0 +1,137 @@
+---
+// CodeWalk — the Academy's signature dissection.
+// A program is never a lump of text here: every line (or group of lines) is a
+// step you can walk through, with what the machine actually does inside and
+// the real output it produces. Click lines, use the buttons or arrow keys.
+import { codeToHtml } from 'shiki';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export interface WalkStep {
+  lines: number[]; // 1-based line numbers this step covers
+  title: string;
+  body: string; // trusted HTML — lesson authors write it
+  output?: string; // real program output for these lines
+  inside?: string; // what happens inside the machine (HTML)
+}
+
+interface Props {
+  code: string;
+  steps: WalkStep[];
+  lang?: 'en' | 'fr';
+  file?: string; // example file name, shown as the frame title
+}
+
+const { code, steps, lang = 'en', file } = Astro.props;
+
+const grammar = JSON.parse(
+  readFileSync(join(process.cwd(), '..', 'editors', 'vscode', 'syntaxes', 'galva.tmLanguage.json'), 'utf8'),
+);
+const theme = JSON.parse(
+  readFileSync(join(process.cwd(), 'src', 'styles', 'galva-ink.json'), 'utf8'),
+);
+
+const highlighted = await codeToHtml(code.replace(/\n$/, ''), {
+  lang: { ...grammar, embeddedLangs: [] },
+  theme,
+});
+
+// Wrap every line span in an addressable row with its number.
+const inner = highlighted
+  .replace(/^<pre[^>]*><code>/, '')
+  .replace(/<\/code><\/pre>$/, '');
+const rows = inner
+  .split(/(?=<span class="line")/)
+  .filter((l) => l.trim().length > 0)
+  .map((l, i) => {
+    const text = l.replace(/<span class="line">/, '').replace(/<\/span>\s*$/, '');
+    return `<div class="cw-line" data-n="${i + 1}"><span class="cw-no">${i + 1}</span><span class="cw-code">${text}</span></div>`;
+  })
+  .join('');
+
+const t = lang === 'fr'
+  ? { prev: 'précédent', next: 'suivant', inside: 'à l’intérieur de la machine', output: 'sortie réelle', step: 'pas' }
+  : { prev: 'previous', next: 'next', inside: 'inside the machine', output: 'real output', step: 'step' };
+---
+
+<div class="codewalk" data-codewalk>
+  {file && <div class="cw-file"><span class="cw-dot"></span>{file}</div>}
+  <div class="cw-grid">
+    <div class="cw-pane" role="list" aria-label="program lines">
+      <Fragment set:html={rows} />
+    </div>
+    <div class="cw-steps">
+      {steps.map((step, i) => (
+        <section
+          class:list={['cw-step', { on: i === 0 }]}
+          data-step={i}
+          data-lines={step.lines.join(',')}
+          role="listitem"
+        >
+          <header class="cw-stephead">
+            <span class="cw-badge">{t.step} {i + 1}</span>
+            <h4>{step.title}</h4>
+          </header>
+          <div class="cw-body" set:html={step.body} />
+          {step.inside && (
+            <div class="cw-inside">
+              <span class="cw-tag">{t.inside}</span>
+              <div set:html={step.inside} />
+            </div>
+          )}
+          {step.output && (
+            <div class="cw-output">
+              <span class="cw-tag">{t.output}</span>
+              <pre><code>{step.output}</code></pre>
+            </div>
+          )}
+        </section>
+      ))}
+    </div>
+  </div>
+  <div class="cw-nav">
+    <button type="button" class="cw-btn" data-cw-prev aria-label={t.prev}>←</button>
+    <span class="cw-pos" data-cw-pos>1 / {steps.length}</span>
+    <button type="button" class="cw-btn" data-cw-next aria-label={t.next}>→</button>
+  </div>
+</div>
+
+<script>
+  document.querySelectorAll('[data-codewalk]').forEach((walk) => {
+    const lines = Array.from(walk.querySelectorAll('.cw-line'));
+    const steps = Array.from(walk.querySelectorAll('.cw-step'));
+    const pos = walk.querySelector('[data-cw-pos]');
+    const prev = walk.querySelector('[data-cw-prev]');
+    const next = walk.querySelector('[data-cw-next]');
+    let cur = 0;
+
+    function show(i: number) {
+      cur = Math.max(0, Math.min(steps.length - 1, i));
+      steps.forEach((s, k) => s.classList.toggle('on', k === cur));
+      const wanted = (steps[cur].getAttribute('data-lines') || '').split(',').map(Number);
+      lines.forEach((l) => {
+        const n = Number((l as HTMLElement).dataset.n);
+        l.classList.toggle('on', wanted.includes(n));
+      });
+      if (pos) pos.textContent = `${cur + 1} / ${steps.length}`;
+      steps[cur].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+
+    prev?.addEventListener('click', () => show(cur - 1));
+    next?.addEventListener('click', () => show(cur + 1));
+    walk.addEventListener('keydown', (e) => {
+      if ((e as KeyboardEvent).key === 'ArrowRight') show(cur + 1);
+      if ((e as KeyboardEvent).key === 'ArrowLeft') show(cur - 1);
+    });
+    lines.forEach((l) => {
+      l.addEventListener('click', () => {
+        const n = Number((l as HTMLElement).dataset.n);
+        const idx = steps.findIndex((s) =>
+          (s.getAttribute('data-lines') || '').split(',').map(Number).includes(n),
+        );
+        if (idx >= 0) show(idx);
+      });
+    });
+    show(0);
+  });
+</script>
