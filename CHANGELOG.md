@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — tensor method reductions in the compiled backend
+
+- `x.sum(over: n)` and `x.mean(over: n)` — the method forms of the
+  reductions — compile byte-exact, routing to the same runtime ops as the
+  free forms.
+
 ### Added — closures in the compiled backend (ADR 0005)
 
 - `double = x => x * 2` compiles with the spec's exact semantics: **capture

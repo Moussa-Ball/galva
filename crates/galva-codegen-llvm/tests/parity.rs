@@ -828,3 +828,12 @@ fn closures_capture_tensors_byte_exact() {
         "tensor(n 2) [2.000, 4.000]\n",
     );
 }
+
+#[test]
+fn tensor_method_reductions_byte_exact() {
+    assert_output(
+        "method-reductions",
+        "x = tensor([1.0, 2.0, 3.0, 4.0], axes: [n: 4])\nprint(x.sum(over: n))\nprint(x.mean(over: n))\n",
+        "10.0000\n2.5000\n",
+    );
+}

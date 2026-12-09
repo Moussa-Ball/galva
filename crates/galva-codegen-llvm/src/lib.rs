@@ -4466,6 +4466,62 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop(b)?;
                 result.map(Val::Tensor)
             }
+            "sum" | "mean" => {
+                // x.sum(over: [dimIn]) — the method form of the reduction,
+                // same axes parsing as the free form.
+                let mut over: Option<String> = None;
+                let mut extra = false;
+                for arg in args {
+                    if arg.name.as_ref().map(|i| i.name.as_str()) == Some("over") {
+                        match &arg.value.kind {
+                            ExprKind::List(entries) => {
+                                let mut axes = Vec::new();
+                                for entry in entries {
+                                    if let ExprKind::Ident(axis) = &entry.value.kind {
+                                        axes.push(axis.clone());
+                                    } else {
+                                        return err(
+                                            "`over:` entries are axis names, not expressions",
+                                        );
+                                    }
+                                }
+                                over = Some(axes.join(","));
+                            }
+                            ExprKind::Ident(axis) => {
+                                over = Some(axis.clone());
+                            }
+                            _ => {
+                                return err(
+                                    "`over:` takes axis names — `over: dim` or `over: [batch, dim]`",
+                                );
+                            }
+                        }
+                    } else {
+                        extra = true;
+                    }
+                }
+                let Some(over) = over else {
+                    self.emit_drop(handle)?;
+                    return err(format!("`x.{name}` needs its axes — `x.{name}(over: dim)`"));
+                };
+                if extra {
+                    self.emit_drop(handle)?;
+                    return err(format!("`x.{name}` takes only `over:` — the tensor is `x`"));
+                }
+                let ov = self
+                    .builder
+                    .build_global_string_ptr(&over, "overnames")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                let rt = if name == "sum" {
+                    "galva_rt_sum"
+                } else {
+                    "galva_rt_mean"
+                };
+                let result =
+                    self.rt_call_tensor(rt, &[handle.into(), ov.as_pointer_value().into()]);
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
             "rename" => {
                 // x.rename(tokens, keys) — both names are compile-time axis
                 // literals, never evaluated.
