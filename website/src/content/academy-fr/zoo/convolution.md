@@ -39,3 +39,9 @@ Chaque architecture est un pari sur la forme du problème. La convolution parie 
 Il est bon de savoir que les transformers ont récemment envahi la vision aussi, découpant les images en morceaux et les traitant comme une phrase — un pari avec moins de suppositions et un plus grand appétit en données. Le débat de l'industrie entre les deux paris est vivant, et vous comprenez les deux côtés.
 
 **Suite : [la diffusion](/fr/academy/zoo/diffusion/) — comment les machines ont appris à *créer* des images au lieu de les juger.**
+
+## Les articles derrière cette leçon
+
+- **LeCun, Bottou, Bengio & Haffner, « Gradient-based learning applied to document recognition » (*Proceedings of the IEEE*, 1998)** — LeNet : le réseau convolutif qui lisait les chiffres manuscrits pour les banques, et le plan que chaque réseau de vision suit encore.
+- **Krizhevsky, Sutskever & Hinton, « ImageNet classification with deep convolutional neural networks » (2012)** — AlexNet : le moment où la convolution a rencontré les GPU et les grandes données, et où l’apprentissage profond est devenu dominant.
+- **À étudier :** [CS231n, « Convolutional neural networks for visual recognition »](https://cs231n.github.io/convolutional-networks/) — les notes du cours légendaire et gratuit de Stanford, la référence pour construire l’intuition (en anglais).

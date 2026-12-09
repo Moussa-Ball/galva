@@ -29,3 +29,8 @@ And note the shape once more: forward, measure, adjust. The thermometer is no lo
 You have now met every major species: the neuron and its layers, embeddings, attention and the transformer, convolution, diffusion, memory machines, expert mixtures, spiking networks, reinforcement learners. More importantly, you hold the questions that organize them: *who votes? on what evidence? what is the bet? where does memory live? how does the reward flow?* New architectures will keep arriving — but they will arrive as combinations and variations of what you now understand. The field has no more secrets from you, only details.
 
 **Next: [Part 4 — Mastery](/academy/mastery/design-space/). From understanding what exists to inventing what doesn't.**
+
+## The papers behind this lesson
+
+- **Mnih et al., "Playing Atari with deep reinforcement learning" ([arXiv:1312.5602](https://arxiv.org/abs/1312.5602), 2013)** — DQN: the first network to learn control directly from pixels, beating human players with no game-specific knowledge.
+- **Sutton & Barto, "Reinforcement learning: an introduction"** — the field's own textbook, [free online at incompleteideas.net](https://incompleteideas.net/book/the-book-2nd.html). If you read one book after this academy, read this one.

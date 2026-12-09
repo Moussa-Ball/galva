@@ -56,3 +56,8 @@ Voici la partie sur laquelle il faut s'arrêter : la table commence comme du *br
 Chaque fois qu'un modèle « comprend » du texte, la première chose qui s'est passée à l'intérieur est ceci : des numéros de mots sont devenus des coordonnées dans une géographie apprise. Les transformers de vision le font pour des morceaux d'images, les systèmes de recommandation pour des produits, les modèles de protéines pour des acides aminés. Tout ce qui est catégoriel peut recevoir une maison dans un espace où la distance signifie la similarité — et la maison est toujours apprise, jamais conçue.
 
 **Suite : [l'attention](/fr/academy/zoo/attention/) — le mécanisme qui a permis aux machines de lire en comprenant, et le cœur du transformer.**
+
+## Les articles derrière cette leçon
+
+- **Mikolov, Chen, Corrado & Dean, « Efficient estimation of word representations in vector space » ([arXiv:1301.3781](https://arxiv.org/abs/1301.3781), 2013)** — word2vec : la découverte que le sens devient géométrie — que `king - man + woman` atterrit sur `queen`.
+- **À lire :** [Jay Alammar, « The illustrated word2vec »](https://jalammar.github.io/illustrated-word2vec/) — la visite visuelle la plus claire de la façon dont les mots deviennent des coordonnées (en anglais).

@@ -58,3 +58,9 @@ The neuron is not a metaphor here. It is a sum you can do on your fingers. The e
 A neuron is a **weighted vote with a firing rule**. Learning adjusts the weights; architecture decides who votes on what. When an architecture impresses you, ask the two questions and it will deflate to human size: *who votes? on what evidence?*
 
 **Next: [depth](/academy/zoo/depth/) — why stacking neurons into layers works, the deepest question in the field.**
+
+## The papers behind this lesson
+
+- **McCulloch & Pitts, "A logical calculus of the ideas immanent in nervous activity" (1943)** — the first mathematical neuron: the proof that a threshold unit can compute logic. Every neuron since descends from it.
+- **Rosenblatt, "The perceptron: a probabilistic model for information storage and organization in the brain" (*Psychological Review*, 1958)** — the first *learning* machine: the perceptron, its training rule, and the hype — and backlash — that followed.
+- **Watch:** [3Blue1Brown, "Neural networks" series](https://www.youtube.com/playlist?list=PLZHQObOWTQDNU6R1_67000Dx_ZCJB-3pi) — the finest visual introduction to what a neuron computes, freely available.

@@ -38,3 +38,8 @@ Chacun de ces correctifs a la même forme : une petite décision d'architecture 
 Prenez le comité XOR. La couche cachée traçait des lignes ; le contremaître lisait le motif des lignes. Imaginez maintenant un problème exigeant des *motifs de motifs de lignes*. Deux couches pourraient-elles le résoudre ? Où mettriez-vous la troisième ? Vous n'êtes plus en train d'utiliser des réseaux de neurones — vous êtes en train d'en *concevoir*. Retenez ce sentiment ; la partie 4 le formalise.
 
 **Suite : [embeddings](/fr/academy/zoo/embeddings/) — comment le sens lui-même devient géométrie.**
+
+## Les articles derrière cette leçon
+
+- **Cybenko, « Approximation by superpositions of a sigmoidal function » (1989)** — le théorème d’approximation universelle : une couche cachée *peut* tout représenter — mais peut-être avec un nombre impossible de neurones. La profondeur est la réponse pratique.
+- **He, Zhang, Ren & Sun, « Deep residual learning for image recognition » ([arXiv:1512.03385](https://arxiv.org/abs/1512.03385), 2015)** — les connexions résiduelles : l’astuce simple — rajouter l’entrée à la sortie de chaque couche — qui a permis aux réseaux de passer de dizaines à des centaines de couches.

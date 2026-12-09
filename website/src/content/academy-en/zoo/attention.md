@@ -62,3 +62,9 @@ Twelve lines. No framework, no magic — the actual mechanism that, scaled up an
 Attention is expensive — every word consults every word — but it buys three things nothing else does: **long-distance relationships** (the first and last word can speak directly), **parallelism** (all the dot products happen at once, which GPUs love — the secret reason this mechanism won), and **learned routing** (the machine decides per example what matters, rather than being wired for one pattern). In 2017 the paper *Attention Is All You Need* bet that these three advantages were enough, and built a machine from attention and little else. That machine is next — and you are ready for it.
 
 **Next: [the transformer, assembled](/academy/zoo/transformer/) — the machine that changed the industry, line by line, in a version small enough to hold in your head.**
+
+## The papers behind this lesson
+
+- **Bahdanau, Cho & Bengio, "Neural machine translation by jointly learning to align and translate" ([arXiv:1409.0473](https://arxiv.org/abs/1409.0473), 2014)** — the birth of attention: letting a translator look back at the source words instead of compressing everything into one vector.
+- **Vaswani et al., "Attention is all you need" ([arXiv:1706.03762](https://arxiv.org/abs/1706.03762), 2017)** — the paper that removed everything else: no recurrence, no convolution, only attention. The most influential architecture paper of the decade.
+- **Read:** [Jay Alammar, "The illustrated transformer"](https://jalammar.github.io/illustrated-transformer/) — the classic visual walkthrough, and [distill.pub, "Attention and augmented recurrent neural networks"](https://distill.pub/2016/augmented-rnns/) for attention as a general interface.

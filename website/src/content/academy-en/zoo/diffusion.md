@@ -31,3 +31,8 @@ You will meet this shape again: in how language models write (one word at a time
 Worth knowing, too, where this lives in Galva's own heart: the hero animation on this very website shows an image condensing out of noise. The real machines do it with transformers or convolutional networks inside — you know both species now. Arrangements, again. Always arrangements of the same few organs.
 
 **Next: [memory](/academy/zoo/memory/) — the species attention replaced, and why it is not extinct.**
+
+## The papers behind this lesson
+
+- **Ho, Jain & Abbeel, "Denoising diffusion probabilistic models" ([arXiv:2006.11239](https://arxiv.org/abs/2006.11239), 2020)** — the paper that made diffusion practical: train a network to remove a little noise, repeat, and pure noise becomes a photograph. Every image generator you know descends from it.
+- **Read:** [Lilian Weng, "What are diffusion models?"](https://lilianweng.github.io/posts/2021-07-11-diffusion-models/) — the definitive mathematical walkthrough, generous with intuition.

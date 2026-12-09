@@ -51,3 +51,9 @@ That is the transformer. Not a mystery — a composition: embeddings you underst
 Run it: `cargo run --release -p galva-cli -- run examples/tiny-gpt.gva` (the corpus downloads with a script in the repo). Watch the loss fall. Read the generated text. Then change something — double `hidden`, remove a block — and run again. You are no longer studying the transformer. You are experimenting on it, which is the job.
 
 **Next: the rest of the zoo — [convolution](/academy/zoo/convolution/), [diffusion](/academy/zoo/diffusion/), and the stranger species.**
+
+## The papers behind this lesson
+
+- **Vaswani et al., "Attention is all you need" ([arXiv:1706.03762](https://arxiv.org/abs/1706.03762), 2017)** — the founding document, readable end to end once you have finished this lesson.
+- **Radford et al., "Improving language understanding by generative pre-training" (2018)** — the first GPT: the discovery that a transformer trained to predict the next word learns language itself.
+- **Build it:** [Andrej Karpathy, "Neural networks: zero to hero"](https://karpathy.ai/zero-to-hero.html) — the celebrated free video course where you build GPT from nothing, the perfect companion to this academy. And [the annotated transformer](https://nlp.seas.harvard.edu/annotated-transformer/) — the paper explained line by line in code.

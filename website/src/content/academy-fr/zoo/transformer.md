@@ -51,3 +51,9 @@ C'est ça, le transformer. Pas un mystère — une composition : des embeddings 
 Exécutez-le : `cargo run --release -p galva-cli -- run examples/tiny-gpt.gva` (le corpus se télécharge avec un script dans le dépôt). Regardez la perte descendre. Lisez le texte généré. Puis changez quelque chose — doublez `hidden`, enlevez un bloc — et exécutez encore. Vous n'êtes plus en train d'étudier le transformer. Vous expérimentez dessus, et c'est ça, le métier.
 
 **Suite : le reste du zoo — [la convolution](/fr/academy/zoo/convolution/), [la diffusion](/fr/academy/zoo/diffusion/), et les espèces plus étranges.**
+
+## Les articles derrière cette leçon
+
+- **Vaswani et al., « Attention is all you need » ([arXiv:1706.03762](https://arxiv.org/abs/1706.03762), 2017)** — le document fondateur, lisible de bout en bout une fois cette leçon terminée.
+- **Radford et al., « Improving language understanding by generative pre-training » (2018)** — le premier GPT : la découverte qu’un transformer entraîné à prédire le mot suivant apprend le langage lui-même.
+- **À construire :** [Andrej Karpathy, « Neural networks : zero to hero »](https://karpathy.ai/zero-to-hero.html) — le cours vidéo gratuit célébré où vous construisez GPT à partir de rien, le compagnon parfait de cette académie. Et [the annotated transformer](https://nlp.seas.harvard.edu/annotated-transformer/) — l’article expliqué ligne par ligne en code (en anglais).

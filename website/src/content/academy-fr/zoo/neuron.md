@@ -58,3 +58,9 @@ Le neurone n'est pas une métaphore ici. C'est une somme que vous pouvez faire s
 Un neurone est un **vote pondéré avec une règle d'activation**. L'apprentissage ajuste les poids ; l'architecture décide qui vote sur quoi. Quand une architecture vous impressionne, posez les deux questions et elle redescendra à taille humaine : *qui vote ? sur quelles preuves ?*
 
 **Suite : [la profondeur](/fr/academy/zoo/depth/) — pourquoi empiler les neurones en couches marche, la question la plus profonde du domaine.**
+
+## Les articles derrière cette leçon
+
+- **McCulloch & Pitts, « A logical calculus of the ideas immanent in nervous activity » (1943)** — le premier neurone mathématique : la preuve qu’une unité à seuil peut calculer de la logique. Chaque neurone depuis en descend.
+- **Rosenblatt, « The perceptron : a probabilistic model for information storage and organization in the brain » (*Psychological Review*, 1958)** — la première machine qui *apprend* : le perceptron, sa règle d’entraînement, et l’enthousiasme — puis le retour de bâton — qui ont suivi.
+- **À regarder :** [3Blue1Brown, série « Neural networks »](https://www.youtube.com/playlist?list=PLZHQObOWTQDNU6R1_67000Dx_ZCJB-3pi) — la meilleure introduction visuelle à ce qu’un neurone calcule, librement accessible.

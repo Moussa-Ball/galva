@@ -62,3 +62,9 @@ Douze lignes. Pas de framework, pas de magie — le mécanisme réel qui, passé
 L'attention coûte cher — chaque mot consulte chaque mot — mais elle achète trois choses que rien d'autre n'achète : les **relations à longue distance** (le premier et le dernier mot peuvent se parler directement), le **parallélisme** (tous les produits scalaires arrivent en même temps, ce que les GPU adorent — la raison secrète pour laquelle ce mécanisme a gagné), et le **routage appris** (la machine décide par exemple de ce qui compte, au lieu d'être câblée pour un seul motif). En 2017, l'article *Attention Is All You Need* a parié que ces trois avantages suffisaient, et a construit une machine à partir d'attention et de peu d'autre chose. Cette machine est la suivante — et vous êtes prêt pour elle.
 
 **Suite : [le transformer, assemblé](/fr/academy/zoo/transformer/) — la machine qui a changé l'industrie, ligne par ligne, dans une version assez petite pour tenir dans votre tête.**
+
+## Les articles derrière cette leçon
+
+- **Bahdanau, Cho & Bengio, « Neural machine translation by jointly learning to align and translate » ([arXiv:1409.0473](https://arxiv.org/abs/1409.0473), 2014)** — la naissance de l’attention : laisser un traducteur regarder en arrière vers les mots sources au lieu de tout compresser en un seul vecteur.
+- **Vaswani et al., « Attention is all you need » ([arXiv:1706.03762](https://arxiv.org/abs/1706.03762), 2017)** — l’article qui a tout retiré d’autre : pas de récurrence, pas de convolution, seulement de l’attention. L’article d’architecture le plus influent de la décennie.
+- **À lire :** [Jay Alammar, « The illustrated transformer »](https://jalammar.github.io/illustrated-transformer/) — la visite visuelle classique, et [distill.pub, « Attention and augmented recurrent neural networks »](https://distill.pub/2016/augmented-rnns/) pour l’attention comme interface générale (en anglais).

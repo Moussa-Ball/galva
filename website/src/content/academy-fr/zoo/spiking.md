@@ -27,3 +27,8 @@ L'apprentissage dans de telles machines est plus difficile — une impulsion est
 La grenouille de Galvani, enfin. Le langage porte le nom du moment où l'électricité fut découverte dans le tissu vivant — et sa feuille de route inclut les neurones à impulsions comme citoyens de première classe : des déclarations `neuron` avec de vraies unités (`20ms`, `-65mV`), parce qu'un langage construit pour l'IA devrait pouvoir dire ce que le cerveau fait vraiment, dans les unités que la biologie utilise. Cette partie est encore en construction — le compilateur traite les unités comme des types aujourd'hui, et les constructions de simulation arrivent avec leur jalon. Quand il arrivera, l'espèce la plus étrange du zoo sera inscriptible dans le même langage que toutes les autres. Une seule grammaire, d'un GPT à un petit cortex — c'était la promesse de la page d'accueil, et maintenant vous savez ce qu'elle veut dire.
 
 **Suite : [le renforcement](/fr/academy/zoo/reinforcement/) — apprendre sans réponses, des conséquences seules.**
+
+## Les articles derrière cette leçon
+
+- **Maass, « Networks of spiking neurons : the third generation of neural network models » (*Neural Computation*, 1997)** — l’argument fondateur : le timing des impulsions porte une information que les taux de décharge ne peuvent pas porter, pour une fraction de l’énergie.
+- **Davies et al., « Loihi : a neuromorphic manycore processor with on-chip learning » (2018)** — la puce neuromorphique d’Intel : la preuve matérielle que le pari des impulsions est pris au sérieux.

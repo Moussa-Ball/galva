@@ -29,3 +29,8 @@ Et notez encore une fois la forme : avant, mesurer, ajuster. Le thermomètre n'e
 Vous avez maintenant rencontré chaque espèce majeure : le neurone et ses couches, les embeddings, l'attention et le transformer, la convolution, la diffusion, les machines à mémoire, les mélanges d'experts, les réseaux à impulsions, les apprenants par renforcement. Plus important, vous tenez les questions qui les organisent : *qui vote ? sur quelles preuves ? quel est le pari ? où vit la mémoire ? comment coule la récompense ?* De nouvelles architectures continueront d'arriver — mais elles arriveront comme des combinaisons et des variations de ce que vous comprenez maintenant. Le domaine n'a plus de secrets pour vous, seulement des détails.
 
 **Suite : [partie 4 — la maîtrise](/fr/academy/mastery/design-space/). De comprendre ce qui existe à inventer ce qui n'existe pas.**
+
+## Les articles derrière cette leçon
+
+- **Mnih et al., « Playing Atari with deep reinforcement learning » ([arXiv:1312.5602](https://arxiv.org/abs/1312.5602), 2013)** — DQN : le premier réseau à apprendre le contrôle directement depuis les pixels, battant des joueurs humains sans connaissance spécifique au jeu.
+- **Sutton & Barto, « Reinforcement learning : an introduction »** — le manuel du domaine, [gratuit en ligne sur incompleteideas.net](https://incompleteideas.net/book/the-book-2nd.html). Si vous ne lisez qu’un livre après cette académie, lisez celui-ci (en anglais).

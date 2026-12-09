@@ -31,3 +31,8 @@ Vous rencontrerez cette forme encore : dans la façon dont les modèles de langu
 Il est bon de savoir aussi où cela vit dans le cœur de Galva : l'animation du hero de ce site même montre une image se condensant hors du bruit. Les vraies machines le font avec des transformers ou des réseaux de convolution dedans — vous connaissez les deux espèces maintenant. Des arrangements, encore. Toujours des arrangements des mêmes quelques organes.
 
 **Suite : [la mémoire](/fr/academy/zoo/memory/) — l'espèce que l'attention a remplacée, et pourquoi elle n'est pas éteinte.**
+
+## Les articles derrière cette leçon
+
+- **Ho, Jain & Abbeel, « Denoising diffusion probabilistic models » ([arXiv:2006.11239](https://arxiv.org/abs/2006.11239), 2020)** — l’article qui a rendu la diffusion pratique : entraîner un réseau à retirer un peu de bruit, répéter, et le bruit pur devient une photographie. Chaque générateur d’images que vous connaissez en descend.
+- **À lire :** [Lilian Weng, « What are diffusion models ? »](https://lilianweng.github.io/posts/2021-07-11-diffusion-models/) — la visite mathématique de référence, généreuse en intuition (en anglais).

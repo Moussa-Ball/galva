@@ -31,3 +31,9 @@ Regardez ce que coûte l'attention : chaque mot consulte chaque mot, donc un tex
 La leçon n'est pas quelle espèce gagne. La leçon est que **les deux architectures sont deux réponses à la même question** — comment les mots se relient-ils à travers la distance ? — avec des forces opposées : l'attention paie plus de calcul pour des relations plus riches, la récurrence compresse pour l'économie. En lisant les nouvelles de la recherche avec ce cadre, vous ne serez plus jamais perdu : chaque nouvelle architecture est un nouveau point sur ce compromis, et les intéressantes disent *pourquoi*.
 
 **Suite : [le mélange d'experts](/fr/academy/zoo/experts/) — comment les plus grosses machines restent abordables : un hôpital de spécialistes avec un triage.**
+
+## Les articles derrière cette leçon
+
+- **Graves, Wayne & Danihelka, « Neural Turing machines » ([arXiv:1410.5401](https://arxiv.org/abs/1410.5401), 2014)** — la banque de mémoire différentiable : un réseau qui apprend à lire et écrire un ruban externe, l’attention comme mécanisme d’adressage.
+- **Hochreiter & Schmidhuber, « Long short-term memory » (1997)** — la cellule mémoire originelle : la conception à portes qui a permis aux réseaux récurrents de se souvenir sur des centaines de pas.
+- **À lire :** [colah, « Understanding LSTM networks »](https://colah.github.io/posts/2015-08-Understanding-LSTMs/) — l’article qui a appris au monde ce que font les portes ; ses schémas sont devenus la norme partout (en anglais).

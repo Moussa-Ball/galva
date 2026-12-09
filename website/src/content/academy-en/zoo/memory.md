@@ -31,3 +31,9 @@ Watch what attention costs: every word consults every word, so a text twice as l
 The lesson is not which species wins. The lesson is that **the two architectures are two answers to the same question** — how do words relate across distance? — with opposite strengths: attention pays more compute for richer relationships, recurrence compresses for cheapness. Reading research news with this frame, you will never be lost again: each new architecture is a new point on that trade-off, and the interesting ones say *why*.
 
 **Next: [mixture of experts](/academy/zoo/experts/) — how the biggest machines stay affordable: a hospital of specialists with a triage desk.**
+
+## The papers behind this lesson
+
+- **Graves, Wayne & Danihelka, "Neural Turing machines" ([arXiv:1410.5401](https://arxiv.org/abs/1410.5401), 2014)** — the differentiable memory bank: a network that learns to read and write an external tape, attention as the addressing mechanism.
+- **Hochreiter & Schmidhuber, "Long short-term memory" (1997)** — the original memory cell: the gated design that let recurrent networks remember across hundreds of steps.
+- **Read:** [colah, "Understanding LSTM networks"](https://colah.github.io/posts/2015-08-Understanding-LSTMs/) — the post that taught the world what the gates do; the diagrams became the standard everywhere.

@@ -39,3 +39,9 @@ Every architecture is a bet about the shape of the problem. Convolution bets: *m
 It is worth knowing that transformers have lately invaded vision too, chopping images into patches and treating them as a sentence — a bet with fewer assumptions and a bigger appetite for data. The industry argument between the two bets is live, and you understand both sides.
 
 **Next: [diffusion](/academy/zoo/diffusion/) — how machines learned to *create* images instead of judging them.**
+
+## The papers behind this lesson
+
+- **LeCun, Bottou, Bengio & Haffner, "Gradient-based learning applied to document recognition" (*Proceedings of the IEEE*, 1998)** — LeNet: the convolutional network that read handwritten digits for banks, and the blueprint every vision network still follows.
+- **Krizhevsky, Sutskever & Hinton, "ImageNet classification with deep convolutional neural networks" (2012)** — AlexNet: the moment convolution met GPUs and big data, and deep learning went mainstream.
+- **Study:** [CS231n, "Convolutional neural networks for visual recognition"](https://cs231n.github.io/convolutional-networks/) — Stanford's legendary free course notes, the reference for building intuition.

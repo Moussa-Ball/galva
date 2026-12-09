@@ -27,3 +27,8 @@ Learning in such machines is harder — a spike is a hard step, and hard steps g
 Galvani's frog, at last. The language is named for the moment electricity was discovered inside living tissue — and its roadmap includes spiking neurons as first-class citizens: `neuron` declarations with real units (`20ms`, `-65mV`), because a language built for AI should be able to say what the brain actually does, in the units biology uses. That part is still being built — the compiler treats units as types today, and the simulation constructs arrive with their milestone. When it lands, the zoo's strangest species will be writable in the same language as all the others. One grammar, from GPT to a small cortex — that was the promise on the landing page, and now you know what it means.
 
 **Next: [reinforcement](/academy/zoo/reinforcement/) — learning without answers, from consequences alone.**
+
+## The papers behind this lesson
+
+- **Maass, "Networks of spiking neurons: the third generation of neural network models" (*Neural Computation*, 1997)** — the founding argument: spike timing carries information that firing rates cannot, at a fraction of the energy.
+- **Davies et al., "Loihi: a neuromorphic manycore processor with on-chip learning" (2018)** — Intel's neuromorphic chip: the hardware evidence that the spiking bet is being taken seriously.

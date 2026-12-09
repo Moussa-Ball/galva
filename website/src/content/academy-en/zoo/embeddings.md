@@ -56,3 +56,8 @@ Here is the part worth pausing on: the table starts as *noise* — `randn`, rand
 Whenever a model "understands" text, the first thing that happened inside was this: word-numbers became coordinates in a learned geography. Vision transformers do it for image patches, recommender systems for products, protein models for amino acids. Anything categorical can be given a home in a space where distance means similarity — and the home is always learned, never designed.
 
 **Next: [attention](/academy/zoo/attention/) — the mechanism that let machines read with understanding, and the heart of the transformer.**
+
+## The papers behind this lesson
+
+- **Mikolov, Chen, Corrado & Dean, "Efficient estimation of word representations in vector space" ([arXiv:1301.3781](https://arxiv.org/abs/1301.3781), 2013)** — word2vec: the discovery that meaning becomes geometry — that `king - man + woman` lands on `queen`.
+- **Read:** [Jay Alammar, "The illustrated word2vec"](https://jalammar.github.io/illustrated-word2vec/) — the clearest visual tour of how words become coordinates.

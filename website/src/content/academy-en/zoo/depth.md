@@ -38,3 +38,8 @@ Every one of these fixes is the same shape: a small architectural decision that 
 Take the XOR committee. The hidden layer drew lines; the foreman read the pattern of lines. Now imagine a problem needing *patterns of patterns of lines*. Could two layers solve it? Where would you put the third? You are no longer using neural networks — you are *designing* them. Hold on to that feeling; Part 4 formalizes it.
 
 **Next: [embeddings](/academy/zoo/embeddings/) — how meaning itself becomes geometry.**
+
+## The papers behind this lesson
+
+- **Cybenko, "Approximation by superpositions of a sigmoidal function" (1989)** — the universal approximation theorem: one hidden layer *can* represent anything — but perhaps with an impossible number of neurons. Depth is the practical answer.
+- **He, Zhang, Ren & Sun, "Deep residual learning for image recognition" ([arXiv:1512.03385](https://arxiv.org/abs/1512.03385), 2015)** — residual connections: the simple trick — add the input back to the output of each layer — that let networks grow from tens to hundreds of layers deep.

@@ -23,3 +23,8 @@ And then training does something nobody programmed: the committees *specialize*.
 Nothing is free, and mastery is knowing the price. All experts must fit in memory even when asleep — the hospital pays rent for every doctor. The router's decisions are hard switches in a machine that learns through smooth slopes, so training it has real subtleties (how do you keep it from sending everyone to the same popular expert? the answer is a small extra loss term rewarding balance — another dial turned toward hotter). And distributing experts across many machines is genuine engineering. The idea is simple; the art is real. That combination — a one-line idea, a career of refinement — is a fair description of half the breakthroughs in this field.
 
 **Next: [spiking networks](/academy/zoo/spiking/) — the species that copies the brain most closely, and the future it hints at.**
+
+## The papers behind this lesson
+
+- **Shazeer et al., "Outrageously large neural networks: the sparsely-gated mixture-of-experts layer" ([arXiv:1701.06538](https://arxiv.org/abs/1701.06538), 2017)** — the original modern mixture of experts: a hundred-billion-parameter layer where each token wakes only a few experts.
+- **Fedus, Zoph & Shazeer, "Switch transformers: scaling to trillion parameter models with simple and efficient sparsity" ([arXiv:2101.03961](https://arxiv.org/abs/2101.03961), 2021)** — the simplification that made experts industrial: route each token to exactly one expert.
