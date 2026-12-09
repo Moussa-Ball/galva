@@ -6,6 +6,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — data builtins compile; learn-mnist trains natively, byte-exact
+
+- `idxImages`, `idxLabels` and `accuracy` compile — the IDX parsing mirrors
+  the oracle down to the magic bytes, and accuracy's argmax-over-the-class-
+  axis logic is the same loop in both engines.
+- `examples/learn-mnist.gva` — a real two-layer network trained end to end
+  on 60000 handwritten digits — **compiles to a native binary and trains
+  byte-exact**: same loss at every logged step, same final accuracy, digit
+  for digit. The compiled backend now trains real machine-learning programs.
+
 ### Added — closures cross every boundary in the compiled backend
 
 - Passing closures as arguments, capturing loop variables fresh per

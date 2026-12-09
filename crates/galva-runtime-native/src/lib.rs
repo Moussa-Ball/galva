@@ -989,6 +989,99 @@ export!(galva_rt_tensor_from_list(list_handle: *const ListHandle, elem_tag: c_lo
     }
 });
 
+// accuracy(logits, targets) — the class axis is the one logits axis missing
+// from targets; argmax over it per cell, ids compared exactly, fraction as a
+// float word bitcast like every float builtin.
+export!(galva_rt_accuracy(logits_handle: *const Handle, targets_handle: *const Handle) -> c_longlong = {
+    let logits = unsafe { read(logits_handle) };
+    let targets = unsafe { read(targets_handle) };
+    let missing: Vec<usize> = logits
+        .axes
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| targets.axes.iter().all(|t| t.name != a.name))
+        .map(|(i, _)| i)
+        .collect();
+    if missing.len() != 1 {
+        fatal("cannot tell which axis holds the class scores");
+    }
+    let pos = missing[0];
+    let size = logits.axes[pos].size;
+    let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
+    let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
+    let cells = outer * inner;
+    if targets.data.len() != cells {
+        fatal("targets and logits disagree on the number of examples");
+    }
+    let mut correct = 0usize;
+    for (cell, target) in targets.data.iter().enumerate() {
+        let o = cell / inner;
+        let i = cell % inner;
+        let base = (o * size) * inner + i;
+        let mut best = 0usize;
+        let mut bestv = f32::NEG_INFINITY;
+        for c in 0..size {
+            let v = logits.data[base + c * inner];
+            if v > bestv {
+                bestv = v;
+                best = c;
+            }
+        }
+        if *target as usize == best {
+            correct += 1;
+        }
+    }
+    ((correct as f64 / cells as f64).to_bits()) as c_longlong
+});
+
+// idxImages/idxLabels — uncompressed IDX files, exactly the interpreter's
+// parsing: big-endian dimensions, pixels normalized to 0..1 for images,
+// raw ids for labels. Axes are `examples` x `pixels` and `examples`.
+export!(galva_rt_idx_images(path_handle: *const StrHandle) -> *mut Handle = {
+    let path = unsafe { read_str(path_handle) }.clone();
+    let bytes = std::fs::read(path.as_str())
+        .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
+    if bytes.len() < 16 || bytes[0..4] != [0, 0, 0x08, 0x03] {
+        fatal("not an IDX image file (bad magic number)");
+    }
+    let count = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let rows = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    let cols = u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let pixels = rows * cols;
+    if bytes.len() < 16 + count * pixels {
+        fatal("IDX image file is truncated");
+    }
+    let data: Vec<f32> = bytes[16..16 + count * pixels]
+        .iter()
+        .map(|b| *b as f32 / 255.0)
+        .collect();
+    match Tensor::from_data(
+        vec![Axis::new("examples", count), Axis::new("pixels", pixels)],
+        data,
+    ) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_idx_labels(path_handle: *const StrHandle) -> *mut Handle = {
+    let path = unsafe { read_str(path_handle) }.clone();
+    let bytes = std::fs::read(path.as_str())
+        .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
+    if bytes.len() < 8 || bytes[0..4] != [0, 0, 0x08, 0x01] {
+        fatal("not an IDX label file (bad magic number)");
+    }
+    let count = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    if bytes.len() < 8 + count {
+        fatal("IDX label file is truncated");
+    }
+    let data: Vec<f32> = bytes[8..8 + count].iter().map(|b| *b as f32).collect();
+    match Tensor::from_data(vec![Axis::new("examples", count)], data) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 export!(galva_rt_char_tokens(path_handle: *const StrHandle) -> *mut ObjHandle = {
     let path = unsafe { read_str(path_handle) }.clone();
     let text = std::fs::read_to_string(path.as_str())

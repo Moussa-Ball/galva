@@ -731,6 +731,21 @@ impl<'ctx> Compiler<'ctx> {
             None,
         );
         self.module.add_function(
+            "galva_rt_idx_images",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_idx_labels",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_accuracy",
+            i64t.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
             "galva_rt_detokenize",
             ptr.fn_type(&[ptr.into(), ptr.into()], false),
             None,
@@ -2161,6 +2176,12 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     if name == "charTokens" {
                         return self.char_tokens_call(args);
+                    }
+                    if name == "idxImages" || name == "idxLabels" {
+                        return self.idx_call(name, args);
+                    }
+                    if name == "accuracy" {
+                        return self.accuracy_call(args);
                     }
                     if name == "detokenize" {
                         return self.detokenize_call(args);
@@ -6106,6 +6127,79 @@ impl<'ctx> Compiler<'ctx> {
             Some(p) => Ok(Val::Text(p)),
             None => self.text_literal(""),
         }
+    }
+
+    /// `accuracy(logits, targets)` — returns the fraction as a float, the
+    /// runtime bitpacks it into the word like every float builtin.
+    fn accuracy_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 2 {
+            return err("`accuracy` needs logits and targets");
+        }
+        let la = self.expr(&args[0].value)?;
+        let logits = self.as_tensor_handle(la)?;
+        let ta = self.expr(&args[1].value)?;
+        let targets = self.as_tensor_handle(ta)?;
+        let function = self
+            .module
+            .get_function("galva_rt_accuracy")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(function, &[logits.into(), targets.into()], "acc")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.emit_drop(logits)?;
+        self.emit_drop(targets)?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+            call.try_as_basic_value()
+        else {
+            return err("accuracy did not return a word — internal error");
+        };
+        let f = self
+            .builder
+            .build_bit_cast(word, self.context.f64_type(), "accf")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .into_float_value();
+        Ok(Val::Float(f))
+    }
+
+    /// `idxImages(path)`/`idxLabels(path)` — the IDX data builtins, the
+    /// same parsing as the oracle down to the magic bytes.
+    fn idx_call(
+        &mut self,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 1 {
+            return err(format!("`{name}` takes the file path"));
+        }
+        let v = self.expr(&args[0].value)?;
+        let Val::Text(path) = v else {
+            self.drop_value(v)?;
+            return err(format!("`{name}` needs a string path"));
+        };
+        let rt = if name == "idxImages" {
+            "galva_rt_idx_images"
+        } else {
+            "galva_rt_idx_labels"
+        };
+        let function = self
+            .module
+            .get_function(rt)
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(function, &[path.into()], "idx")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        self.emit_drop_str(path)?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(handle)) =
+            call.try_as_basic_value()
+        else {
+            return err("idx builtin did not return a tensor — internal error");
+        };
+        Ok(Val::Tensor(handle))
     }
 
     /// `charTokens(path)` — the corpus object, shape registered once.
