@@ -1,0 +1,10 @@
+---
+source: crates/galva-syntax/tests/snapshots.rs
+expression: "render_errors(\"x = 1;\\n\")"
+---
+error[E0012]: semicolons are not needed in Galva — remove the `;`
+  --> example.gva:1:6
+    |
+  1 | x = 1;
+    |      ^ not needed
+    |

@@ -108,7 +108,7 @@ impl Parser<'_> {
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(
             Diagnostic::error(message)
-                .with_code("E0200")
+                .with_code("E0010")
                 .with_label(Label::primary(span, "")),
         );
     }
@@ -118,7 +118,7 @@ impl Parser<'_> {
         let span = self.cur_span();
         self.diagnostics.push(
             Diagnostic::error(format!("expected {what}, but found {found}"))
-                .with_code("E0201")
+                .with_code("E0011")
                 .with_label(Label::primary(span, "here")),
         );
     }
@@ -140,7 +140,7 @@ impl Parser<'_> {
                 let span = self.cur_span();
                 self.diagnostics.push(
                     Diagnostic::error("semicolons are not needed in Galva — remove the `;`")
-                        .with_code("E0202")
+                        .with_code("E0012")
                         .with_label(Label::primary(span, "not needed")),
                 );
                 self.advance();
@@ -1572,7 +1572,7 @@ mod tests {
                 .diagnostics
                 .items
                 .iter()
-                .any(|d| d.code == Some("E0202"))
+                .any(|d| d.code == Some("E0012"))
         );
     }
 

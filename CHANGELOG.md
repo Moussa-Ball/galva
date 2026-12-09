@@ -6,6 +6,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `galva check` accepts directories and several paths; `galva build` runs the
+  static checker first, so a program with errors never reaches the backend.
+- Diagnostic codes de-duplicated: lexer and parser errors now use E0001–E0012,
+  leaving E01xx for the checker. Backend failures report E0301.
+- `galva-types` is split into `checker`, `types` and `units` modules (no
+  behaviour change). Lambda, layer, run and kernel parameter annotations are
+  validated like function parameters.
+
 ### Added — checked type annotations (ADR 0009, SPEC §5.1)
 
 - Annotations on parameters, returns and constants are verified — they were

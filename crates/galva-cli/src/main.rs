@@ -1,7 +1,7 @@
 //! The `galva` command line tool.
 //!
-//! Commands today: `check` (parse a file and report problems). Everything else —
-//! build, run, serve — lands with its compiler milestone.
+//! Commands: `run` (reference interpreter), `check` (parse + static checking),
+//! `fmt` (layout normalization), `build` (native executable via LLVM 18).
 
 use std::process::ExitCode;
 
@@ -77,19 +77,32 @@ fn build(args: &[String]) -> ExitCode {
         }
         return ExitCode::FAILURE;
     }
+    let base_dir = std::path::Path::new(&path)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let mut checker = galva_types::Checker::new();
+    checker.base_dir = Some(base_dir.clone());
+    checker.check_program(&parsed.program);
+    let checked = galva_types::dedupe(checker.diagnostics);
+    if checked.has_errors() {
+        for diagnostic in &checked.items {
+            let out = render::render(diagnostic, &source, &path, color);
+            eprintln!("{}", out.text);
+        }
+        return ExitCode::FAILURE;
+    }
     let object_path = std::env::temp_dir().join(format!(
         "galva-build-{}-{}.o",
         std::process::id(),
         path.replace('/', "_")
     ));
-    let base_dir = std::path::Path::new(&path)
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
     if let Err(err) =
         galva_codegen_llvm::compile_to_object_in(&parsed.program, &object_path, &base_dir)
     {
-        eprintln!("cannot compile {path}: {err}");
+        let diag = galva_diagnostics::Diagnostic::error(err.to_string()).with_code("E0301");
+        let out = render::render(&diag, &source, &path, color);
+        eprintln!("{}", out.text);
         return ExitCode::FAILURE;
     }
     let exe =
@@ -155,10 +168,10 @@ USAGE:
     galva <COMMAND>
 
 COMMANDS:
-    run <file.gva>     Run a Galva program (scalar subset for now)
-    check <file.gva>   Parse a file and report every problem found
+    run <file.gva>     Run a Galva program in the reference interpreter
+    check <path>…      Parse and statically check files or directories
     fmt <file.gva>…    Format files in place (layout normalization, v1)
-    build <file.gva>   Compile to a native executable (integer subset, M5 slice 1)
+    build <file.gva>   Compile to a native executable via LLVM 18
 
 OPTIONS:
     -h, --help         Show this message
@@ -230,45 +243,78 @@ fn run(args: &[String]) -> ExitCode {
 }
 
 fn check(args: &[String]) -> ExitCode {
-    let Some(path) = args.first() else {
-        eprintln!("`galva check` needs a file, e.g. `galva check model.gva`");
+    if args.is_empty() {
+        eprintln!("`galva check` needs a file or directory, e.g. `galva check model.gva`");
         return ExitCode::FAILURE;
-    };
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(err) => {
-            eprintln!("cannot read {path}: {err}");
-            return ExitCode::FAILURE;
+    }
+    let mut files = Vec::new();
+    for arg in args {
+        let p = std::path::Path::new(arg);
+        if p.is_dir() {
+            let Ok(entries) = std::fs::read_dir(p) else {
+                eprintln!("cannot read directory {arg}");
+                return ExitCode::FAILURE;
+            };
+            let mut dir_files: Vec<std::path::PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|path| path.extension().is_some_and(|ext| ext == "gva"))
+                .collect();
+            dir_files.sort();
+            files.extend(dir_files);
+        } else {
+            files.push(p.to_path_buf());
         }
-    };
-    let parsed = parse_str(&source);
-    // Static checking follows parsing: names, types, named-axis shapes.
-    let mut diagnostics = parsed.diagnostics.clone();
-    if !parsed.diagnostics.has_errors() {
-        let mut checker = galva_types::Checker::new();
-        checker.base_dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf());
-        checker.check_program(&parsed.program);
-        diagnostics = checker.diagnostics;
     }
-    if diagnostics.is_empty() {
-        println!("{path}: no problems found");
-        return ExitCode::SUCCESS;
+    if files.is_empty() {
+        eprintln!("no `.gva` files found");
+        return ExitCode::FAILURE;
     }
-    let color = ColorChoice::Auto;
-    for diagnostic in &diagnostics.items {
-        let out = render::render(diagnostic, &source, path, color);
-        eprintln!("{}", out.text);
+    let mut any_failed = false;
+    for file in files {
+        let path = file.to_string_lossy().into_owned();
+        let source = match std::fs::read_to_string(&file) {
+            Ok(source) => source,
+            Err(err) => {
+                eprintln!("cannot read {path}: {err}");
+                any_failed = true;
+                continue;
+            }
+        };
+        let parsed = parse_str(&source);
+        let mut diagnostics = parsed.diagnostics.clone();
+        if !parsed.diagnostics.has_errors() {
+            let mut checker = galva_types::Checker::new();
+            checker.base_dir = file.parent().map(|p| p.to_path_buf());
+            checker.check_program(&parsed.program);
+            diagnostics = galva_types::dedupe(checker.diagnostics);
+        }
+        if diagnostics.is_empty() {
+            println!("{path}: no problems found");
+            continue;
+        }
+        let color = ColorChoice::Auto;
+        for diagnostic in &diagnostics.items {
+            let out = render::render(diagnostic, &source, &path, color);
+            eprintln!("{}", out.text);
+        }
+        let errors = diagnostics
+            .items
+            .iter()
+            .filter(|d| d.severity == galva_diagnostics::Severity::Error)
+            .count();
+        let warnings = diagnostics.items.len() - errors;
+        eprintln!(
+            "{path}: {errors} error{}, {warnings} warning{}",
+            if errors == 1 { "" } else { "s" },
+            if warnings == 1 { "" } else { "s" },
+        );
+        if errors > 0 {
+            any_failed = true;
+        }
     }
-    let errors = diagnostics
-        .items
-        .iter()
-        .filter(|d| d.severity == galva_diagnostics::Severity::Error)
-        .count();
-    let warnings = diagnostics.items.len() - errors;
-    eprintln!(
-        "{path}: {errors} error{}, {warnings} warning{}",
-        if errors == 1 { "" } else { "s" },
-        if warnings == 1 { "" } else { "s" },
-    );
-    ExitCode::FAILURE
+    if any_failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }

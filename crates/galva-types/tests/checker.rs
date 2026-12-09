@@ -521,3 +521,72 @@ fn the_annotation_diagnostic_points_at_both_sides() {
         .collect();
     insta::assert_snapshot!(rendered.join("\n"));
 }
+
+#[test]
+fn layer_and_model_bodies_and_calls_are_checked() {
+    let clean = "\
+layer Linear(dimIn, dim) {
+  w = weights([dimIn, dim])
+  run(x) {
+    return x.dot(w, over: [dimIn])
+  }
+}
+l = Linear(4, 3)
+y = l(randn([batch: 2, dimIn: 4]))
+";
+    assert!(messages(clean).is_empty(), "got: {:?}", messages(clean));
+
+    let bad_body = "\
+layer Bad(dimIn) {
+  run(x) {
+    return x + undefinedName
+  }
+}
+";
+    assert_eq!(messages(bad_body).len(), 1);
+
+    let bad_ann = "\
+layer Scaled(scale: f32) {
+  run(x: text) {
+    return x
+  }
+}
+s = Scaled(\"wrong\")
+r = s(123)
+";
+    assert_eq!(messages(bad_ann).len(), 2, "got: {:?}", messages(bad_ann));
+}
+
+#[test]
+fn kernel_lambda_range_object_and_pipe_are_checked() {
+    let kernel_clean = "\
+kernel fastNorm(x: [tokens, dim], scale: [dim]) -> [tokens, dim] {
+  parallel t in tokens {
+    total = sum(d in dim) { x[t, d] ** 2 }
+    for d in dim {
+      out[t, d] = x[t, d] / sqrt(total / dim + 1e-5) * scale[d]
+    }
+  }
+}
+";
+    assert!(
+        messages(kernel_clean).is_empty(),
+        "got: {:?}",
+        messages(kernel_clean)
+    );
+
+    let bad_lambda = "f = x => x + missingVar\n";
+    assert_eq!(messages(bad_lambda).len(), 1);
+
+    let bad_range = "r = 20ms..5mV\n";
+    assert_eq!(messages(bad_range).len(), 1);
+
+    let bad_object = "o = { a: missingField }\n";
+    assert_eq!(messages(bad_object).len(), 1);
+
+    let bad_pipe = "\
+fn f(x: text) = x
+y = 42 -> f
+";
+    assert_eq!(messages(bad_pipe).len(), 1);
+}

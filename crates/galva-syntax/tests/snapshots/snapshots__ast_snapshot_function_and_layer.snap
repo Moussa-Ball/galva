@@ -1,0 +1,553 @@
+---
+source: crates/galva-syntax/tests/snapshots.rs
+expression: parsed.program
+---
+Program {
+    stmts: [
+        Stmt {
+            kind: Fn(
+                FnDecl {
+                    name: Ident {
+                        name: "norm",
+                        span: Span {
+                            start: 3,
+                            end: 7,
+                        },
+                    },
+                    params: [
+                        Param {
+                            name: Ident {
+                                name: "x",
+                                span: Span {
+                                    start: 8,
+                                    end: 9,
+                                },
+                            },
+                            ty: Some(
+                                TypeExpr {
+                                    kind: Tensor {
+                                        axes: [
+                                            ListEntry {
+                                                label: None,
+                                                value: Expr {
+                                                    kind: Ident(
+                                                        "tokens",
+                                                    ),
+                                                    span: Span {
+                                                        start: 12,
+                                                        end: 18,
+                                                    },
+                                                },
+                                            },
+                                            ListEntry {
+                                                label: None,
+                                                value: Expr {
+                                                    kind: Ident(
+                                                        "dim",
+                                                    ),
+                                                    span: Span {
+                                                        start: 20,
+                                                        end: 23,
+                                                    },
+                                                },
+                                            },
+                                        ],
+                                        dtype: Some(
+                                            Ident {
+                                                name: "f32",
+                                                span: Span {
+                                                    start: 25,
+                                                    end: 28,
+                                                },
+                                            },
+                                        ),
+                                    },
+                                    span: Span {
+                                        start: 11,
+                                        end: 28,
+                                    },
+                                },
+                            ),
+                            default: None,
+                            span: Span {
+                                start: 8,
+                                end: 9,
+                            },
+                        },
+                        Param {
+                            name: Ident {
+                                name: "eps",
+                                span: Span {
+                                    start: 30,
+                                    end: 33,
+                                },
+                            },
+                            ty: Some(
+                                TypeExpr {
+                                    kind: Named {
+                                        name: Ident {
+                                            name: "f32",
+                                            span: Span {
+                                                start: 35,
+                                                end: 38,
+                                            },
+                                        },
+                                        args: [],
+                                    },
+                                    span: Span {
+                                        start: 35,
+                                        end: 38,
+                                    },
+                                },
+                            ),
+                            default: Some(
+                                Expr {
+                                    kind: Float(
+                                        "1e-5",
+                                    ),
+                                    span: Span {
+                                        start: 41,
+                                        end: 45,
+                                    },
+                                },
+                            ),
+                            span: Span {
+                                start: 30,
+                                end: 45,
+                            },
+                        },
+                    ],
+                    ret: Some(
+                        TypeExpr {
+                            kind: Tensor {
+                                axes: [
+                                    ListEntry {
+                                        label: None,
+                                        value: Expr {
+                                            kind: Ident(
+                                                "tokens",
+                                            ),
+                                            span: Span {
+                                                start: 51,
+                                                end: 57,
+                                            },
+                                        },
+                                    },
+                                    ListEntry {
+                                        label: None,
+                                        value: Expr {
+                                            kind: Ident(
+                                                "dim",
+                                            ),
+                                            span: Span {
+                                                start: 59,
+                                                end: 62,
+                                            },
+                                        },
+                                    },
+                                ],
+                                dtype: Some(
+                                    Ident {
+                                        name: "f32",
+                                        span: Span {
+                                            start: 64,
+                                            end: 67,
+                                        },
+                                    },
+                                ),
+                            },
+                            span: Span {
+                                start: 50,
+                                end: 67,
+                            },
+                        },
+                    ),
+                    body: Block(
+                        Block {
+                            stmts: [
+                                Stmt {
+                                    kind: Return(
+                                        Some(
+                                            Expr {
+                                                kind: Binary {
+                                                    op: Div,
+                                                    left: Expr {
+                                                        kind: Ident(
+                                                            "x",
+                                                        ),
+                                                        span: Span {
+                                                            start: 79,
+                                                            end: 80,
+                                                        },
+                                                    },
+                                                    right: Expr {
+                                                        kind: Call {
+                                                            callee: Expr {
+                                                                kind: Ident(
+                                                                    "sqrt",
+                                                                ),
+                                                                span: Span {
+                                                                    start: 83,
+                                                                    end: 87,
+                                                                },
+                                                            },
+                                                            args: [
+                                                                Arg {
+                                                                    name: None,
+                                                                    value: Expr {
+                                                                        kind: Binary {
+                                                                            op: Add,
+                                                                            left: Expr {
+                                                                                kind: Call {
+                                                                                    callee: Expr {
+                                                                                        kind: Ident(
+                                                                                            "mean",
+                                                                                        ),
+                                                                                        span: Span {
+                                                                                            start: 88,
+                                                                                            end: 92,
+                                                                                        },
+                                                                                    },
+                                                                                    args: [
+                                                                                        Arg {
+                                                                                            name: None,
+                                                                                            value: Expr {
+                                                                                                kind: Binary {
+                                                                                                    op: Mul,
+                                                                                                    left: Expr {
+                                                                                                        kind: Ident(
+                                                                                                            "x",
+                                                                                                        ),
+                                                                                                        span: Span {
+                                                                                                            start: 93,
+                                                                                                            end: 94,
+                                                                                                        },
+                                                                                                    },
+                                                                                                    right: Expr {
+                                                                                                        kind: Ident(
+                                                                                                            "x",
+                                                                                                        ),
+                                                                                                        span: Span {
+                                                                                                            start: 97,
+                                                                                                            end: 98,
+                                                                                                        },
+                                                                                                    },
+                                                                                                },
+                                                                                                span: Span {
+                                                                                                    start: 93,
+                                                                                                    end: 98,
+                                                                                                },
+                                                                                            },
+                                                                                        },
+                                                                                        Arg {
+                                                                                            name: Some(
+                                                                                                Ident {
+                                                                                                    name: "over",
+                                                                                                    span: Span {
+                                                                                                        start: 100,
+                                                                                                        end: 104,
+                                                                                                    },
+                                                                                                },
+                                                                                            ),
+                                                                                            value: Expr {
+                                                                                                kind: Ident(
+                                                                                                    "dim",
+                                                                                                ),
+                                                                                                span: Span {
+                                                                                                    start: 106,
+                                                                                                    end: 109,
+                                                                                                },
+                                                                                            },
+                                                                                        },
+                                                                                    ],
+                                                                                    block: None,
+                                                                                },
+                                                                                span: Span {
+                                                                                    start: 88,
+                                                                                    end: 110,
+                                                                                },
+                                                                            },
+                                                                            right: Expr {
+                                                                                kind: Ident(
+                                                                                    "eps",
+                                                                                ),
+                                                                                span: Span {
+                                                                                    start: 113,
+                                                                                    end: 116,
+                                                                                },
+                                                                            },
+                                                                        },
+                                                                        span: Span {
+                                                                            start: 88,
+                                                                            end: 116,
+                                                                        },
+                                                                    },
+                                                                },
+                                                            ],
+                                                            block: None,
+                                                        },
+                                                        span: Span {
+                                                            start: 83,
+                                                            end: 117,
+                                                        },
+                                                    },
+                                                },
+                                                span: Span {
+                                                    start: 79,
+                                                    end: 117,
+                                                },
+                                            },
+                                        ),
+                                    ),
+                                    span: Span {
+                                        start: 72,
+                                        end: 117,
+                                    },
+                                },
+                            ],
+                            span: Span {
+                                start: 68,
+                                end: 119,
+                            },
+                        },
+                    ),
+                    attrs: [],
+                    exported: false,
+                    span: Span {
+                        start: 0,
+                        end: 119,
+                    },
+                },
+            ),
+            span: Span {
+                start: 0,
+                end: 119,
+            },
+        },
+        Stmt {
+            kind: Layer(
+                LayerDecl {
+                    name: Ident {
+                        name: "Block",
+                        span: Span {
+                            start: 127,
+                            end: 132,
+                        },
+                    },
+                    params: [
+                        Param {
+                            name: Ident {
+                                name: "dim",
+                                span: Span {
+                                    start: 133,
+                                    end: 136,
+                                },
+                            },
+                            ty: None,
+                            default: None,
+                            span: Span {
+                                start: 133,
+                                end: 136,
+                            },
+                        },
+                    ],
+                    body: Block {
+                        stmts: [
+                            Stmt {
+                                kind: Assign {
+                                    targets: [
+                                        Expr {
+                                            kind: Ident(
+                                                "w",
+                                            ),
+                                            span: Span {
+                                                start: 142,
+                                                end: 143,
+                                            },
+                                        },
+                                    ],
+                                    op: Assign,
+                                    value: Expr {
+                                        kind: Call {
+                                            callee: Expr {
+                                                kind: Ident(
+                                                    "weights",
+                                                ),
+                                                span: Span {
+                                                    start: 146,
+                                                    end: 153,
+                                                },
+                                            },
+                                            args: [
+                                                Arg {
+                                                    name: None,
+                                                    value: Expr {
+                                                        kind: List(
+                                                            [
+                                                                ListEntry {
+                                                                    label: None,
+                                                                    value: Expr {
+                                                                        kind: Ident(
+                                                                            "dim",
+                                                                        ),
+                                                                        span: Span {
+                                                                            start: 155,
+                                                                            end: 158,
+                                                                        },
+                                                                    },
+                                                                },
+                                                                ListEntry {
+                                                                    label: Some(
+                                                                        Ident {
+                                                                            name: "hidden",
+                                                                            span: Span {
+                                                                                start: 160,
+                                                                                end: 166,
+                                                                            },
+                                                                        },
+                                                                    ),
+                                                                    value: Expr {
+                                                                        kind: Binary {
+                                                                            op: Mul,
+                                                                            left: Expr {
+                                                                                kind: Ident(
+                                                                                    "dim",
+                                                                                ),
+                                                                                span: Span {
+                                                                                    start: 168,
+                                                                                    end: 171,
+                                                                                },
+                                                                            },
+                                                                            right: Expr {
+                                                                                kind: Int(
+                                                                                    "2",
+                                                                                ),
+                                                                                span: Span {
+                                                                                    start: 174,
+                                                                                    end: 175,
+                                                                                },
+                                                                            },
+                                                                        },
+                                                                        span: Span {
+                                                                            start: 168,
+                                                                            end: 175,
+                                                                        },
+                                                                    },
+                                                                },
+                                                            ],
+                                                        ),
+                                                        span: Span {
+                                                            start: 154,
+                                                            end: 176,
+                                                        },
+                                                    },
+                                                },
+                                            ],
+                                            block: None,
+                                        },
+                                        span: Span {
+                                            start: 146,
+                                            end: 177,
+                                        },
+                                    },
+                                },
+                                span: Span {
+                                    start: 142,
+                                    end: 177,
+                                },
+                            },
+                            Stmt {
+                                kind: RunDef {
+                                    params: [
+                                        Param {
+                                            name: Ident {
+                                                name: "x",
+                                                span: Span {
+                                                    start: 185,
+                                                    end: 186,
+                                                },
+                                            },
+                                            ty: None,
+                                            default: None,
+                                            span: Span {
+                                                start: 185,
+                                                end: 186,
+                                            },
+                                        },
+                                    ],
+                                    body: Block {
+                                        stmts: [
+                                            Stmt {
+                                                kind: Return(
+                                                    Some(
+                                                        Expr {
+                                                            kind: Binary {
+                                                                op: Pipe,
+                                                                left: Expr {
+                                                                    kind: Ident(
+                                                                        "x",
+                                                                    ),
+                                                                    span: Span {
+                                                                        start: 201,
+                                                                        end: 202,
+                                                                    },
+                                                                },
+                                                                right: Expr {
+                                                                    kind: Ident(
+                                                                        "norm",
+                                                                    ),
+                                                                    span: Span {
+                                                                        start: 206,
+                                                                        end: 210,
+                                                                    },
+                                                                },
+                                                            },
+                                                            span: Span {
+                                                                start: 201,
+                                                                end: 210,
+                                                            },
+                                                        },
+                                                    ),
+                                                ),
+                                                span: Span {
+                                                    start: 194,
+                                                    end: 210,
+                                                },
+                                            },
+                                        ],
+                                        span: Span {
+                                            start: 188,
+                                            end: 214,
+                                        },
+                                    },
+                                },
+                                span: Span {
+                                    start: 181,
+                                    end: 214,
+                                },
+                            },
+                        ],
+                        span: Span {
+                            start: 138,
+                            end: 216,
+                        },
+                    },
+                    attrs: [],
+                    exported: false,
+                    span: Span {
+                        start: 121,
+                        end: 216,
+                    },
+                },
+            ),
+            span: Span {
+                start: 121,
+                end: 216,
+            },
+        },
+    ],
+    span: Span {
+        start: 0,
+        end: 217,
+    },
+}

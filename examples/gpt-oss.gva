@@ -17,7 +17,7 @@ layer Attention(dim, heads, kvHeads, headDim, window, sliding) {
 
   run(x) {
     q, k, v = qkv(norm(x)).split(
-      q: [kvHeads, heads / kvHeads, headDim],
+      q: [kvHeads, group: heads / kvHeads, headDim],
       k: [kvHeads, headDim],
       v: [kvHeads, headDim],
     )

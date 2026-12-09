@@ -164,7 +164,7 @@ impl Lexer<'_> {
         self.error(
             Span::new(start, self.pos),
             "this comment is never closed",
-            "E0102",
+            "E0003",
         );
     }
 
@@ -262,7 +262,7 @@ impl Lexer<'_> {
                 self.error(
                     Span::new(token_start, self.pos),
                     "this text is never closed",
-                    "E0101",
+                    "E0002",
                 );
                 return Some(if opening {
                     TokenKind::Text
@@ -400,7 +400,7 @@ impl Lexer<'_> {
                     self.error(
                         Span::new(start, start + 1),
                         "unexpected `!` — in Galva, write `not` instead",
-                        "E0103",
+                        "E0004",
                     );
                     self.pos += 1;
                     None
@@ -433,7 +433,7 @@ impl Lexer<'_> {
                 self.error(
                     Span::new(start, start + 1),
                     "unexpected `&` — in Galva, write `and` instead",
-                    "E0103",
+                    "E0004",
                 );
                 self.pos += 1;
                 None
@@ -442,7 +442,7 @@ impl Lexer<'_> {
                 self.error(
                     Span::new(start, start + 1),
                     "unexpected `|` — in Galva, write `or` instead",
-                    "E0103",
+                    "E0004",
                 );
                 self.pos += 1;
                 None
@@ -451,7 +451,7 @@ impl Lexer<'_> {
                 self.error(
                     Span::new(start, start + ch.len_utf8()),
                     format!("unexpected character `{ch}`"),
-                    "E0100",
+                    "E0001",
                 );
                 self.pos += ch.len_utf8();
                 None

@@ -1,0 +1,17 @@
+---
+source: crates/galva-syntax/tests/snapshots.rs
+expression: render_errors(source)
+---
+error[E0002]: this text is never closed
+  --> example.gva:1:5
+    |
+  1 | s = "hello
+    |     ^^^^^^
+    |
+
+error[E0003]: this comment is never closed
+  --> example.gva:2:1
+    |
+  2 | /* still open
+    | ^^^^^^^^^^^^^
+    |

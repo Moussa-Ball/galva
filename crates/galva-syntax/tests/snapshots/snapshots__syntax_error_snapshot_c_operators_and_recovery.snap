@@ -1,0 +1,38 @@
+---
+source: crates/galva-syntax/tests/snapshots.rs
+expression: render_errors(source)
+---
+error[E0004]: unexpected `!` — in Galva, write `not` instead
+  --> example.gva:1:6
+    |
+  1 | ok = !flag && ready
+    |      ^
+    |
+
+error[E0004]: unexpected `&` — in Galva, write `and` instead
+  --> example.gva:1:12
+    |
+  1 | ok = !flag && ready
+    |            ^
+    |
+
+error[E0004]: unexpected `&` — in Galva, write `and` instead
+  --> example.gva:1:13
+    |
+  1 | ok = !flag && ready
+    |             ^
+    |
+
+error[E0011]: expected a new line, but found a name
+  --> example.gva:1:15
+    |
+  1 | ok = !flag && ready
+    |               ^^^^^ here
+    |
+
+error[E0011]: expected a new line, but found `=`
+  --> example.gva:3:3
+    |
+  3 | y = 2
+    |   ^ here
+    |
