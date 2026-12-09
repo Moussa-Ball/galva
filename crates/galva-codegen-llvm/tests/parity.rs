@@ -940,3 +940,12 @@ fn objects_as_layer_members_byte_exact() {
         "32\n3\n2\n",
     );
 }
+
+#[test]
+fn tensor_negation_byte_exact() {
+    assert_output(
+        "tensor-negation",
+        "x = tensor([1.0, -2.0, 3.0], axes: [n: 3])\nprint(-x)\nprint(-x * -1)\n",
+        "tensor(n 3) [-1.000, 2.000, -3.000]\ntensor(n 3) [1.000, -2.000, 3.000]\n",
+    );
+}

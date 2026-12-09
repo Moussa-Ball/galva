@@ -416,6 +416,7 @@ unary!(galva_rt_sqrt, sqrt);
 unary!(galva_rt_tanh, tanh);
 unary!(galva_rt_relu, relu);
 unary!(galva_rt_sigmoid, sigmoid);
+unary!(galva_rt_neg, neg);
 
 /// One axis name as a string — `over` for single-axis ops.
 fn parse_one(spec: *const c_char) -> String {

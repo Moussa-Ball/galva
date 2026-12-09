@@ -6,6 +6,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — tensor negation in the compiled backend
+
+- `-x` on tensors compiles byte-exact through the shared unary-op
+  machinery — no more `0 - x` workaround.
+
 ### Added — objects as layer members in the compiled backend
 
 - `cfg = { width: dim, depth: 2 }` in member position compiles — config

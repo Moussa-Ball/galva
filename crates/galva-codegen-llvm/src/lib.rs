@@ -521,6 +521,7 @@ impl<'ctx> Compiler<'ctx> {
         // are opaque pointers, axis names are comma-joined static strings.
         let un_type = ptr.fn_type(&[ptr.into()], false);
         for name in [
+            "galva_rt_neg",
             "galva_rt_exp",
             "galva_rt_log",
             "galva_rt_sqrt",
@@ -2200,9 +2201,11 @@ impl<'ctx> Compiler<'ctx> {
                     (UnOp::Neg, Val::Bool(_)) => err(
                         "negating a boolean is not in the compiled subset — booleans are their own type",
                     ),
-                    (UnOp::Neg, Val::Tensor(_)) => err(
-                        "negating a tensor is not in the compiled subset yet — write `0 - x` for now",
-                    ),
+                    (UnOp::Neg, Val::Tensor(h)) => {
+                        let result = self.rt_call_tensor("galva_rt_neg", &[h.into()]);
+                        self.emit_drop(h)?;
+                        result.map(Val::Tensor)
+                    }
                     (UnOp::Neg, Val::List(_, _)) => {
                         err("negating a list is not in the compiled subset")
                     }
