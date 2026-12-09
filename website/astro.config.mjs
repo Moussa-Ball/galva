@@ -12,7 +12,8 @@ export default defineConfig({
       description:
         'Galva is an open-source programming language for artificial intelligence — native speed, named tensor axes, honest error messages.',
       logo: {
-        src: './src/assets/spark.svg',
+        light: './src/assets/mark-light.svg',
+        dark: './src/assets/spark.svg',
         alt: 'Galva',
       },
       favicon: '/favicon.svg',

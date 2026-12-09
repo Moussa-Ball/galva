@@ -1,209 +1,471 @@
 ---
 // The landing page — one component for both languages, fed by i18n strings.
-import '@fontsource-variable/inter';
-import '@fontsource-variable/jetbrains-mono';
-import '../styles/custom.css';
+// Every code sample and terminal output below is real: the programs pass
+// `galva check` or produce exactly the diagnostics shown (AGENTS.md §2, §8).
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
+import '@fontsource/instrument-serif/400-italic.css';
 import '../styles/landing.css';
 import { highlightGalva } from '../highlight';
 import type { LandingStrings } from '../i18n';
-import spark from '../assets/spark.svg';
+import mark from '../assets/spark.svg';
 
 interface Props {
   s: LandingStrings;
 }
-
 const { s } = Astro.props;
+const fr = s.lang === 'fr';
+const base = fr ? '/fr' : '';
+const docs = `${base}/getting-started/what-is-galva/`;
+const install = `${base}/getting-started/installation/`;
+const firstModel = `${base}/getting-started/first-model/`;
+const errorsPage = `${base}/language/error-messages/`;
+const roadmapPage = `${base}/roadmap/status/`;
+const contributing = `${base}/roadmap/contributing/`;
+const axesPage = `${base}/language/named-axes/`;
+const gh = 'https://github.com/Moussa-Ball/galva';
+const clone = 'git clone https://github.com/Moussa-Ball/galva.git';
 
-const heroCode = `layer Experts(dim, hidden, experts) {
-  norm   = RMSNorm(dim)
-  router = Linear(dim, experts)
-  up     = Linear(dim, hidden * 2, copies: experts)
-  down   = Linear(hidden, dim,     copies: experts)
-
-  run(x) {
-    h    = norm(x)
-    best = router(h).top(4)
-    y    = h -> up.pick(best) -> swiglu() -> down.pick(best)
-    return x + sum(y * softmax(best.scores), over: expertsPerToken)
-  }
+// std/nn.gva, verbatim — the attention every Galva GPT uses today.
+const attention = `export fn causalAttention(x, wq, wk, wv, wo, heads, headDim, tokens) {
+  h = rmsNorm(x)
+  hIn = h.rename(dim, dimIn)
+  q = hIn.dot(wq, over: [dimIn]).split(dim, into: [heads, headDim])
+  k = hIn.dot(wk, over: [dimIn]).split(dim, into: [heads, headDim])
+  v = hIn.dot(wv, over: [dimIn]).split(dim, into: [heads, headDim])
+  k = k.rename(tokens, keys)
+  v = v.rename(tokens, keys)
+  scores = q.dot(k, over: [headDim]) / (headDim ** 0.5)
+  scores = scores + causalMask(tokens)
+  attn = softmax(scores, over: keys)
+  out = attn.dot(v, over: [keys])
+  return out.dot(wo, over: [heads, headDim])
 }`;
+const attentionLines = attention.split('\n').map((l) => highlightGalva(l) || ' ');
+const firstLine = 45;
 
-const heroHtml = highlightGalva(heroCode);
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-// The error showcase is built as a string: newlines between inline elements do
-// not survive component compilation, and this block is pre-formatted.
-const errorDemo = [
-  '<span class="gv-err-head">error: these shapes don\u2019t fit together</span>',
-  '',
-  '  12 |   q, k = rope(q, k)',
-  '     | <span class="gv-err-under">               ^^^^^^^^^</span> <span class="gv-err-note">rope expects headDim = 64, but k has headDim = 80</span>',
-  '',
-  '  <span class="gv-err-why">why:</span> <span class="gv-err-note">k comes from `qkv.split` on line 9</span>',
-  '  <span class="gv-err-fix">fix:</span> <span class="gv-err-note">check `headDim` in your config</span>',
-].join('\n');
+// Terminal session, run on the development machine on 2026-12-09.
+const terminal = [
+  ['p', 'galva check examples/tiny-gpt.gva'],
+  ['o', 'examples/tiny-gpt.gva: no problems found'],
+  ['b', ''],
+  ['p', 'galva build fib.gva -o fib'],
+  ['p', 'time ./fib'],
+  ['o', '2178309'],
+  ['d', 'real    0m0,015s'],
+  ['b', ''],
+  ['p', 'time galva run fib.gva'],
+  ['o', '2178309'],
+  ['d', 'real    0m4,669s'],
+]
+  .map(([k, t]) =>
+    k === 'p'
+      ? `<span class="t-p">$</span> ${esc(t)}`
+      : k === 'o'
+        ? `<span class="t-o">${esc(t)}</span>`
+        : k === 'd'
+          ? `<span class="t-d">${esc(t)}</span>`
+          : '',
+  )
+  .join('\n');
 
-const docsPath = s.lang === 'fr' ? '/fr/getting-started/what-is-galva/' : '/getting-started/what-is-galva/';
-const roadmapPath = s.lang === 'fr' ? '/fr/roadmap/status/' : '/roadmap/status/';
+// Real diagnostics, verbatim from `galva check`.
+const cases = [
+  {
+    file: 'attention.gva',
+    src: `heads = 4
+headDim = 8
+tokens = 32
+q = randn([heads, tokens, headDim], seed: 1)
+k = randn([heads, tokens, 16], seed: 2)
+scores = q.dot(k, over: [headDim])`,
+    out: `error[E0201]: cannot contract over \`headDim\` — both tensors need that axis
+  --> attention.gva:6:10
+    |
+  6 | scores = q.dot(k, over: [headDim])
+    |          ^^^^^^^^^^^^^^^^^^^^^^^^^ in this contraction
+    |`,
+  },
+  {
+    file: 'neuron.gva',
+    src: `tau = 20ms
+rest = -65mV
+v = tau + rest`,
+    out: `error[E0112]: these units don't fit together — you cannot add time and voltage
+  --> neuron.gva:3:5
+    |
+  3 | v = tau + rest
+    |     ^^^ this is time
+  3 | v = tau + rest
+    |           ^^^^ this is voltage
+    |
+ why: units are checked at compile time so a wrong one never reaches the hardware
+ fix: give both sides the same unit, or check which quantity you actually meant`,
+  },
+  {
+    file: 'schedule.gva',
+    src: `warmup = true
+lr = none
+if warmup { lr = 0.001 }
+step = lr * 2`,
+    out: `error[E0110]: \`lr\` may be none here — check it before using it
+  --> schedule.gva:4:8
+    |
+  2 | lr = none
+    |      ---- none comes from here
+  4 | step = lr * 2
+    |        ^^ arithmetic needs a value
+    |
+ why: on at least one path to this line, \`lr\` is still none
+ fix: check it first with \`if lr != none { … }\`, or give a default with \`lr ?? fallback\``,
+  },
+];
+const paint = (out: string) =>
+  out
+    .split('\n')
+    .map((l) => {
+      const e = esc(l);
+      if (l.startsWith('error')) {
+        const i = e.indexOf(':');
+        return `<span class="d-err">${e.slice(0, i)}</span><span class="d-head">${e.slice(i)}</span>`;
+      }
+      if (l.startsWith(' why:')) return `<span class="d-why">why:</span>${e.slice(5)}`;
+      if (l.startsWith(' fix:')) return `<span class="d-fix">fix:</span>${e.slice(5)}`;
+      if (/^\s+-->/.test(l)) return `<span class="d-dim">${e}</span>`;
+      const caret = e.match(/^(\s+\|\s*)([\^-]+)(.*)$/);
+      if (caret) {
+        const cls = caret[2][0] === '^' ? 'd-mark' : 'd-origin';
+        return `<span class="d-dim">${caret[1]}</span><span class="${cls}">${caret[2]}${caret[3]}</span>`;
+      }
+      const gutter = e.match(/^(\s+\d+ \|)(.*)$/);
+      if (gutter) return `<span class="d-dim">${gutter[1]}</span>${gutter[2]}`;
+      return `<span class="d-dim">${e}</span>`;
+    })
+    .join('\n');
+const painted = cases.map((c) => ({ ...c, srcHtml: highlightGalva(c.src), outHtml: paint(c.out) }));
+const ticks = Array.from({ length: 61 }, (_, i) => i);
 ---
 
 <!doctype html>
-<html lang={s.lang} data-theme="dark">
+<html lang={s.lang}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{s.metaTitle}</title>
     <meta name="description" content={s.metaDescription} />
+    <meta name="theme-color" content="#050506" />
     <meta property="og:title" content={s.metaTitle} />
     <meta property="og:description" content={s.metaDescription} />
     <meta property="og:type" content="website" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="canonical" href={`https://galva-lang.dev${fr ? '/fr/' : '/'}`} />
     <link rel="alternate" hreflang="en" href="https://galva-lang.dev/" />
     <link rel="alternate" hreflang="fr" href="https://galva-lang.dev/fr/" />
   </head>
   <body>
-    <div class="gv-page">
-      <div class="gv-glow" aria-hidden="true"></div>
-      <svg class="gv-net" aria-hidden="true" viewBox="0 0 1200 640" preserveAspectRatio="xMidYMin slice">
-        <defs>
-          <linearGradient id="gv-wire" x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0" stop-color="#8b7cff" stop-opacity="0"/>
-            <stop offset="0.5" stop-color="#8b7cff" stop-opacity="0.55"/>
-            <stop offset="1" stop-color="#3fd9ff" stop-opacity="0"/>
-          </linearGradient>
-        </defs>
-        <g class="gv-wires" stroke="url(#gv-wire)" stroke-width="1" fill="none">
-          <path id="gv-w1" d="M-20 120 C 260 60, 420 220, 700 150 S 1100 60, 1240 140"/>
-          <path id="gv-w2" d="M-20 300 C 200 360, 480 240, 720 330 S 1060 420, 1240 300"/>
-          <path id="gv-w3" d="M-20 480 C 300 420, 520 560, 780 470 S 1080 380, 1240 500"/>
-        </g>
-        <g class="gv-pulses" fill="#aef3ff">
-          <circle r="2.6"><animateMotion dur="9s" repeatCount="indefinite"><mpath href="#gv-w1"/></animateMotion></circle>
-          <circle r="2.6"><animateMotion dur="12s" begin="-4s" repeatCount="indefinite"><mpath href="#gv-w2"/></animateMotion></circle>
-          <circle r="2.6"><animateMotion dur="10s" begin="-7s" repeatCount="indefinite"><mpath href="#gv-w3"/></animateMotion></circle>
-        </g>
-      </svg>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="nav">
+      <div class="wrap nav-in">
+        <a class="brand" href={fr ? '/fr/' : '/'} aria-label="Galva">
+          <img src={mark.src} alt="" width="26" height="26" />
+          <span>galva</span>
+        </a>
+        <nav class="nav-links" aria-label="Main">
+          <a href={axesPage}>{s.nav.language}</a>
+          <a href={docs}>{s.nav.docs}</a>
+          <a href={roadmapPage}>{s.nav.roadmap}</a>
+          <a href={gh}>{s.nav.github}</a>
+        </nav>
+        <div class="nav-end">
+          <a class="lang" href={s.otherLangPath} hreflang={fr ? 'en' : 'fr'}>{s.otherLangLabel}</a>
+          <a class="btn btn-sm btn-light" href={install}>{s.nav.start}</a>
+        </div>
+      </div>
+    </header>
 
-      <nav class="gv-nav">
-        <div class="gv-nav-inner">
-          <a class="gv-brand" href={s.lang === 'fr' ? '/fr/' : '/'}>
-            <img src={spark.src} alt="" width="30" height="30" />
-            <span>Galva</span>
-          </a>
-          <div class="gv-nav-links">
-            <a href={docsPath}>{s.navDocs}</a>
-            <a href={roadmapPath}>{s.navRoadmap}</a>
-            <a href="https://github.com/Moussa-Ball/galva">GitHub</a>
-            <a class="gv-lang" href={s.otherLangPath}>{s.otherLangLabel}</a>
+    <main id="main">
+      <section class="hero">
+        <svg class="dial" viewBox="0 0 800 800" aria-hidden="true">
+          <circle cx="400" cy="400" r="390" class="dial-ring" />
+          <circle cx="400" cy="400" r="300" class="dial-ring" />
+          <circle cx="400" cy="400" r="210" class="dial-ring faint" />
+          <g class="dial-ticks">
+            {ticks.map((i) => {
+              const a = (-210 + i * 4) * (Math.PI / 180);
+              const long = i % 5 === 0;
+              const r1 = long ? 352 : 364;
+              return (
+                <line
+                  x1={400 + 376 * Math.cos(a)}
+                  y1={400 + 376 * Math.sin(a)}
+                  x2={400 + r1 * Math.cos(a)}
+                  y2={400 + r1 * Math.sin(a)}
+                  class={long ? 'long' : ''}
+                />
+              );
+            })}
+          </g>
+          <g class="needle">
+            <line x1="400" y1="400" x2="400" y2="92" />
+            <circle cx="400" cy="400" r="9" />
+          </g>
+          <circle r="4" class="dial-spark">
+            <animateMotion dur="24s" repeatCount="indefinite" path="M400 10 A390 390 0 1 1 399.9 10" />
+          </circle>
+        </svg>
+
+        <div class="wrap hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow"><span class="led" aria-hidden="true"></span><span>{s.eyebrow}</span></p>
+            <h1>
+              {s.titleA} <em>{s.titleEm}</em> {s.titleB}
+            </h1>
+          </div>
+          <div class="hero-side">
+            <p class="lede">{s.sub}</p>
+            <div class="ctas">
+              <a class="btn btn-light" href={docs}>
+                {s.ctaPrimary}
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9m-4-4 4 4-4 4" stroke="currentColor" stroke-width="1.6" fill="none" /></svg>
+              </a>
+              <a class="btn btn-ghost" href={gh}>
+                <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+                {s.ctaSecondary}
+              </a>
+            </div>
+            <div class="clone">
+              <code><span class="t-p">$</span> {clone}</code>
+              <button type="button" data-copy={clone} data-done={s.copied}>{s.copy}</button>
+            </div>
           </div>
         </div>
-      </nav>
 
-      <header class="gv-hero">
+        <div class="wrap shot-wrap">
+          <div class="shot">
+            <div class="shot-bar">
+              <div class="tabs">
+                <span class="tab on">std/nn.gva</span>
+                <span class="tab">examples/tiny-gpt.gva</span>
+              </div>
+              <span class="shot-meta">Galva · UTF-8</span>
+            </div>
+            <div class="shot-body">
+              <pre class="editor"><code>{attentionLines.map((l, i) => (
+                <span class="ln"><span class="num">{firstLine + i}</span><span set:html={l} /></span>
+              ))}</code></pre>
+              <div class="term">
+                <div class="term-bar"><span>zsh</span><span>~/galva</span></div>
+                <pre set:html={terminal} />
+              </div>
+            </div>
+          </div>
+          <div class="chip chip-a"><span class="led" aria-hidden="true"></span>{s.chipChecked}</div>
+          <div class="chip chip-b"><span class="eq">0 B</span>{s.chipExact}</div>
+        </div>
+      </section>
+
+      <section class="proof wrap" aria-label="Facts">
+        <dl class="proof-grid">
+          {s.proof.map((p) => (
+            <div>
+              <dt>{p.value}</dt>
+              <dd>{p.label}</dd>
+            </div>
+          ))}
+        </dl>
+        <p class="footnote">{s.proofNote}</p>
+      </section>
+
+      <section class="sec wrap split">
         <div>
-          <span class="gv-badge"><i class="gv-pulse"></i>{s.badge}</span>
-          <h1 class="gv-display">
-            {s.heroTitleA}<br />
-            <span class="gv-gradient-text">{s.heroTitleB}</span>
-          </h1>
-          <p class="gv-hero-sub">{s.heroSub}</p>
-          <div class="gv-ctas">
-            <a class="gv-btn gv-btn-primary" href={docsPath}>{s.ctaDocs}</a>
-            <a class="gv-btn gv-btn-ghost" href="https://github.com/Moussa-Ball/galva">{s.ctaGithub}</a>
+          <p class="kicker">{s.axes.kicker}</p>
+          <h2>{s.axes.title}</h2>
+          <p class="sec-body">{s.axes.body}</p>
+          <ul class="points">
+            {s.axes.points.map((p) => (
+              <li><strong>{p.title}</strong><span>{p.body}</span></li>
+            ))}
+          </ul>
+        </div>
+        <figure class="tensor" aria-hidden="true">
+          <svg viewBox="0 0 520 450">
+            <defs>
+              <pattern id="cells" width="22" height="22" patternUnits="userSpaceOnUse">
+                <path d="M22 0H0V22" fill="none" stroke="rgba(255,255,255,.08)" />
+              </pattern>
+            </defs>
+            <g transform="translate(70 50)">
+              <polygon points="88,0 352,0 264,88 0,88" class="face top" />
+              <polygon points="264,88 352,0 352,220 264,308" class="face side" />
+              <rect x="0" y="88" width="264" height="220" class="face front" />
+              <rect x="0" y="88" width="264" height="220" fill="url(#cells)" />
+              <rect x="0" y="176" width="264" height="22" class="slice" />
+              <line x1="0" y1="330" x2="264" y2="330" class="axis" />
+              <text x="132" y="356" class="axis-label">tokens</text>
+              <line x1="-22" y1="88" x2="-22" y2="308" class="axis" />
+              <text x="-34" y="198" class="axis-label" transform="rotate(-90 -34 198)">headDim</text>
+              <line x1="282" y1="320" x2="370" y2="232" class="axis" />
+              <text x="352" y="296" class="axis-label">heads</text>
+            </g>
+          </svg>
+          <figcaption>
+            <code set:html={highlightGalva('scores = q.dot(k, over: [headDim])')} />
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="sec wrap">
+        <div class="sec-head">
+          <p class="kicker">{s.errors.kicker}</p>
+          <h2>{s.errors.title}</h2>
+          <p class="sec-body">{s.errors.body}</p>
+        </div>
+        <div class="diag">
+          {painted.map((_, i) => (
+            <input type="radio" name="diag" id={`diag-${i}`} checked={i === 0} />
+          ))}
+          <div class="diag-tabs" role="tablist">
+            {s.errors.tabs.map((t, i) => (
+              <label for={`diag-${i}`}>{t}</label>
+            ))}
+            <a class="diag-more" href={errorsPage}>E0110 · E0112 · E0201 →</a>
           </div>
+          {painted.map((c) => (
+            <div class="diag-panel">
+              <div class="diag-src">
+                <div class="pane-title">{c.file}</div>
+                <pre><code set:html={c.srcHtml} /></pre>
+              </div>
+              <div class="diag-out">
+                <div class="pane-title"><span class="t-p">$</span> galva check {c.file}</div>
+                <pre set:html={c.outHtml} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <p class="footnote">{s.errors.note}</p>
+      </section>
+
+      <section class="sec wrap">
+        <div class="sec-head">
+          <p class="kicker">{s.engines.kicker}</p>
+          <h2>{s.engines.title}</h2>
+          <p class="sec-body">{s.engines.body}</p>
+        </div>
+        <div class="engines">
+          <div class="flow">
+            <div class="node"><span class="node-k">.gva</span>{s.engines.source}</div>
+            <div class="wire" aria-hidden="true"></div>
+            <div class="node"><span class="node-k">galva check</span>{s.engines.check}</div>
+            <div class="fork" aria-hidden="true"><span></span><span></span></div>
+            <div class="pair">
+              <div class="node"><span class="node-k">{s.engines.interp}</span>{s.engines.interpSub}</div>
+              <div class="node accent"><span class="node-k">{s.engines.native}</span>{s.engines.nativeSub}</div>
+            </div>
+            <div class="fork join" aria-hidden="true"><span></span><span></span></div>
+            <div class="node same"><span class="node-k">diff = ∅</span>{s.engines.same}</div>
+          </div>
+          <div class="bench">
+            <p class="bench-title">{s.engines.benchTitle}</p>
+            <p class="bench-big">310×<small>{fr ? 'plus rapide' : 'faster'}</small></p>
+            <div class="bar-row">
+              <span class="bar-name">galva run</span>
+              <span class="bar"><i style="width:100%"></i></span>
+              <span class="bar-val">4.669 s</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-name">galva build</span>
+              <span class="bar"><i class="v" style="width:0.6%"></i></span>
+              <span class="bar-val v">0.015 s</span>
+            </div>
+            <p class="footnote">{s.engines.benchNote}</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec wrap">
+        <div class="sec-head">
+          <p class="kicker">{s.domains.kicker}</p>
+          <h2>{s.domains.title}</h2>
+          <p class="sec-body">{s.domains.body}</p>
+        </div>
+        <ul class="domains">
+          {s.domains.items.map((d) => (
+            <li>
+              <span>{d.title}</span>
+              <span class={`state ${d.state}`}>{s.roadmap.labels[d.state]}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section class="sec wrap">
+        <div class="sec-head">
+          <p class="kicker">{s.roadmap.kicker}</p>
+          <h2>{s.roadmap.title}</h2>
+          <p class="sec-body">{s.roadmap.body}</p>
+        </div>
+        <ol class="track">
+          {s.roadmap.milestones.map((m) => (
+            <li class={m.state}>
+              <span class="dot" aria-hidden="true"></span>
+              <span class="ms-id">{m.id}</span>
+              <span class="ms-title">{m.title}</span>
+              <span class="ms-state">{s.roadmap.labels[m.state]}</span>
+            </li>
+          ))}
+        </ol>
+        <a class="link" href={roadmapPage}>{s.nav.roadmap} →</a>
+      </section>
+
+      <section class="final wrap">
+        <img src={mark.src} alt="" width="56" height="56" />
+        <h2>{s.cta.title}</h2>
+        <p>{s.cta.body}</p>
+        <div class="ctas center">
+          <a class="btn btn-light" href={install}>{s.cta.primary}</a>
+          <a class="btn btn-ghost" href={gh}>{s.ctaSecondary}</a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <div class="wrap foot-grid">
+        <div>
+          <a class="brand" href={fr ? '/fr/' : '/'}><img src={mark.src} alt="" width="22" height="22" /><span>galva</span></a>
+          <p>{s.footer.tagline}</p>
         </div>
         <div>
-          <div class="gv-window">
-            <div class="gv-window-bar">
-              <span class="gv-dot"></span><span class="gv-dot"></span><span class="gv-dot"></span>
-              <span class="gv-window-title">experts.gva</span>
-            </div>
-            <pre><code set:html={heroHtml} /></pre>
-          </div>
-          <p class="gv-hero-note">{s.heroNote}</p>
+          <h3>{s.footer.learn}</h3>
+          <a href={docs}>{s.footer.whatIs}</a>
+          <a href={install}>{s.footer.install}</a>
+          <a href={firstModel}>{s.footer.firstModel}</a>
+          <a href={errorsPage}>{s.footer.errors}</a>
         </div>
-      </header>
-
-      <section class="gv-stats-wrap">
-        <div class="gv-stats">
-          {s.stats.map((st) => (
-            <div class="gv-stat">
-              <strong>{st.value}</strong>
-              <span>{st.label}</span>
-            </div>
-          ))}
+        <div>
+          <h3>{s.footer.project}</h3>
+          <a href={roadmapPage}>{s.footer.roadmap}</a>
+          <a href={contributing}>{s.footer.contributing}</a>
+          <a href={gh}>GitHub</a>
         </div>
-        <p class="gv-stats-note">{s.statsNote}</p>
-      </section>
+      </div>
+      <div class="wrap foot-base">
+        <a href="https://www.linkedin.com/in/moussa-ball/">{s.footer.creator}</a>
+        <span>{s.footer.license}</span>
+      </div>
+    </footer>
 
-      <section class="gv-section">
-        <h2>{s.problemTitle}</h2>
-        <p class="gv-section-sub">{s.problemSub}</p>
-        <h2 style="font-size: clamp(24px, 3vw, 32px); margin-top: 64px;">{s.ruleTitle}</h2>
-        <div class="gv-rules" style="margin-top: 32px;">
-          {s.rules.map((rule, i) => (
-            <div class="gv-rule">
-              <span class="gv-rule-num">RULE {i + 1}</span>
-              <h3>{rule.title}</h3>
-              <p>{rule.body}</p>
-              <code class="snippet">{rule.code}</code>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section class="gv-section">
-        <h2>{s.domainsTitle}</h2>
-        <p class="gv-section-sub">{s.domainsSub}</p>
-        <div class="gv-domains">
-          {s.domains.map((d) => (
-            <div class="gv-domain">
-              <h3>{d.title}</h3>
-              <p>{d.body}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section class="gv-section">
-        <h2>{s.errorsTitle}</h2>
-        <p class="gv-section-sub">{s.errorsSub}</p>
-        <div class="gv-error-demo" set:html={errorDemo} />
-      </section>
-
-      <section class="gv-section">
-        <h2>{s.statusTitle}</h2>
-        <p class="gv-section-sub">{s.statusSub}</p>
-        <div class="gv-legend">
-          <span><i style="background:#7ee8a2"></i>{s.statusAvailable}</span>
-          <span><i style="background:#ffd479"></i>{s.statusBuilding}</span>
-          <span><i style="background:#565669"></i>{s.statusPlanned}</span>
-        </div>
-        <div class="gv-milestones">
-          {s.milestones.map((m) => (
-            <div class="gv-ms">
-              <span class="gv-ms-id">{m.id}</span>
-              <span class="gv-ms-title">{m.title}</span>
-              <span class={`gv-ms-state gv-ms-${m.state}`}>
-                {m.state === 'done' ? s.statusAvailable : m.state === 'building' ? s.statusBuilding : s.statusPlanned}
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section class="gv-cta">
-        <h2>{s.ctaTitle}</h2>
-        <p>{s.ctaSub}</p>
-        <a class="gv-btn gv-btn-primary" href="https://github.com/Moussa-Ball/galva">{s.ctaButton}</a>
-      </section>
-
-      <footer class="gv-footer">
-        <a href="https://www.linkedin.com/in/moussa-ball/">{s.footerCreator}</a>
-        <span class="sep">·</span>
-        <span>{s.footerLicense}</span>
-        <span class="sep">·</span>
-        <a href="https://github.com/Moussa-Ball/galva">GitHub</a>
-      </footer>
-    </div>
+    <script>
+      for (const b of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+        b.addEventListener('click', async () => {
+          await navigator.clipboard.writeText(b.dataset.copy ?? '');
+          const label = b.textContent;
+          b.textContent = b.dataset.done ?? label;
+          setTimeout(() => (b.textContent = label), 1600);
+        });
+      }
+    </script>
   </body>
 </html>

@@ -1,104 +1,78 @@
 /*
- * Galva design system — dark-first, electric.
- * The spark: violet → cyan gradient on deep space black.
+ * Galva design system for the documentation (Starlight).
+ * Same identity as the landing: ink, paper-white type, one volt accent.
  */
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
 
 :root {
-  /* Brand */
-  --gv-violet: #8b7cff;
-  --gv-cyan: #3fd9ff;
-  --gv-gradient: linear-gradient(120deg, var(--gv-violet), var(--gv-cyan));
+  --gv-volt: #d4ff3f;
 
-  /* Surfaces */
-  --gv-bg: #06060b;
-  --gv-bg-soft: #0b0b14;
-  --gv-bg-raise: #11111d;
-  --gv-line: rgba(255, 255, 255, 0.08);
-  --gv-line-soft: rgba(255, 255, 255, 0.05);
-
-  /* Text */
-  --gv-text: #f2f2f8;
-  --gv-text-dim: #a3a3b8;
-  --gv-text-faint: #6c6c80;
-
-  /* Code */
-  --gv-code-bg: #0d0d18;
-  --gv-code-keyword: #c792ea;
-  --gv-code-string: #a5e8a1;
-  --gv-code-number: #f78c6c;
-  --gv-code-comment: #565669;
-  --gv-code-fn: #82aaff;
-  --gv-code-type: #ffcb6b;
-  --gv-code-op: #89ddff;
-
-  /* Starlight theme mapping */
-  --sl-color-accent-low: #1e1b3a;
-  --sl-color-accent: #8b7cff;
-  --sl-color-accent-high: #c9c2ff;
+  --sl-color-accent-low: #1d2308;
+  --sl-color-accent: #d4ff3f;
+  --sl-color-accent-high: #ecffb0;
   --sl-color-white: #ffffff;
-  --sl-color-gray-1: #ececf4;
-  --sl-color-gray-2: #a3a3b8;
-  --sl-color-gray-3: #6c6c80;
-  --sl-color-gray-4: #454558;
-  --sl-color-gray-5: #2a2a3c;
-  --sl-color-gray-6: #1a1a28;
-  --sl-color-black: #0b0b14;
-  --sl-color-bg-nav: #0b0b14;
-  --sl-color-bg: #06060b;
-  --sl-color-bg-sidebar: #090911;
+  --sl-color-gray-1: #f4f4f5;
+  --sl-color-gray-2: #a1a1aa;
+  --sl-color-gray-3: #67676f;
+  --sl-color-gray-4: #3f3f46;
+  --sl-color-gray-5: #232328;
+  --sl-color-gray-6: #141417;
+  --sl-color-black: #050506;
+  --sl-color-bg: #050506;
+  --sl-color-bg-nav: #050506;
+  --sl-color-bg-sidebar: #08080a;
   --sl-color-hairline: rgba(255, 255, 255, 0.08);
   --sl-color-hairline-light: rgba(255, 255, 255, 0.05);
-  --sl-color-text-accent: #a79aff;
-  --sl-font: 'Inter Variable', system-ui, sans-serif;
-  --sl-font-mono: 'SFMono-Regular', 'Menlo', 'Consolas', monospace;
+  --sl-color-hairline-shade: rgba(0, 0, 0, 0.6);
+  --sl-color-text-accent: #d4ff3f;
+  --sl-color-text-invert: #050506;
+  --sl-font: 'Geist Variable', system-ui, sans-serif;
+  --sl-font-mono: 'Geist Mono Variable', ui-monospace, Menlo, monospace;
 }
 
-/* Dark-first: the site is designed dark. The light theme exists for
-   accessibility preference and stays simple. */
+/* Light theme: volt is unreadable on white, so the accent becomes deep olive. */
 :root[data-theme='light'] {
-  --gv-bg: #f7f7fb;
-  --gv-bg-soft: #ffffff;
-  --gv-bg-raise: #ffffff;
-  --gv-line: rgba(10, 10, 30, 0.1);
-  --gv-text: #14141f;
-  --gv-text-dim: #4a4a5e;
-  --gv-text-faint: #7a7a8e;
-  --gv-code-bg: #10101e;
-  --sl-color-accent-low: #dcd6ff;
-  --sl-color-accent: #6a54e8;
-  --sl-color-accent-high: #4530b8;
-  --sl-color-gray-1: #3a3a4c;
-  --sl-color-gray-2: #5a5a6e;
-  --sl-color-gray-3: #8a8a9c;
-  --sl-color-gray-5: #d8d8e4;
-  --sl-color-gray-6: #ececf4;
+  --sl-color-accent-low: #eef7cc;
+  --sl-color-accent: #4d6b00;
+  --sl-color-accent-high: #2f4200;
+  --sl-color-text-accent: #4d6b00;
+  --sl-color-white: #0a0a0c;
+  --sl-color-gray-1: #18181b;
+  --sl-color-gray-2: #3f3f46;
+  --sl-color-gray-3: #71717a;
+  --sl-color-gray-4: #a1a1aa;
+  --sl-color-gray-5: #e4e4e7;
+  --sl-color-gray-6: #f4f4f5;
+  --sl-color-gray-7: #fafafa;
   --sl-color-black: #ffffff;
-  --sl-color-bg: #fbfbfd;
-  --sl-color-bg-sidebar: #f4f4f9;
-  --sl-color-bg-nav: #fbfbfd;
-  --sl-color-hairline: rgba(10, 10, 30, 0.12);
-  --sl-color-hairline-light: rgba(10, 10, 30, 0.06);
-  --sl-color-text-accent: #5540d8;
+  --sl-color-bg: #ffffff;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #fafafa;
+  --sl-color-hairline: rgba(10, 10, 12, 0.1);
+  --sl-color-hairline-light: rgba(10, 10, 12, 0.06);
+  --sl-color-text-invert: #ffffff;
 }
 
-/* ---- Shared landing typography ---- */
-.gv-display {
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.02;
-}
-.gv-gradient-text {
-  background: var(--gv-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
+body { -webkit-font-smoothing: antialiased; }
+::selection { background: #d4ff3f; color: #050506; }
 
-/* Starlight polish */
-.sl-markdown-content a {
-  text-decoration-color: rgba(139, 124, 255, 0.4);
-}
 header.header {
-  backdrop-filter: blur(12px);
-  background: color-mix(in srgb, var(--sl-color-bg-nav) 80%, transparent);
+  backdrop-filter: saturate(160%) blur(16px);
+  background: color-mix(in srgb, var(--sl-color-bg-nav) 75%, transparent);
+}
+.site-title { color: var(--sl-color-white); font-weight: 600; letter-spacing: -0.04em; font-size: 1.15rem; }
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+.sl-markdown-content h3 { letter-spacing: -0.03em; font-weight: 600; }
+h1#_top { letter-spacing: -0.045em; font-weight: 600; }
+.sl-markdown-content a { text-decoration-color: color-mix(in srgb, var(--sl-color-text-accent) 45%, transparent); text-underline-offset: 3px; }
+.sl-markdown-content a:hover { text-decoration-color: var(--sl-color-text-accent); }
+
+/* Current sidebar entry: a hairline volt marker instead of a filled block. */
+:root:not([data-theme='light']) .sidebar-content a[aria-current='page'] {
+  background: rgba(212, 255, 63, 0.08);
+  color: #d4ff3f;
+  box-shadow: inset 2px 0 0 #d4ff3f;
 }
