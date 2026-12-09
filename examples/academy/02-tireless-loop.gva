@@ -1,0 +1,20 @@
+// Academy 0.3 — the tireless loop.
+// Humans are bad at repetition. Computers never get bored.
+// `for i in 0..5` means: do this once for every i from 0 up to 4.
+
+for i in 0..5 {
+  print("iteration {i}")
+}
+
+// The loop variable is a box that the loop refills each round.
+total = 0
+for i in 1..=100 {
+  total = total + i
+}
+print("1 + 2 + ... + 100 = {total}")
+
+// Lists are ordered collections — a loop walks them directly.
+measurements = [4, 9, 16, 25]
+for m in measurements {
+  print("measured {m}")
+}

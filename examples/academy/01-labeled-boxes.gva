@@ -1,0 +1,19 @@
+// Academy 0.2 — labeled boxes.
+// A variable is a box with a name on it. You put a value inside once,
+// and everywhere the name appears, the computer uses the contents.
+
+volts = 9
+print(volts)
+
+// The same box can be re-filled — the old contents are gone.
+volts = 12
+print(volts)
+
+// Boxes can be built from other boxes.
+battery = 9
+count = 4
+total = battery * count
+print(total)
+
+// Interpolation: the braces reach inside the text and drop the value in.
+print("{count} batteries of {battery} volts give {total} volts")

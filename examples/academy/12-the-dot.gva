@@ -1,0 +1,16 @@
+// Academy 1.3 — the dot product: the atom of all AI.
+// One row of inputs meets one column of weights:
+// multiply pairs, add the results, get one number. That is the whole trick.
+// Every neural network ever built is this gesture repeated at scale.
+
+dimIn = 3
+dim = 2
+inputs = tensor([[1, 0, 2]], axes: [batch: 1, dimIn])
+w = tensor([[1, 1], [0, 2], [1, 0]], axes: [dimIn, dim])
+
+out = inputs.dot(w, over: [dimIn])
+print(out)
+
+// Read it by hand:
+//   first output  = 1*1 + 0*0 + 2*1 = 3
+//   second output = 1*1 + 0*2 + 2*0 = 1

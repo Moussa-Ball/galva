@@ -6,6 +6,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — the Galva Academy
+
+- The Galva Academy: a complete learning path in the docs, from the first
+  `print` to inventing architectures — five parts, twenty-seven lessons, in
+  English and French. Every lesson dissects real runnable programs
+  (`examples/academy/`, covered by workspace tests): the one-dial machine that
+  finds the truth alone, XOR's committee, the standard library's attention.
+  Landing navigation and footer link to it.
+
+
 ### Changed — website identity
 
 - New identity: ink background, paper-white type, a single "volt" accent

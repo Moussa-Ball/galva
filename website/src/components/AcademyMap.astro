@@ -1,0 +1,165 @@
+---
+// The academy journey map: five movements, each a card with its metaphor,
+// its lessons, and what you can do at the end. Pure HTML+CSS — no JS.
+const parts = [
+  {
+    num: '0',
+    color: '#ffd23f',
+    title: 'The spark',
+    fr: '',
+    metaphor: 'Programming itself, from absolute zero',
+    lessons: [
+      ['The first spark', '/academy/spark/first-spark/'],
+      ['Labeled boxes', '/academy/spark/labeled-boxes/'],
+      ['The tireless loop', '/academy/spark/tireless-loop/'],
+      ['Building machines', '/academy/spark/building-machines/'],
+      ['Decisions', '/academy/spark/decisions/'],
+    ],
+    outcome: 'You can write programs. You have never needed more than this part to start AI.',
+  },
+  {
+    num: '1',
+    color: '#7ee787',
+    title: 'The current',
+    metaphor: 'How the world becomes numbers — tensors',
+    lessons: [
+      ['Everything becomes numbers', '/academy/current/everything-becomes-numbers/'],
+      ['Axes are names', '/academy/current/axes-are-names/'],
+      ['The dot: the atom of AI', '/academy/current/the-dot/'],
+    ],
+    outcome: 'You understand the single operation every neural network is built from.',
+  },
+  {
+    num: '2',
+    color: '#d4ff3f',
+    title: 'The learning machine',
+    metaphor: 'How a machine adjusts itself — the whole secret of AI',
+    lessons: [
+      ['One dial', '/academy/learning/one-dial/'],
+      ['XOR: the first real network', '/academy/learning/xor/'],
+      ['Anatomy of a training loop', '/academy/learning/anatomy/'],
+    ],
+    outcome: 'You have watched a machine learn, line by line. The mystery is gone forever.',
+  },
+  {
+    num: '3',
+    color: '#79c0ff',
+    title: 'The architecture zoo',
+    metaphor: 'Every species of thinking machine — and why each exists',
+    lessons: [
+      ['The neuron', '/academy/zoo/neuron/'],
+      ['Depth: why stacking works', '/academy/zoo/depth/'],
+      ['Embeddings: the map of meanings', '/academy/zoo/embeddings/'],
+      ['Attention: the spotlight', '/academy/zoo/attention/'],
+      ['The transformer, assembled', '/academy/zoo/transformer/'],
+      ['Convolution: the sliding stencil', '/academy/zoo/convolution/'],
+      ['Diffusion: sculpting noise', '/academy/zoo/diffusion/'],
+      ['Memory: recurrence and state', '/academy/zoo/memory/'],
+      ['Mixture of experts', '/academy/zoo/experts/'],
+      ['Spiking networks: the brain itself', '/academy/zoo/spiking/'],
+      ['Reinforcement: learning from consequences', '/academy/zoo/reinforcement/'],
+    ],
+    outcome: 'Transformers, CNNs, diffusion, spiking networks — you know them as machines, not names.',
+  },
+  {
+    num: '4',
+    color: '#d2a8ff',
+    title: 'Mastery',
+    metaphor: 'The craft of inventing what does not exist yet',
+    lessons: [
+      ['The design space', '/academy/mastery/design-space/'],
+      ['Debugging learning', '/academy/mastery/debugging-learning/'],
+      ['Inventing an architecture', '/academy/mastery/inventing/'],
+    ],
+    outcome: 'You can read a research paper and build the thing it describes. Then go beyond it.',
+  },
+];
+---
+
+<div class="academy-map">
+  {parts.map((part) => (
+    <section class="academy-part" style={`--part-color: ${part.color}`}>
+      <div class="academy-part-head">
+        <span class="academy-part-num">{part.num}</span>
+        <div>
+          <h3>{part.title}</h3>
+          <p class="academy-part-metaphor">{part.metaphor}</p>
+        </div>
+      </div>
+      <ul class="academy-lessons">
+        {part.lessons.map(([label, href]) => (
+          <li><a href={href}>{label}</a></li>
+        ))}
+      </ul>
+      <p class="academy-outcome">{part.outcome}</p>
+    </section>
+  ))}
+</div>
+
+<style>
+  .academy-map {
+    display: grid;
+    gap: 1rem;
+    margin: 2rem 0;
+  }
+  .academy-part {
+    border: 1px solid var(--sl-color-gray-5, #232326);
+    border-left: 3px solid var(--part-color);
+    border-radius: 10px;
+    padding: 1.25rem 1.5rem;
+    background: color-mix(in srgb, var(--part-color) 3%, transparent);
+  }
+  .academy-part-head {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+  }
+  .academy-part-num {
+    font-family: 'Geist Mono Variable', ui-monospace, monospace;
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: var(--part-color);
+    line-height: 1;
+  }
+  .academy-part-head h3 {
+    margin: 0 !important;
+    font-size: 1.15rem;
+  }
+  .academy-part-metaphor {
+    margin: 0.15rem 0 0;
+    font-size: 0.85rem;
+    color: var(--sl-color-gray-3, #a1a1aa);
+    font-style: italic;
+  }
+  .academy-lessons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.75rem;
+    list-style: none;
+    padding: 0;
+    margin: 0 0 0.9rem;
+  }
+  .academy-lessons a {
+    font-size: 0.84rem;
+    text-decoration: none;
+    color: var(--sl-color-text, #e4e4e7);
+    border-bottom: 1px dashed color-mix(in srgb, var(--part-color) 45%, transparent);
+    padding-bottom: 1px;
+  }
+  .academy-lessons a:hover {
+    color: var(--part-color);
+    border-bottom-style: solid;
+  }
+  .academy-outcome {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--sl-color-gray-3, #a1a1aa);
+    border-top: 1px solid var(--sl-color-gray-5, #232326);
+    padding-top: 0.7rem;
+  }
+  .academy-outcome::before {
+    content: '→ ';
+    color: var(--part-color);
+  }
+</style>

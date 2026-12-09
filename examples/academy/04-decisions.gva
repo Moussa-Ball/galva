@@ -1,0 +1,30 @@
+// Academy 0.5 — decisions.
+// Programs stop being rigid the moment they can ask questions.
+// A comparison produces a boolean: true or false — the atoms of logic.
+
+temperature = 38
+if temperature > 37.5 {
+  print("fever")
+} else {
+  print("normal")
+}
+
+// Logic operators combine questions: and, or, not.
+raining = true
+cold = false
+if raining and not cold {
+  print("light rain jacket")
+}
+
+// The classic first exercise: decisions inside a loop.
+for i in 1..=15 {
+  if i % 15 == 0 {
+    print("fizzbuzz")
+  } else if i % 3 == 0 {
+    print("fizz")
+  } else if i % 5 == 0 {
+    print("buzz")
+  } else {
+    print(i)
+  }
+}

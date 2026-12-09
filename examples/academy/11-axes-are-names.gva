@@ -1,0 +1,16 @@
+// Academy 1.2 — axes are names, not numbers.
+// `over:` says which direction a reduction travels along —
+// by name, so the compiler can catch a wrong turn before you ever run.
+
+rows = 2
+cols = 3
+grid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])
+
+// Mean over rows: the rows direction collapses, columns survive.
+print(mean(grid, over: rows))
+
+// Mean over cols: the columns direction collapses, rows survive.
+print(mean(grid, over: cols))
+
+// A tensor remembers its axes — ask it.
+print(grid.shape)

@@ -9,7 +9,7 @@ export interface LandingStrings {
   otherLangLabel: string;
   metaTitle: string;
   metaDescription: string;
-  nav: { language: string; docs: string; roadmap: string; github: string; start: string };
+  nav: { language: string; docs: string; academy: string; roadmap: string; github: string; start: string };
   eyebrow: string;
   titleA: string;
   titleEm: string;
@@ -72,7 +72,7 @@ export const en: LandingStrings = {
   metaTitle: 'Galva — the programming language for AI',
   metaDescription:
     'Galva is an open-source programming language for artificial intelligence: named tensor axes, errors caught before running, native binaries byte-exact with the reference interpreter.',
-  nav: { language: 'Language', docs: 'Docs', roadmap: 'Roadmap', github: 'GitHub', start: 'Get started' },
+  nav: { language: 'Language', docs: 'Docs', academy: 'Academy', roadmap: 'Roadmap', github: 'GitHub', start: 'Get started' },
   eyebrow: 'Open source · early development · built in the open',
   titleA: 'AI you can',
   titleEm: 'actually',
@@ -191,7 +191,7 @@ export const fr: LandingStrings = {
   metaTitle: 'Galva — le langage de programmation pour l’IA',
   metaDescription:
     'Galva est un langage de programmation open source pour l’intelligence artificielle\u00a0: axes de tenseurs nommés, erreurs détectées avant l’exécution, binaires natifs identiques à l’interpréteur de référence.',
-  nav: { language: 'Langage', docs: 'Docs', roadmap: 'Feuille de route', github: 'GitHub', start: 'Commencer' },
+  nav: { language: 'Langage', docs: 'Docs', academy: 'Académie', roadmap: 'Feuille de route', github: 'GitHub', start: 'Commencer' },
   eyebrow: 'Open source · en développement · construit en public',
   titleA: 'L’IA que l’on peut',
   titleEm: 'vraiment',

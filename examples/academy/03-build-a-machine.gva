@@ -1,0 +1,21 @@
+// Academy 0.4 — building your own machines.
+// A function is a machine you build once and use forever:
+// values go in through the parameters, a result comes out.
+
+fn triple(x) {
+  return x * 3
+}
+
+print(triple(7))
+print(triple(100))
+
+// Machines can use other machines inside.
+fn hypotenuse(a, b) {
+  return (a * a + b * b) ** 0.5
+}
+
+print(hypotenuse(3, 4))
+
+// Single-expression machines have a shorter spelling.
+square = x => x * x
+print(square(9))

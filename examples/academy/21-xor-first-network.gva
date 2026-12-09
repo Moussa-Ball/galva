@@ -1,0 +1,39 @@
+// Academy 2.2 — the first real network.
+// XOR is the smallest problem a single dial cannot solve:
+// the answer depends on the *combination* of the inputs.
+// It takes a hidden layer — a small committee of neurons that votes.
+// This is the full training loop of the field, in twenty lines.
+
+batch = 4
+pixels = 2
+hidden = 8
+classes = 2
+
+w1 = randn([pixels, hidden], seed: 1) * 0.5
+w2 = randn([hidden, classes], seed: 2) * 0.5
+b1 = zeros([hidden])
+b2 = zeros([classes])
+
+inputs = tensor([[0, 0], [0, 1], [1, 0], [1, 1]], axes: [batch, pixels])
+targets = tensor([0, 1, 1, 0], axes: [batch])
+
+lr = 0.3
+lossBefore = none
+for step in 0..2000 {
+  h = relu(dot(inputs, w1, over: pixels) + b1)
+  logits = dot(h, w2, over: hidden) + b2
+  loss = crossEntropy(logits, targets)
+  loss.backward()
+  w1 = w1.descend(lr)
+  w2 = w2.descend(lr)
+  b1 = b1.descend(lr)
+  b2 = b2.descend(lr)
+  if step == 0 { lossBefore = loss }
+}
+
+h = relu(dot(inputs, w1, over: pixels) + b1)
+logits = dot(h, w2, over: hidden) + b2
+lossAfter = crossEntropy(logits, targets)
+print("loss at start: {lossBefore}")
+print("loss at end: {lossAfter}")
+print("the committee learned XOR")

@@ -18,6 +18,7 @@ const { s } = Astro.props;
 const fr = s.lang === 'fr';
 const base = fr ? '/fr' : '';
 const docs = `${base}/getting-started/what-is-galva/`;
+const academy = `${base}/academy/`;
 const install = `${base}/getting-started/installation/`;
 const firstModel = `${base}/getting-started/first-model/`;
 const errorsPage = `${base}/language/error-messages/`;
@@ -176,6 +177,7 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
         <nav class="nav-links" aria-label="Main">
           <a href={axesPage}>{s.nav.language}</a>
           <a href={docs}>{s.nav.docs}</a>
+          <a href={academy}>{s.nav.academy}</a>
           <a href={roadmapPage}>{s.nav.roadmap}</a>
           <a href={gh}>{s.nav.github}</a>
         </nav>
@@ -449,6 +451,7 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
         </div>
         <div>
           <h3>{s.footer.learn}</h3>
+          <a href={academy}>{s.nav.academy}</a>
           <a href={docs}>{s.footer.whatIs}</a>
           <a href={install}>{s.footer.install}</a>
           <a href={firstModel}>{s.footer.firstModel}</a>

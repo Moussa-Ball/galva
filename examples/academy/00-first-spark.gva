@@ -1,0 +1,13 @@
+// Academy 0.1 — the first spark.
+// A program is a list of instructions the computer follows exactly,
+// top to bottom, never tired, never improvising.
+
+print("The spark is lit.")
+
+// Numbers are values. Arithmetic is exactly what you expect.
+print(2 + 3)
+print(10 * 4)
+print(7 / 2)
+
+// Text is a value too — join pieces with +
+print("Galva" + " " + "is awake")

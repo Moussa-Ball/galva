@@ -1,0 +1,25 @@
+// Academy 2.1 — one dial, learning by hand.
+// The simplest conceivable learning problem: a machine has one dial `w`,
+// it multiplies its input by it, and we want the output to be twice the input.
+// Watch the machine adjust its own dial — step by step, in the open.
+
+w = randn([dimIn: 1, dim: 1], seed: 1) * 0.5
+print("initial w: {w.item()}")
+
+xs = tensor([[1], [2], [3], [4]], axes: [batch: 4, dimIn: 1])
+ys = tensor([[2], [4], [6], [8]], axes: [batch: 4, dim: 1])
+
+lr = 0.1
+for step in 1..60 {
+  pred = xs.dot(w, over: [dimIn])
+  diff = pred - ys
+  loss = mean(diff * diff, over: [batch, dim])
+  loss.backward()
+  w = w.descend(lr)
+  if step % 20 == 0 {
+    print("step {step}: loss {loss}, w is now {w.item()}")
+  }
+}
+
+print("final w: {w.item()}")
+print("the truth was 2 — the machine found it alone")

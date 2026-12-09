@@ -1,0 +1,165 @@
+---
+// French twin of the academy journey map — same structure, French prose.
+// French apostrophes below are typographic (U+2019) on purpose: valid inside
+// JS strings and correct French typography in the output.
+const parts = [
+  {
+    num: "0",
+    color: "#ffd23f",
+    title: "L’étincelle",
+    metaphor: "La programmation elle-même, depuis zéro absolu",
+    lessons: [
+      ["La première étincelle", "/fr/academy/spark/first-spark/"],
+      ["Les boîtes étiquetées", "/fr/academy/spark/labeled-boxes/"],
+      ["La boucle infatigable", "/fr/academy/spark/tireless-loop/"],
+      ["Construire des machines", "/fr/academy/spark/building-machines/"],
+      ["Les décisions", "/fr/academy/spark/decisions/"],
+    ],
+    outcome: "Vous savez écrire des programmes. Il n’a jamais fallu plus que cette partie pour commencer l’IA.",
+  },
+  {
+    num: "1",
+    color: "#7ee787",
+    title: "Le courant",
+    metaphor: "Comment le monde devient nombres — les tenseurs",
+    lessons: [
+      ["Tout devient nombres", "/fr/academy/current/everything-becomes-numbers/"],
+      ["Les axes sont des noms", "/fr/academy/current/axes-are-names/"],
+      ["Le dot : l’atome de l’IA", "/fr/academy/current/the-dot/"],
+    ],
+    outcome: "Vous comprenez l’opération unique dont tout réseau de neurones est fait.",
+  },
+  {
+    num: "2",
+    color: "#d4ff3f",
+    title: "La machine qui apprend",
+    metaphor: "Comment une machine s’ajuste elle-même — tout le secret de l’IA",
+    lessons: [
+      ["Un seul cadran", "/fr/academy/learning/one-dial/"],
+      ["XOR : le premier vrai réseau", "/fr/academy/learning/xor/"],
+      ["Anatomie d’une boucle d’entraînement", "/fr/academy/learning/anatomy/"],
+    ],
+    outcome: "Vous avez vu une machine apprendre, ligne par ligne. Le mystère est mort pour toujours.",
+  },
+  {
+    num: "3",
+    color: "#79c0ff",
+    title: "Le zoo des architectures",
+    metaphor: "Chaque espèce de machine pensante — et pourquoi elle existe",
+    lessons: [
+      ["Le neurone", "/fr/academy/zoo/neuron/"],
+      ["La profondeur : pourquoi empiler marche", "/fr/academy/zoo/depth/"],
+      ["Embeddings : la carte des sens", "/fr/academy/zoo/embeddings/"],
+      ["L’attention : le projecteur", "/fr/academy/zoo/attention/"],
+      ["Le transformer, assemblé", "/fr/academy/zoo/transformer/"],
+      ["La convolution : le pochoir glissant", "/fr/academy/zoo/convolution/"],
+      ["La diffusion : sculpter le bruit", "/fr/academy/zoo/diffusion/"],
+      ["La mémoire : récurrence et état", "/fr/academy/zoo/memory/"],
+      ["Le mélange d’experts", "/fr/academy/zoo/experts/"],
+      ["Les réseaux à impulsions : le cerveau même", "/fr/academy/zoo/spiking/"],
+      ["Le renforcement : apprendre des conséquences", "/fr/academy/zoo/reinforcement/"],
+    ],
+    outcome: "Transformers, CNN, diffusion, réseaux à impulsions — vous les connaissez comme des machines, pas comme des noms.",
+  },
+  {
+    num: "4",
+    color: "#d2a8ff",
+    title: "La maîtrise",
+    metaphor: "L’art d’inventer ce qui n’existe pas encore",
+    lessons: [
+      ["L’espace des possibles", "/fr/academy/mastery/design-space/"],
+      ["Déboguer l’apprentissage", "/fr/academy/mastery/debugging-learning/"],
+      ["Inventer une architecture", "/fr/academy/mastery/inventing/"],
+    ],
+    outcome: "Vous pouvez lire un article de recherche et construire ce qu’il décrit. Puis aller plus loin.",
+  },
+];
+---
+
+<div class="academy-map">
+  {parts.map((part) => (
+    <section class="academy-part" style={`--part-color: ${part.color}`}>
+      <div class="academy-part-head">
+        <span class="academy-part-num">{part.num}</span>
+        <div>
+          <h3>{part.title}</h3>
+          <p class="academy-part-metaphor">{part.metaphor}</p>
+        </div>
+      </div>
+      <ul class="academy-lessons">
+        {part.lessons.map(([label, href]) => (
+          <li><a href={href}>{label}</a></li>
+        ))}
+      </ul>
+      <p class="academy-outcome">{part.outcome}</p>
+    </section>
+  ))}
+</div>
+
+<style>
+  .academy-map {
+    display: grid;
+    gap: 1rem;
+    margin: 2rem 0;
+  }
+  .academy-part {
+    border: 1px solid var(--sl-color-gray-5, #232326);
+    border-left: 3px solid var(--part-color);
+    border-radius: 10px;
+    padding: 1.25rem 1.5rem;
+    background: color-mix(in srgb, var(--part-color) 3%, transparent);
+  }
+  .academy-part-head {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+  }
+  .academy-part-num {
+    font-family: 'Geist Mono Variable', ui-monospace, monospace;
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: var(--part-color);
+    line-height: 1;
+  }
+  .academy-part-head h3 {
+    margin: 0 !important;
+    font-size: 1.15rem;
+  }
+  .academy-part-metaphor {
+    margin: 0.15rem 0 0;
+    font-size: 0.85rem;
+    color: var(--sl-color-gray-3, #a1a1aa);
+    font-style: italic;
+  }
+  .academy-lessons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.75rem;
+    list-style: none;
+    padding: 0;
+    margin: 0 0 0.9rem;
+  }
+  .academy-lessons a {
+    font-size: 0.84rem;
+    text-decoration: none;
+    color: var(--sl-color-text, #e4e4e7);
+    border-bottom: 1px dashed color-mix(in srgb, var(--part-color) 45%, transparent);
+    padding-bottom: 1px;
+  }
+  .academy-lessons a:hover {
+    color: var(--part-color);
+    border-bottom-style: solid;
+  }
+  .academy-outcome {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--sl-color-gray-3, #a1a1aa);
+    border-top: 1px solid var(--sl-color-gray-5, #232326);
+    padding-top: 0.7rem;
+  }
+  .academy-outcome::before {
+    content: '→ ';
+    color: var(--part-color);
+  }
+</style>

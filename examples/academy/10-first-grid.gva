@@ -1,0 +1,14 @@
+// Academy 1.1 — the first grid.
+// Everything an AI ever sees — a photo, a sentence, a sound — is
+// turned into a grid of numbers first. In Galva that grid is a tensor,
+// and every direction in the grid has a name.
+
+rows = 2
+cols = 3
+grid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])
+print(grid)
+
+// Arithmetic applies to the whole grid at once — one gesture, every cell.
+print(grid + 10)
+print(grid * 2)
+print(grid + grid)
