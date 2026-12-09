@@ -928,3 +928,15 @@ fn every_steps_nearest_enclosing_loop_byte_exact() {
         "0\n4\n0\n4\n",
     );
 }
+
+#[test]
+fn objects_as_layer_members_byte_exact() {
+    // Config objects in layers — construction, reads inside run, external
+    // nested reads. The shape is compile-time information recovered from
+    // the constructor's registration, never guessed.
+    assert_output(
+        "object-layer-members",
+        "layer Block(dim) {\n  cfg = { width: dim, depth: 2 }\n  run(x) {\n    return x * cfg.width + cfg.depth\n  }\n}\nb = Block(3)\nprint(b(10))\nprint(b.cfg.width)\nprint(b.cfg.depth)\n",
+        "32\n3\n2\n",
+    );
+}

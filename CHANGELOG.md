@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — objects as layer members in the compiled backend
+
+- `cfg = { width: dim, depth: 2 }` in member position compiles — config
+  objects construct, read inside `run` and read externally byte-exact.
+  Object shapes are compile-time information the scalar type cannot carry,
+  so the constructor registers each object member's shape and reads recover
+  it exactly. Memory flat at 2 MB over 20,000 constructions.
+
 ### Added — `every N steps` in both engines (ADR 0006)
 
 - The training-loop cadence sugar is exactly defined and implemented:

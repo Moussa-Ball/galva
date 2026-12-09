@@ -385,6 +385,10 @@ struct Compiler<'ctx> {
     /// Compile-time stack of the hidden iteration-counter slots, innermost
     /// loop last — `every N steps` compiles against the nearest one (ADR 0006).
     loop_counters: Vec<inkwell::values::PointerValue<'ctx>>,
+    /// Object shapes of object-typed layer members, keyed by layer type and
+    /// member name — ScalarTy::Object does not carry the shape, so member
+    /// reads recover it here, exactly compile-time information.
+    obj_member_shapes: std::collections::HashMap<(usize, String), usize>,
 }
 
 impl<'ctx> Compiler<'ctx> {
@@ -414,6 +418,7 @@ impl<'ctx> Compiler<'ctx> {
             scopes: Vec::new(),
             loop_stack: Vec::new(),
             loop_counters: Vec::new(),
+            obj_member_shapes: std::collections::HashMap::new(),
         }
     }
 
@@ -1783,6 +1788,9 @@ impl<'ctx> Compiler<'ctx> {
                 .and_then(|t| t.members.iter().find(|(k, _)| k == name))
                 .cloned();
             if let Some((_, ty)) = member {
+                if ty == ScalarTy::Object {
+                    return self.emit_member_get_obj(instance, name, lt);
+                }
                 return self.emit_member_get(instance, name, ty);
             }
         }
@@ -1891,7 +1899,56 @@ impl<'ctx> Compiler<'ctx> {
         else {
             return err("member read did not return a word — internal error");
         };
+        if ty == ScalarTy::Object {
+            return err(
+                "internal: object members read through emit_member_get_obj — the shape is compile-time information",
+            );
+        }
         self.unmarshal_in(word, ty)
+    }
+
+    /// Read an object member of a layer: the shape is compile-time
+    /// information ScalarTy::Object cannot carry, recovered from the
+    /// constructor's registration — never guessed.
+    fn emit_member_get_obj(
+        &mut self,
+        instance: inkwell::values::PointerValue<'ctx>,
+        key: &str,
+        lt: usize,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let Some(shape) = self.obj_member_shapes.get(&(lt, key.to_string())).copied() else {
+            return err(format!(
+                "internal: object member `{key}` has no registered shape"
+            ));
+        };
+        let key_bytes = self
+            .builder
+            .build_global_string_ptr(key, "omemkey")
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let function = self
+            .module
+            .get_function("galva_rt_obj_get")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(
+                function,
+                &[instance.into(), key_bytes.as_pointer_value().into()],
+                "omemget",
+            )
+            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+        let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+            call.try_as_basic_value()
+        else {
+            return err("member read did not return a word — internal error");
+        };
+        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+        Ok(Val::Object(
+            self.builder
+                .build_int_to_ptr(word, ptr_ty, "uo")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?,
+            shape,
+        ))
     }
 
     fn load(&self, name: &str) -> Result<Val<'ctx>, CompileError> {
@@ -2990,8 +3047,12 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_ptr_to_int(p, self.i64(), "mc")
                 .map_err(|e| CompileError(format!("builder error: {e}"))),
-            Val::Object(_, _) => {
-                err("objects do not cross function boundaries in the compiled subset yet")
+            Val::Object(p, _) => {
+                // Handles marshal freely — the shape is compile-time
+                // information only reads need, never the boundary itself.
+                self.builder
+                    .build_ptr_to_int(p, self.i64(), "mo")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))
             }
         }
     }
@@ -3534,6 +3595,7 @@ impl<'ctx> Compiler<'ctx> {
             .module
             .get_function("galva_rt_obj_set")
             .expect("declared in the runtime");
+        let mut obj_member_shapes_pending: Vec<(String, usize)> = Vec::new();
         for member in &info.members {
             let galva_syntax::ast::StmtKind::Assign { targets, value, .. } = &member.kind else {
                 return err(
@@ -3563,11 +3625,9 @@ impl<'ctx> Compiler<'ctx> {
                 Val::LayerInstance(_, lt) => (4u64, 0u64, ScalarTy::LayerType(*lt)),
                 Val::Closure(_, ct) => (4u64, 0u64, ScalarTy::ClosureType(*ct)),
                 Val::Chain(_, ct) => (2u64, 4u64, ScalarTy::ChainType(*ct)),
-                Val::Object(_, _) => {
-                    self.drop_value(v)?;
-                    return err(
-                        "plain objects as layer members are not in the compiled subset yet",
-                    );
+                Val::Object(_, shape) => {
+                    obj_member_shapes_pending.push((member_name.clone(), *shape));
+                    (4u64, 0u64, ScalarTy::Object)
                 }
                 Val::NoneLit | Val::Holey(_) => {
                     self.drop_value(v)?;
@@ -3633,6 +3693,9 @@ impl<'ctx> Compiler<'ctx> {
         });
         let lt = self.layer_types.len() - 1;
         self.layer_type_of.insert(key.clone(), lt);
+        for (member, shape) in obj_member_shapes_pending.drain(..) {
+            self.obj_member_shapes.insert((lt, member), shape);
+        }
 
         // Return the handle as a word — slots drop, the store keeps its clones.
         let word = self
@@ -6430,8 +6493,8 @@ impl<'ctx> Compiler<'ctx> {
                 }
             };
         }
-        let (handle, shape) = match v {
-            Val::Object(handle, shape) => (handle, shape),
+        let (handle, shape, layer_lt) = match v {
+            Val::Object(handle, shape) => (handle, shape, None),
             // A layer instance reads through its type's member table — the
             // object store underneath makes the access machinery identical
             // (ADR 0004).
@@ -6441,7 +6504,7 @@ impl<'ctx> Compiler<'ctx> {
                     self.emit_drop_obj(handle)?;
                     return err("internal: unknown layer type at member access".to_string());
                 };
-                (handle, shape)
+                (handle, shape, Some(lt))
             }
             other => {
                 self.drop_value(other)?;
@@ -6459,6 +6522,20 @@ impl<'ctx> Compiler<'ctx> {
             self.emit_drop_obj(handle)?;
             return err(format!("this object has no key `{key}` at compile time"));
         };
+        // Object members of layers carry their shape in the constructor's
+        // registration — the dedicated path recovers it, never guesses.
+        if ty == ScalarTy::Object {
+            if let Some(lt) = layer_lt {
+                // The instance handle is owned here — the read clones the
+                // member out, then the handle drops exactly like the plain
+                // member path below.
+                let member = self.emit_member_get_obj(handle, key, lt)?;
+                self.emit_drop_obj(handle)?;
+                return Ok(member);
+            }
+            self.emit_drop_obj(handle)?;
+            return err("objects nested inside plain objects are not in the compiled subset yet");
+        }
         let key_bytes = self
             .builder
             .build_global_string_ptr(key, "objkey")

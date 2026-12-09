@@ -186,8 +186,13 @@ each validated by parity against the interpreter:
     `if counter % N == 0 { body }` in both engines, an implicit counter per
     loop starting at 0 so the first iteration fires, nearest-enclosing-loop
     scoping, compile-time error outside loops in the compiled backend.
-    Next measured gaps, in order: `when` (M7 event sugar); objects as layer
-    members; the high-level `use galva` API (M8). Done since the audit: object literals,
+    Objects as layer members compile — **done**: config objects construct,
+    read inside `run` and read externally (`b.cfg.width`) byte-exact; the
+    object shape is compile-time information ScalarTy cannot carry, so the
+    constructor registers it and member reads recover it — never guessed;
+    memory flat over 20,000 constructions. Next measured gaps, in order:
+    objects nested inside plain objects; `when` (M7 event sugar); the
+    high-level `use galva` API (M8). Done since the audit: object literals,
    nested lists depth-two (self-describing runtime lists — the element tag
    is adopted at first push, drops recurse; memory-flat under stress),
    printing whole lists byte-exact, tensor comparisons in both engines
