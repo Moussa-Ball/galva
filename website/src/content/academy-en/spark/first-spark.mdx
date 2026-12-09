@@ -1,0 +1,81 @@
+---
+title: The first spark
+description: What a program actually is — instructions a machine follows exactly — dissected line by line with the real output of your first Galva program.
+part: 0
+order: 1
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+In 1780, in Bologna, Luigi Galvani touched the leg of a dead frog with two different metals — and the leg kicked. Something invisible had crossed the gap between metal and flesh. He had no idea what it was. He only knew that *something had obeyed*.
+
+You are in the same position right now. You are about to make a machine do something, and you do not yet need to know how it works inside. You only need to know how to speak to it.
+
+## What a program is
+
+A computer is the most literal servant ever built. It does exactly what you write, in exactly the order you write it, at inhuman speed, without ever getting bored, tired, or creative. A **program** is simply the list of orders you hand it.
+
+That is both the good news and the bad news. The good news: there is no magic, ever. If the machine did something, it is because an instruction told it to. The bad news, at first: the machine cannot guess what you *meant*. It only knows what you *wrote*.
+
+## Your first program, dissected
+
+Here is your first program — every character real. This exact file lives in the Galva repository and the compiler's own test suite runs it. Walk through it line by line:
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/00-first-spark.gva"
+  code={`print("The spark is lit.")
+
+print(2 + 3)
+print(10 * 4)
+print(7 / 2)
+
+print("Galva" + " " + "is awake")`}
+  steps={[
+    {
+      lines: [1],
+      title: 'The first order',
+      body: `<p><code>print(...)</code> means: take what is inside the parentheses and show it. The quotes are important — they say "this is text, literally, not instructions". Without them the machine would try to understand <code>The</code> as a command and fail, confused.</p>`,
+      inside: `<p>Text between quotes is a <strong>value</strong> — a thing the machine can hold, move and show — just like a number is. Programmers call this kind of value a <em>string</em>, because it is a string of characters, one after another. That is the whole mystery of the word.</p>`,
+      output: `The spark is lit.`,
+    },
+    {
+      lines: [3],
+      title: 'Arithmetic is exactly what you expect',
+      body: `<p><code>2 + 3</code> — the machine computes the sum first, then prints it. The blank line above changes nothing: empty lines exist only for you, the human reader. The machine skips them without even noticing.</p>`,
+      inside: `<p>Notice the order of events: the machine does not print <code>2 + 3</code> as text. It first <em>evaluates</em> the expression — actually adds — and only then prints the result. Every line of every program works this way: compute the inside, then do the outside.</p>`,
+      output: `5`,
+    },
+    {
+      lines: [4],
+      title: 'Multiplication — the star means times',
+      body: `<p><code>10 * 4</code> is forty. Why <code>*</code> and not ×? Because keyboards in 1960 had no × key, and programming never bothered to change. You will write <code>*</code> ten thousand times; it stops being strange by the third.</p>`,
+      output: `40`,
+    },
+    {
+      lines: [5],
+      title: 'Division — where numbers gain fractions',
+      body: `<p><code>7 / 2</code> is not 3 — it is <strong>3.5</strong>. The machine does not round unless you ask it to. It computes the honest answer, decimal part included.</p>`,
+      inside: `<p>Inside, numbers with decimals are stored differently from whole numbers — they are called <em>floating point</em>, and they are the atoms of all of AI. Every weight in every neural network is one of these. You will meet them constantly; for now, only remember they exist and they hold fractions.</p>`,
+      output: `3.5`,
+    },
+    {
+      lines: [7],
+      title: 'Text joins too',
+      body: `<p><code>+</code> works on text as well — but instead of adding, it <em>joins</em>. <code>"Galva" + " " + "is awake"</code> stitches three pieces into one. The middle piece is a single space — without it the words would collide into <code>Galvais</code>. The machine never inserts anything you did not write. Literal servant, remember.</p>`,
+      output: `Galva is awake`,
+    },
+  ]}
+/>
+
+## Run it yourself
+
+After [installing Galva](/getting-started/installation/), run the exact file dissected above — [`examples/academy/00-first-spark.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/00-first-spark.gva):
+
+```bash
+galva run examples/academy/00-first-spark.gva
+```
+
+Then open it and change something — that is the whole game, and there is no other. Change the text, change the numbers, break a quote and watch the machine complain. Every expert you admire started exactly here, poking a tiny program to see what it would do.
+
+In the next lesson, we give values names — and the machine starts remembering things for us.

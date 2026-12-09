@@ -1,0 +1,60 @@
+---
+// The dot product, mechanically: pairs multiply, results sum.
+// Pure SVG + CSS animation — the pairs light up in sequence, the products
+// drop into the sum. Numbers are the real ones from the lesson's program.
+interface Props {
+  lang?: 'en' | 'fr';
+}
+const { lang = 'en' } = Astro.props;
+const t = lang === 'fr'
+  ? { inputs: 'entrées', weights: 'poids', products: 'produits', sum: 'somme — la réponse' }
+  : { inputs: 'inputs', weights: 'weights', products: 'products', sum: 'sum — the answer' };
+---
+
+<div class="dotatom">
+  <svg viewBox="0 0 640 260" role="img" aria-label="Dot product mechanics" class="dotatom-svg">
+    <!-- column titles -->
+    <text x="110" y="34" class="da-title">{t.inputs}</text>
+    <text x="290" y="34" class="da-title">{t.weights}</text>
+    <text x="450" y="34" class="da-title">{t.products}</text>
+
+    <!-- input cells -->
+    <g class="da-pair" style="--i:0">
+      <rect x="80" y="60" width="60" height="40" rx="8" class="da-cell da-in"/>
+      <text x="110" y="86" class="da-num">1</text>
+      <rect x="260" y="60" width="60" height="40" rx="8" class="da-cell da-w"/>
+      <text x="290" y="86" class="da-num">1</text>
+      <line x1="140" y1="80" x2="260" y2="80" class="da-link"/>
+      <text x="200" y="70" class="da-op">×</text>
+      <rect x="420" y="60" width="60" height="40" rx="8" class="da-cell da-p"/>
+      <text x="450" y="86" class="da-num da-pnum">1</text>
+    </g>
+    <g class="da-pair" style="--i:1">
+      <rect x="80" y="120" width="60" height="40" rx="8" class="da-cell da-in"/>
+      <text x="110" y="146" class="da-num">0</text>
+      <rect x="260" y="120" width="60" height="40" rx="8" class="da-cell da-w"/>
+      <text x="290" y="146" class="da-num">0</text>
+      <line x1="140" y1="140" x2="260" y2="140" class="da-link"/>
+      <text x="200" y="130" class="da-op">×</text>
+      <rect x="420" y="120" width="60" height="40" rx="8" class="da-cell da-p"/>
+      <text x="450" y="146" class="da-num da-pnum">0</text>
+    </g>
+    <g class="da-pair" style="--i:2">
+      <rect x="80" y="180" width="60" height="40" rx="8" class="da-cell da-in"/>
+      <text x="110" y="206" class="da-num">2</text>
+      <rect x="260" y="180" width="60" height="40" rx="8" class="da-cell da-w"/>
+      <text x="290" y="206" class="da-num">1</text>
+      <line x1="140" y1="200" x2="260" y2="200" class="da-link"/>
+      <text x="200" y="190" class="da-op">×</text>
+      <rect x="420" y="180" width="60" height="40" rx="8" class="da-cell da-p"/>
+      <text x="450" y="206" class="da-num da-pnum">2</text>
+    </g>
+
+    <!-- sum -->
+    <text x="495" y="146" class="da-plus">+</text>
+    <line x1="480" y1="120" x2="480" y2="200" class="da-brace"/>
+    <rect x="520" y="120" width="90" height="60" rx="10" class="da-cell da-sum"/>
+    <text x="565" y="158" class="da-num da-sumnum">3</text>
+    <text x="565" y="200" class="da-sumlabel">{t.sum}</text>
+  </svg>
+</div>

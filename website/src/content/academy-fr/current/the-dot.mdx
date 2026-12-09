@@ -1,0 +1,87 @@
+---
+title: 'Le produit scalaire : l’atome de l’IA'
+description: L’opération unique dont chaque réseau de neurones est fait — multiplier les paires, additionner les résultats — disséquée avec le vrai programme.
+part: 1
+order: 3
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+import DotAtom from '../../../components/academy/DotAtom.astro';
+
+## Un geste, répété un billion de fois
+
+Dépouillez un réseau de neurones de tout — les couches, les têtes, les milliards de paramètres — et un seul geste reste au fond, répété sans fin :
+
+**Multiplier des paires de nombres. Additionner les résultats. C’est le produit scalaire.**
+
+Une ligne d’entrées rencontre une colonne de poids. Chaque entrée est multipliée par le poids qui lui fait face ; les produits sont additionnés en un seul nombre. Regardez la machinerie — les paires s’allumant l’une après l’autre, les produits tombant dans la somme :
+
+<DotAtom lang="fr" />
+
+C’est tout. Il n’y a rien de plus. L’entrée `[1, 0, 2]` rencontre les poids `[1, 0, 1]`, et il sort `1×1 + 0×0 + 2×1 = 3`. Chaque réseau de neurones jamais construit — les GPT, les générateurs d’images, les plieuses de protéines — est ce geste, arrangé en vastes grilles et répété à échelle inhumaine. Quand un titre dit qu’un modèle « a un billion de paramètres », cela veut dire : un billion de ces petits poids, chacun attendant d’être multiplié et additionné.
+
+## Pourquoi ce geste est l’atome
+
+Pourquoi celui-ci et pas un autre ? Parce que le produit scalaire est la plus simple machine qui **mesure l’alignement**. Si les entrées et les poids pointent dans la même direction — s’ils *résonnent* — la somme est grande. S’ils sont en désaccord, elle est petite ou négative. Un nombre qui dit : *à quel point ce motif correspond-il à cette attente ?*
+
+Un neurone n’est rien d’autre qu’un produit scalaire qui demande : à quel point ce que je vois ressemble-t-il à ce que je suis réglé pour détecter ? L’attention — vous avez lu son vrai code — est des produits scalaires demandant : à quel point ce mot compte-t-il pour celui-là ? La reconnaissance d’images est des produits scalaires demandant : à quel point ce bout de pixels ressemble-t-il à un bord, un œil, une roue ? L’intelligence, au fond, est de la mesure de résonance à grande échelle.
+
+## Le programme, disséqué
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/12-the-dot.gva"
+  code={`dimIn = 3
+dim = 2
+inputs = tensor([[1, 0, 2]], axes: [batch: 1, dimIn])
+w = tensor([[1, 1], [0, 2], [1, 0]], axes: [dimIn, dim])
+
+out = inputs.dot(w, over: [dimIn])
+print(out)`}
+  steps={[
+    {
+      lines: [1, 2],
+      title: 'Deux noms d’axes — la forme de la rencontre',
+      body: `<p><code>dimIn</code> est la largeur de l’entrée — trois nombres arrivent. <code>dim</code> est le nombre de réponses voulues — deux. Ces noms porteront tout le calcul : c’est par eux que Galva sait quel axe rencontre lequel.</p>`,
+    },
+    {
+      lines: [3],
+      title: 'L’entrée — un exemple, trois caractéristiques',
+      body: `<p>Une ligne de trois nombres : <code>[1, 0, 2]</code>. Les axes le déclarent : <code>batch</code> de 1 (un seul exemple) par <code>dimIn</code> de 3. Pensez-y comme trois mesures — peut-être le rouge-vert-bleu d’un pixel, ou les coordonnées d’un mot — le contenu importe peu à la machine. Seuls la forme et l’arithmétique comptent.</p>`,
+    },
+    {
+      lines: [4],
+      title: 'Les poids — deux réglages attendant d’être éprouvés',
+      body: `<p>Une grille de 3 × 2 : trois lignes parce que les entrées sont trois, deux colonnes parce que nous voulons deux réponses. Chaque colonne est un jeu complet d’attentes — un « réglage » contre lequel la machine peut comparer l’entrée. La première colonne <code>[1, 0, 1]</code>, vous venez de la regarder dans l’animation ; la seconde <code>[1, 2, 0]</code> est un autre réglage entièrement.</p>`,
+      inside: `<p>Dans un réseau entraîné, ces nombres ne sont pas choisis à la main — ce sont les cadrans que l’entraînement a ajustés. Le savoir du réseau est littéralement la géométrie de ces colonnes.</p>`,
+    },
+    {
+      lines: [6],
+      title: 'Le produit — les deux colonnes d’un coup',
+      body: `<p><code>inputs.dot(w, over: [dimIn])</code> — et voici la puissance discrète des axes. Vous n’écrivez pas de boucles. Vous n’écrivez pas d’indices. Vous dites : <em>contracte sur <code>dimIn</code></em> — l’axe que les deux tenseurs partagent — et la machine effectue le multiplier-additionner pour chaque colonne à la fois. Une ligne d’entrée rencontrant deux colonnes de poids : deux produits scalaires, deux réponses.</p>`,
+      inside: `<p>Lisez-le à la main, exactement comme la machine le calcule. Première réponse : <code>1×1 + 0×0 + 2×1 = 3</code>. Deuxième réponse : <code>1×1 + 0×2 + 2×0 = 1</code>. L’axe <code>dimIn</code> disparaît — consommé par la contraction — et ce qui reste a la forme <code>batch × dim</code>.</p>`,
+      output: `tensor(batch 1 × dim 2) [3.000, 1.000]`,
+    },
+    {
+      lines: [7],
+      title: 'Le verdict',
+      body: `<p><code>[3.000, 1.000]</code> — deux scores de résonance. L’entrée correspond fortement au premier réglage, faiblement au second. Si c’étaient les sorties d’un neurone, le premier s’activerait et le second resterait silencieux. Vous venez d’exécuter, à la main et par machine, l’arithmétique exacte qui se produit dix mille milliards de fois par seconde dans la plus grande IA sur Terre.</p>`,
+    },
+  ]}
+/>
+
+## Ce qu’il faut retenir
+
+> Le produit scalaire est multiplication et addition — rien de plus — arrangés pour qu’un nombre mesure l’alignement entre ce qui est et ce qui est attendu. L’IA n’a pas de secret plus profond que celui-ci. Tout le reste est arrangement.
+
+Vous tenez maintenant l’atome. Dans la prochaine partie, nous le branchons sur la boucle d’apprentissage — et nous construisons des machines qui règlent leurs propres poids.
+
+## Exécutez-le vous-même
+
+[`examples/academy/12-the-dot.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/12-the-dot.gva) :
+
+```bash
+galva run examples/academy/12-the-dot.gva
+```
+
+Changez les poids colonne par colonne et prédisez la sortie *avant* d’exécuter. Quand vous les prédirez toutes correctement, l’atome est à vous.

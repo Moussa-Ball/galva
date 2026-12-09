@@ -638,3 +638,57 @@ h1.lesson-title em {
   font-size: 10.5px;
   color: var(--faint);
 }
+
+/* ── DotAtom: the multiply-add machinery ─────────────── */
+.dotatom {
+  margin: 32px 0 36px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--ink-2);
+  padding: 22px 14px;
+  display: flex;
+  justify-content: center;
+}
+.dotatom-svg { max-width: 620px; width: 100%; height: auto; }
+.da-title {
+  fill: var(--faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-anchor: middle;
+}
+.da-cell { fill: var(--ink-3); stroke: var(--line); stroke-width: 1; }
+.da-num {
+  fill: var(--paper);
+  font-family: var(--mono);
+  font-size: 16px;
+  text-anchor: middle;
+}
+.da-op { fill: var(--faint); font-size: 15px; text-anchor: middle; font-family: var(--mono); }
+.da-link { stroke: var(--line); stroke-width: 1.5; }
+.da-plus { fill: var(--volt); font-size: 22px; font-family: var(--mono); }
+.da-brace { stroke: var(--volt); stroke-width: 1.5; opacity: 0.5; }
+.da-sum { stroke: var(--volt); }
+.da-sumnum { fill: var(--volt); font-size: 22px; font-weight: bold; }
+.da-sumlabel { fill: var(--faint); font-size: 10px; font-family: var(--mono); text-anchor: middle; }
+/* sequential highlight of the pairs */
+.da-pair .da-in, .da-pair .da-w, .da-pair .da-p, .da-pair .da-pnum {
+  animation: da-glow 3.6s infinite;
+  animation-delay: calc(var(--i) * 1.2s);
+}
+@keyframes da-glow {
+  0%, 100% { stroke: var(--line); fill: var(--ink-3); }
+  8%, 28% { stroke: var(--volt); }
+  8% { fill: rgba(212, 255, 63, 0.1); }
+}
+.da-pair .da-pnum {
+  animation-name: da-num-glow;
+}
+@keyframes da-num-glow {
+  0%, 100% { fill: var(--paper); }
+  8%, 28% { fill: var(--volt); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .da-pair .da-in, .da-pair .da-w, .da-pair .da-p, .da-pair .da-pnum { animation: none; }
+}

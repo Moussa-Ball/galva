@@ -1,0 +1,81 @@
+---
+title: La première étincelle
+description: Ce qu’un programme est vraiment — des instructions qu’une machine suit exactement — disséqué ligne par ligne avec la sortie réelle de votre premier programme Galva.
+part: 0
+order: 1
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+En 1780, à Bologne, Luigi Galvani touche la patte d’une grenouille morte avec deux métaux différents — et la patte bouge. Quelque chose d’invisible avait traversé l’espace entre le métal et la chair. Il n’avait aucune idée de ce que c’était. Il savait seulement que *quelque chose avait obéi*.
+
+Vous êtes dans la même position maintenant. Vous allez faire faire quelque chose à une machine, et vous n’avez pas encore besoin de savoir comment elle fonctionne à l’intérieur. Vous devez seulement savoir comment lui parler.
+
+## Ce qu’un programme est
+
+Un ordinateur est le serviteur le plus littéral jamais construit. Il fait exactement ce que vous écrivez, dans l’ordre exact où vous l’écrivez, à une vitesse inhumaine, sans jamais s’ennuyer, se fatiguer, ou faire preuve de créativité. Un **programme** est simplement la liste d’ordres que vous lui donnez.
+
+C’est à la fois la bonne et la mauvaise nouvelle. La bonne : il n’y a jamais de magie. Si la machine a fait quelque chose, c’est parce qu’une instruction le lui a dit. La mauvaise, au début : la machine ne peut pas deviner ce que vous *vouliez* dire. Elle ne connaît que ce que vous avez *écrit*.
+
+## Votre premier programme, disséqué
+
+Voici votre premier programme — chaque caractère est réel. Ce fichier exact vit dans le dépôt Galva et la suite de tests du compilateur l’exécute. Parcourez-le ligne par ligne :
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/00-first-spark.gva"
+  code={`print("The spark is lit.")
+
+print(2 + 3)
+print(10 * 4)
+print(7 / 2)
+
+print("Galva" + " " + "is awake")`}
+  steps={[
+    {
+      lines: [1],
+      title: 'Le premier ordre',
+      body: `<p><code>print(...)</code> veut dire : prends ce qui est entre les parenthèses et montre-le. Les guillemets sont importants — ils disent « ceci est du texte, littéralement, pas des instructions ». Sans eux, la machine essaierait de comprendre <code>The</code> comme une commande et échouerait, confuse.</p>`,
+      inside: `<p>Le texte entre guillemets est une <strong>valeur</strong> — une chose que la machine peut tenir, déplacer et montrer — tout comme un nombre en est une. Les programmeurs appellent ce genre de valeur une <em>chaîne</em>, parce que c’est une chaîne de caractères, l’un après l’autre. C’est tout le mystère du mot.</p>`,
+      output: `The spark is lit.`,
+    },
+    {
+      lines: [3],
+      title: 'L’arithmétique est exactement ce que vous attendez',
+      body: `<p><code>2 + 3</code> — la machine calcule la somme d’abord, puis l’affiche. La ligne vide au-dessus ne change rien : les lignes vides n’existent que pour vous, le lecteur humain. La machine les saute sans même les remarquer.</p>`,
+      inside: `<p>Remarquez l’ordre des événements : la machine n’affiche pas <code>2 + 3</code> comme du texte. Elle <em>évalue</em> d’abord l’expression — additionne vraiment — et seulement ensuite affiche le résultat. Chaque ligne de chaque programme fonctionne ainsi : calculer l’intérieur, puis faire l’extérieur.</p>`,
+      output: `5`,
+    },
+    {
+      lines: [4],
+      title: 'Multiplication — l’étoile veut dire fois',
+      body: `<p><code>10 * 4</code> fait quarante. Pourquoi <code>*</code> et pas × ? Parce que les claviers de 1960 n’avaient pas de touche ×, et la programmation n’a jamais pris la peine de changer. Vous écrirez <code>*</code> dix mille fois ; cela cesse d’être étrange dès la troisième.</p>`,
+      output: `40`,
+    },
+    {
+      lines: [5],
+      title: 'Division — où les nombres gagnent des fractions',
+      body: `<p><code>7 / 2</code> ne fait pas 3 — ça fait <strong>3,5</strong>. La machine n’arrondit pas sauf si vous le demandez. Elle calcule la réponse honnête, partie décimale incluse.</p>`,
+      inside: `<p>À l’intérieur, les nombres à décimales sont stockés différemment des nombres entiers — on les appelle <em>flottants</em>, et ce sont les atomes de toute l’IA. Chaque poids de chaque réseau de neurones en est un. Vous les rencontrerez constamment ; pour l’instant, retenez seulement qu’ils existent et qu’ils contiennent des fractions.</p>`,
+      output: `3.5`,
+    },
+    {
+      lines: [7],
+      title: 'Le texte se joint aussi',
+      body: `<p><code>+</code> fonctionne aussi sur le texte — mais au lieu d’additionner, il <em>joint</em>. <code>"Galva" + " " + "is awake"</code> coud trois morceaux en un seul. Le morceau du milieu est une espace unique — sans elle les mots entreraient en collision en <code>Galvais</code>. La machine n’insère jamais rien que vous n’ayez écrit. Serviteur littéral, souvenez-vous.</p>`,
+      output: `Galva is awake`,
+    },
+  ]}
+/>
+
+## Exécutez-le vous-même
+
+Après [l’installation de Galva](/fr/getting-started/installation/), exécutez le fichier exact disséqué ci-dessus — [`examples/academy/00-first-spark.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/00-first-spark.gva) :
+
+```bash
+galva run examples/academy/00-first-spark.gva
+```
+
+Puis ouvrez-le et changez quelque chose — c’est tout le jeu, et il n’y en a pas d’autre. Changez le texte, changez les nombres, cassez un guillemet et regardez la machine se plaindre. Chaque expert que vous admirez a commencé exactement ici, à pousser un petit programme pour voir ce qu’il ferait.
+
+Dans la prochaine leçon, nous donnons des noms aux valeurs — et la machine commence à se souvenir des choses pour nous.
