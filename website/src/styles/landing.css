@@ -115,7 +115,40 @@ a { color: inherit; text-decoration: none; }
 .btn-ghost:hover { border-color: rgba(255, 255, 255, 0.28); background: rgba(255, 255, 255, 0.05); }
 
 /* ---------- Hero ---------- */
-.hero { position: relative; padding: 112px 0 0; overflow: hidden; }
+.hero { position: relative; overflow: hidden; }
+.hero-stage {
+  position: relative;
+  min-height: calc(100svh - 61px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 64px 0 120px;
+}
+.scroll-cue {
+  position: absolute;
+  left: 50%;
+  bottom: 36px;
+  width: 24px;
+  height: 38px;
+  margin-left: -12px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  transition: border-color 0.2s;
+}
+.scroll-cue:hover { border-color: var(--volt); }
+.scroll-cue span {
+  position: absolute;
+  left: 50%;
+  top: 8px;
+  width: 3px;
+  height: 7px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--volt);
+  animation: cue 2s var(--ease) infinite;
+}
+@keyframes cue { 0% { opacity: 0; transform: translateY(0); } 30% { opacity: 1; } 80%, 100% { opacity: 0; transform: translateY(12px); } }
+#shot { scroll-margin-top: 100px; }
 .hero::before {
   content: '';
   position: absolute;
@@ -222,7 +255,7 @@ a { color: inherit; text-decoration: none; }
 .t-p { color: var(--volt); user-select: none; }
 
 /* Product shot */
-.shot-wrap { position: relative; margin-top: 88px; }
+.shot-wrap { position: relative; margin-top: 48px; }
 .shot {
   position: relative;
   border-radius: var(--r-lg);
@@ -350,7 +383,7 @@ pre { margin: 0; }
 .points { list-style: none; margin: 40px 0 0; padding: 0; border-top: 1px solid var(--line); }
 .points li { display: grid; grid-template-columns: 180px 1fr; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); font-size: 14.5px; }
 .points strong { font-weight: 500; }
-@media (max-width: 640px) { .points li { grid-template-columns: 1fr; gap: 4px; } .hero { padding-top: 72px; } .sec { padding-top: 112px; } .flow, .bench { padding: 24px; } }
+@media (max-width: 640px) { .points li { grid-template-columns: 1fr; gap: 4px; } .hero-stage { padding: 48px 0 104px; } .sec { padding-top: 112px; } .flow, .bench { padding: 24px; } }
 .points span { color: var(--fg-2); }
 
 .tensor {

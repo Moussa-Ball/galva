@@ -1,0 +1,139 @@
+---
+// Starlight's search, wrapped: the dialog gets a designed empty state —
+// suggested pages and keyboard hints — that disappears as soon as you type.
+import Default from '@astrojs/starlight/components/Search.astro';
+
+const fr = Astro.locals.starlightRoute.locale === 'fr';
+const base = fr ? '/fr' : '';
+const label = fr ? 'Suggestions' : 'Suggested';
+const items = fr
+  ? [
+      ['Qu’est-ce que Galva\u00a0?', 'Le langage en deux minutes', '/getting-started/what-is-galva/'],
+      ['Installation', 'Compiler Galva depuis les sources', '/getting-started/installation/'],
+      ['Votre premier modèle', 'Écrire et entraîner un réseau', '/getting-started/first-model/'],
+      ['Tenseurs à axes nommés', 'Le cœur du langage', '/language/named-axes/'],
+      ['Messages d’erreur', 'Chaque code, expliqué', '/language/error-messages/'],
+    ]
+  : [
+      ['What is Galva?', 'The language in two minutes', '/getting-started/what-is-galva/'],
+      ['Installation', 'Build Galva from source', '/getting-started/installation/'],
+      ['Your first model', 'Write and train a network', '/getting-started/first-model/'],
+      ['Tensors with named axes', 'The heart of the language', '/language/named-axes/'],
+      ['Error messages', 'Every code, explained', '/language/error-messages/'],
+    ];
+const hints = fr
+  ? [['Échap', 'fermer'], ['Ctrl K', 'ouvrir partout']]
+  : [['Esc', 'close'], ['Ctrl K', 'open anywhere']];
+---
+
+<Default />
+
+<template id="gv-search-empty">
+  <div class="gv-empty">
+    <p class="gv-empty-label">{label}</p>
+    <ul>
+      {items.map(([title, desc, path]) => (
+        <li>
+          <a href={`${base}${path}`}>
+            <span class="gv-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="16" height="16"><path d="M7 3h7l5 5v13H7zM14 3v5h5" /></svg>
+            </span>
+            <span class="gv-txt"><strong>{title}</strong><span>{desc}</span></span>
+            <span class="gv-go" aria-hidden="true">↵</span>
+          </a>
+        </li>
+      ))}
+    </ul>
+    <div class="gv-hints">
+      {hints.map(([k, v]) => (
+        <span><kbd>{k}</kbd>{v}</span>
+      ))}
+      <span class="gv-by">Pagefind</span>
+    </div>
+  </div>
+</template>
+
+<script>
+  const mount = () => {
+    const tpl = document.getElementById('gv-search-empty') as HTMLTemplateElement | null;
+    const frame = document.querySelector('site-search .dialog-frame');
+    if (!tpl || !frame || frame.querySelector('.gv-empty')) return;
+    frame.appendChild(tpl.content.cloneNode(true));
+    const empty = frame.querySelector<HTMLElement>('.gv-empty')!;
+    frame.addEventListener('input', (e) => {
+      const v = (e.target as HTMLInputElement).value ?? '';
+      empty.hidden = v.trim().length > 0;
+    });
+  };
+  mount();
+</script>
+
+<style is:global>
+  site-search dialog { min-height: 0 !important; }
+  @media (min-width: 50rem) {
+    site-search dialog { height: fit-content !important; }
+  }
+  .gv-empty { padding: 0.35rem 0.1rem 0; }
+  .gv-empty[hidden] { display: none; }
+  .gv-empty-label {
+    margin: 0.6rem 0 0.55rem 0.5rem;
+    font: 500 0.68rem var(--sl-font-mono);
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--sl-color-gray-3);
+  }
+  .gv-empty ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+  .gv-empty a {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.6rem 0.65rem;
+    border-radius: 12px;
+    text-decoration: none;
+    color: var(--sl-color-white);
+    transition: background 0.15s;
+  }
+  .gv-empty a:hover,
+  .gv-empty a:focus-visible { background: var(--sl-color-gray-6); outline: none; }
+  .gv-ico {
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    flex-shrink: 0;
+    border-radius: 9px;
+    border: 1px solid var(--sl-color-hairline);
+    background: var(--sl-color-black);
+    color: var(--sl-color-gray-3);
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .gv-ico svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; }
+  .gv-empty a:hover .gv-ico { color: var(--gv-volt); border-color: color-mix(in srgb, var(--gv-volt) 40%, transparent); }
+  .gv-txt { display: flex; flex-direction: column; min-width: 0; }
+  .gv-txt strong { font-size: 0.92rem; font-weight: 550; letter-spacing: -0.01em; }
+  .gv-txt span { font-size: 0.8rem; color: var(--sl-color-gray-3); }
+  .gv-go { margin-left: auto; font: 0.8rem var(--sl-font-mono); color: var(--sl-color-gray-4); opacity: 0; transition: opacity 0.15s; }
+  .gv-empty a:hover .gv-go { opacity: 1; }
+  .gv-hints {
+    display: flex;
+    gap: 1.1rem;
+    align-items: center;
+    margin: 0.9rem -1.1rem -1.1rem;
+    padding: 0.75rem 1.2rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    font-size: 0.75rem;
+    color: var(--sl-color-gray-3);
+  }
+  .gv-hints span { display: inline-flex; align-items: center; gap: 0.45rem; }
+  .gv-hints kbd {
+    font: 500 0.66rem/1 var(--sl-font-mono);
+    color: var(--sl-color-gray-2);
+    border: 1px solid var(--sl-color-hairline);
+    border-bottom-width: 2px;
+    border-radius: 6px;
+    padding: 0.25rem 0.4rem;
+    background: var(--sl-color-gray-6);
+  }
+  .gv-by { margin-left: auto; font: 500 0.66rem var(--sl-font-mono); letter-spacing: 0.06em; color: var(--sl-color-gray-4); }
+  @media (max-width: 50rem) { .gv-hints { display: none; } }
+</style>

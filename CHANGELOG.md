@@ -22,7 +22,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Documentation rebuilt on the same identity: custom header brand, segmented
   theme and language switches instead of native selects (dark by default),
   restyled Pagefind search (pill trigger with key caps, centered dialog,
-  volt highlights), sidebar, table of contents, tables, asides, pagination.
+  volt highlights, an empty state with suggested pages and keyboard hints),
+  sidebar, table of contents, tables, asides, pagination. The landing hero
+  fills the first screen, with a scroll cue to the product shot.
 - Galva syntax highlighting in the docs: a TextMate grammar shared with the
   VS Code extension (`editors/vscode/syntaxes/galva.tmLanguage.json`) and a
   matching `galva-ink` code theme; the 32 `galva` code blocks were plain text.

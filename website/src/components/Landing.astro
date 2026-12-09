@@ -217,6 +217,7 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
           </circle>
         </svg>
 
+        <div class="hero-stage">
         <div class="wrap hero-grid">
           <div class="hero-copy">
             <p class="eyebrow"><span class="led" aria-hidden="true"></span><span>{s.eyebrow}</span></p>
@@ -243,7 +244,10 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
           </div>
         </div>
 
-        <div class="wrap shot-wrap">
+        <a class="scroll-cue" href="#shot" aria-label={fr ? 'Voir le code' : 'See the code'}><span></span></a>
+        </div>
+
+        <div class="wrap shot-wrap" id="shot">
           <div class="shot">
             <div class="shot-bar">
               <div class="tabs">

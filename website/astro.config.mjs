@@ -113,6 +113,7 @@ export default defineConfig({
         ThemeSelect: './src/components/docs/ThemeSelect.astro',
         ThemeProvider: './src/components/docs/ThemeProvider.astro',
         LanguageSelect: './src/components/docs/LanguageSelect.astro',
+        Search: './src/components/docs/Search.astro',
       },
       expressiveCode: {
         themes: [galvaInk, 'github-light'],
