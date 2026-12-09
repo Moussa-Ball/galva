@@ -1,0 +1,66 @@
+---
+title: Everything becomes numbers
+description: Tensors — grids of numbers carrying the world — with real programs dissected line by line.
+part: 1
+order: 1
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## The world enters the machine as grids of numbers
+
+Part 0 gave you the machine itself. Now the raw material of everything in AI: how does a photo, a song, or a sentence get *inside*? The answer is almost disappointingly simple, and it is the foundation of the entire industry — **everything becomes numbers, arranged in grids.**
+
+A grayscale photo is a grid: one number per pixel, how bright it is. Color? Three grids stacked — one per channel. A sound is a ribbon of numbers, tens of thousands per second. A word is a row of numbers chosen from a giant table. The word for all of these shapes is one word: a **tensor** — a grid of numbers, of any shape.
+
+## The program, dissected
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/10-first-grid.gva"
+  code={`rows = 2
+cols = 3
+grid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])
+print(grid)
+
+print(grid + 10)
+print(grid * 2)
+print(grid + grid)`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'A tensor is born — with named axes',
+      body: `<p>Six numbers in a 2×3 arrangement. But look at what Galva insists on: the axes have <em>names</em> — <code>rows</code> and <code>cols</code> — declared first, then passed with <code>axes:</code>. The grid knows not just its shape but what each direction <em>means</em>. This will quietly save you from the single most common bug in all of machine learning: adding a row to a column because both happened to be length 3.</p>`,
+      inside: `<p>Inside the machine, a tensor is a flat stretch of numbers in memory — the 2×3 shape is a way of <em>reading</em> that stretch. Axes are the reading instructions: walk 3 to finish a row, then step to the next row. Nothing mystical, ever.</p>`,
+      output: `tensor(rows 2 × cols 3) [1.000, 2.000, 3.000, 4.000]`,
+    },
+    {
+      lines: [6],
+      title: 'One operation, every element',
+      body: `<p><code>grid + 10</code> — one instruction, and the machine applies it to <em>every number in the grid at once</em>. No loop. This is the deepest habit of tensor thinking: you stop pushing numbers through loops one at a time and start commanding whole grids in single strokes.</p>`,
+      inside: `<p>This is not convenience — it is the entire speed of the field. Hardware exists that applies one operation to thousands of numbers simultaneously (that is what a GPU is). Tensor-shaped code is the shape that hardware can run flat out. When you write the grid operation instead of the loop, you are writing the shape the machine can sprint in.</p>`,
+      output: `tensor(rows 2 × cols 3) [11.000, 12.000, 13.000, 14.000]`,
+    },
+    {
+      lines: [7],
+      title: 'Scaling works the same way',
+      body: `<p><code>grid * 2</code> — every element doubled in one stroke. Add a scalar, multiply by a scalar: the scalar is <em>broadcast</em> across the grid, one value acting everywhere at once.</p>`,
+      output: `tensor(rows 2 × cols 3) [2.000, 4.000, 6.000, 8.000]`,
+    },
+    {
+      lines: [8],
+      title: 'Grid plus grid — elementwise',
+      body: `<p><code>grid + grid</code> — two grids of the same shape combine position by position: each number meets its counterpart. Same shape, same axes — the machine checks, because adding a rows-shaped grid to a cols-shaped one is not mathematics, it is a bug.</p>`,
+      inside: `<p>Notice the result equals <code>grid * 2</code> exactly — of course it does, they are the same arithmetic, and here you can <em>see</em> it. This is worth pausing on: tensor operations are not new mathematics. They are the arithmetic you have always known, applied to whole grids at once, with names keeping the directions honest.</p>`,
+      output: `tensor(rows 2 × cols 3) [2.000, 4.000, 6.000, 8.000]`,
+    },
+  ]}
+/>
+
+## Why this is the alphabet of AI
+
+Once you see the trick, you see it everywhere. The numbers entering a network are a tensor. The dials inside it are tensors. The computations are tensor operations. The adjustments to the dials are tensors. Everything, end to end — and it is all just arithmetic on grids, exactly like the one you just ran.
+
+## Run it yourself
+
+[`examples/academy/10-first-grid.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/10-first-grid.gva) — then build a tiny image: a 4×4 tensor that is mostly zeros with a line of nines down the middle. You have just made what a vision network actually receives, only smaller.

@@ -1,0 +1,66 @@
+---
+title: Tout devient nombres
+description: Les tenseurs — des grilles de nombres qui portent le monde — avec de vrais programmes disséqués ligne par ligne.
+part: 1
+order: 1
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## Le monde entre dans la machine sous forme de grilles de nombres
+
+La partie 0 vous a donné la machine elle-même. Maintenant la matière première de tout ce qui existe en IA : comment une photo, un son ou une phrase *entre-t-elle* dedans ? La réponse est presque décevante de simplicité, et c’est la fondation de toute l’industrie — **tout devient des nombres, arrangés en grilles.**
+
+Une photo en niveaux de gris est une grille : un nombre par pixel, sa luminosité. En couleur ? Trois grilles empilées — une par canal. Un son est un ruban de nombres, des dizaines de milliers par seconde. Un mot est une rangée de nombres choisie dans une table géante. Le mot pour toutes ces formes en est un seul : un **tenseur** — une grille de nombres, de n’importe quelle forme.
+
+## Le programme, disséqué
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/10-first-grid.gva"
+  code={`rows = 2
+cols = 3
+grid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])
+print(grid)
+
+print(grid + 10)
+print(grid * 2)
+print(grid + grid)`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'Un tenseur naît — avec des axes nommés',
+      body: `<p>Six nombres dans un arrangement 2×3. Mais regardez ce que Galva exige : les axes ont des <em>noms</em> — <code>rows</code> et <code>cols</code> — déclarés d’abord, puis passés avec <code>axes:</code>. La grille sait non seulement sa forme mais ce que chaque direction <em>signifie</em>. Cela vous sauvera discrètement du bug le plus courant de tout l’apprentissage machine : ajouter une ligne à une colonne parce que les deux faisaient une longueur de 3.</p>`,
+      inside: `<p>À l’intérieur de la machine, un tenseur est une étendue plate de nombres en mémoire — la forme 2×3 est une façon de <em>lire</em> cette étendue. Les axes sont les instructions de lecture : avancer de 3 pour finir une ligne, puis passer à la suivante. Rien de mystique, jamais.</p>`,
+      output: `tensor(rows 2 × cols 3) [1.000, 2.000, 3.000, 4.000]`,
+    },
+    {
+      lines: [6],
+      title: 'Une opération, chaque élément',
+      body: `<p><code>grid + 10</code> — une instruction, et la machine l’applique à <em>chaque nombre de la grille en même temps</em>. Pas de boucle. C’est l’habitude la plus profonde de la pensée tenseur : on cesse de pousser les nombres dans des boucles un par un et on commence à commander des grilles entières en un seul geste.</p>`,
+      inside: `<p>Ce n’est pas une commodité — c’est toute la vitesse du domaine. Il existe du matériel qui applique une opération à des milliers de nombres simultanément (c’est ce qu’est un GPU). Le code en forme de tenseur est la forme que ce matériel peut exécuter à pleine vitesse. Quand vous écrivez l’opération sur la grille plutôt que la boucle, vous écrivez la forme dans laquelle la machine peut sprinter.</p>`,
+      output: `tensor(rows 2 × cols 3) [11.000, 12.000, 13.000, 14.000]`,
+    },
+    {
+      lines: [7],
+      title: 'La multiplication marche pareil',
+      body: `<p><code>grid * 2</code> — chaque élément doublé en un geste. Ajouter un scalaire, multiplier par un scalaire : le scalaire est <em>diffusé</em> sur la grille, une valeur agissant partout à la fois.</p>`,
+      output: `tensor(rows 2 × cols 3) [2.000, 4.000, 6.000, 8.000]`,
+    },
+    {
+      lines: [8],
+      title: 'Grille plus grille — élément par élément',
+      body: `<p><code>grid + grid</code> — deux grilles de même forme se combinent position par position : chaque nombre rencontre son homologue. Même forme, mêmes axes — la machine vérifie, parce qu’ajouter une grille en forme de lignes à une en forme de colonnes n’est pas des mathématiques, c’est un bug.</p>`,
+      inside: `<p>Remarquez que le résultat est exactement égal à <code>grid * 2</code> — évidemment, c’est la même arithmétique, et ici vous pouvez le <em>voir</em>. Cela mérite une pause : les opérations sur les tenseurs ne sont pas des mathématiques nouvelles. C’est l’arithmétique que vous avez toujours connue, appliquée à des grilles entières à la fois, avec des noms qui gardent les directions honnêtes.</p>`,
+      output: `tensor(rows 2 × cols 3) [2.000, 4.000, 6.000, 8.000]`,
+    },
+  ]}
+/>
+
+## Pourquoi c’est l’alphabet de l’IA
+
+Une fois que vous voyez le truc, vous le voyez partout. Les nombres qui entrent dans un réseau sont un tenseur. Les cadrans à l’intérieur sont des tenseurs. Les calculs sont des opérations de tenseurs. Les ajustements des cadrans sont des tenseurs. Tout, de bout en bout — et ce n’est que de l’arithmétique sur des grilles, exactement comme celle que vous venez d’exécuter.
+
+## Exécutez-le vous-même
+
+[`examples/academy/10-first-grid.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/10-first-grid.gva) — puis construisez une petite image : un tenseur 4×4 presque tout de zéros avec une ligne de neuf au milieu. Vous venez de fabriquer ce qu’un réseau de vision reçoit réellement, juste plus petit.

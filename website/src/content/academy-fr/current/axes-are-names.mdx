@@ -1,0 +1,65 @@
+---
+title: Les axes sont des noms
+description: Pourquoi Galva nomme chaque direction de chaque tenseur — la petite discipline qui tue le bug le plus courant de l’industrie — avec la sortie réelle.
+part: 1
+order: 2
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## Le bug qui dévore l’apprentissage machine
+
+Demandez à n’importe quel praticien ce qui tourne vraiment mal en machine learning, au quotidien. Ce ne sont pas les mathématiques. Ce sont les formes. Quelque part dans un réseau de cent couches, un tenseur censé être *batch × features* arrive en *features × batch*, et comme les deux ne sont que des rectangles de nombres, rien ne se plaint — le réseau s’entraîne sur du non-sens et la perte descend même. Des semaines de calcul, parties dans une matrice transposée que personne n’a remarquée.
+
+La cause racine, c’est que dans la plupart des outils, les directions d’un tenseur sont des *positions* : dimension 0, dimension 1, dimension 2. Les positions ne signifient rien, donc rien ne peut être vérifié. La réponse de Galva est sans compromis : **les directions sont des noms, et la machine refuse de les mélanger.**
+
+## Le programme, disséqué
+
+<CodeWalk
+  lang="fr"
+  file="examples/academy/11-axes-are-names.gva"
+  code={`rows = 2
+cols = 3
+grid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])
+
+print(mean(grid, over: rows))
+
+print(mean(grid, over: cols))
+
+print(grid.shape)`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'La grille de la fois dernière, avec ses noms',
+      body: `<p>Même grille 2×3 — et même exigence : le tenseur porte ses noms d’axes partout où il va. Ce ne sont pas des commentaires. Ils font partie de la valeur, comme les nombres eux-mêmes.</p>`,
+    },
+    {
+      lines: [5],
+      title: 'Moyenner <em>sur les lignes</em> — les lignes disparaissent',
+      body: `<p><code>mean(grid, over: rows)</code> — lisez-le comme une phrase : « la moyenne de la grille, sur les lignes ». Vous ne dites pas <em>quelle dimension</em> dans un jargon positionnel ; vous dites <em>quelle idée</em> : effondrer les lignes. Les deux valeurs de chaque colonne fusionnent en leur moyenne — (1+4)/2 = 2,5, (2+5)/2 = 3,5, (3+6)/2 = 4,5 — et l’axe <code>rows</code> a disparu. Ce qui reste sait exactement ce qu’il est : trois valeurs le long de <code>cols</code>.</p>`,
+      inside: `<p>C’est une réduction : une opération qui consomme un axe. Somme, moyenne, maximum — elles fonctionnent toutes ainsi. La forme de sortie n’est pas un mystère à mémoriser ; c’est simplement « la forme d’entrée, moins l’axe que vous avez nommé ». Vous pouvez toujours la prédire avant d’exécuter la ligne.</p>`,
+      output: `tensor(cols 3) [2.500, 3.500, 4.500]`,
+    },
+    {
+      lines: [7],
+      title: 'L’autre direction — même mot, autre axe',
+      body: `<p>Maintenant effondrez les colonnes. Les trois valeurs de chaque ligne fusionnent — (1+2+3)/3 = 2, (4+5+6)/3 = 5 — et ce qui reste est deux valeurs le long de <code>rows</code>. Même opération, même grille, sens opposé — et la différence est un <em>nom que vous pouvez lire</em>, pas un indice à compter sur vos doigts.</p>`,
+      inside: `<p>Voici la sécurité qui paie : si vous écriviez <code>over: batch</code> — un axe que ce tenseur n’a pas — la machine refuse <em>avant de rien exécuter</em>. Dans les outils positionnels, l’erreur équivalente est une soupe de numéros de dimensions qui échoue en silence ou trois fonctions plus loin. Dans Galva, l’erreur se produit là où est l’erreur, pendant que vous la regardez encore.</p>`,
+      output: `tensor(rows 2) [2.000, 5.000]`,
+    },
+    {
+      lines: [9],
+      title: 'Demander à un tenseur ce qu’il est',
+      body: `<p><code>grid.shape</code> — chaque tenseur peut se décrire, et la réponse n’est pas une liste nue de nombres comme <code>[2, 3]</code>. C’est <code>rows 2 × cols 3</code> : les tailles <em>avec leurs noms attachés</em>. Quand vous déboguerez un réseau — et vous le ferez — c’est la différence entre lire une histoire et lire un numéro de série.</p>`,
+      output: `rows 2 × cols 3`,
+    },
+  ]}
+/>
+
+## Le bénéfice, une fois pour toutes
+
+Le code de deep learning dans la nature est plein de commentaires comme `# (B, T, C) -> (B, C, T)  # attention !` — des humains qui s’excusent auprès d’autres humains parce que la machine ne peut pas aider. Les axes nommés, c’est la machine qui aide. À partir d’ici et jusqu’à la fin de l’académie, chaque tenseur que vous rencontrerez se présentera par son nom — et dans la partie 3, quand l’attention réarrangera quatre directions à la fois, vous pourrez encore la lire.
+
+## Exécutez-le vous-même
+
+[`examples/academy/11-axes-are-names.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/11-axes-are-names.gva) — puis essayez `mean(grid, over: batch)` et regardez la machine refuser, poliment et précisément, avant que quoi que ce soit ne s’exécute. Ce refus est tout l’intérêt.

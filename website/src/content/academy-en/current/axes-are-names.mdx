@@ -1,0 +1,65 @@
+---
+title: Axes are names
+description: Why Galva names every direction of every tensor — the small discipline that kills the industry's most common bug — with real output.
+part: 1
+order: 2
+---
+
+import CodeWalk from '../../../components/academy/CodeWalk.astro';
+
+## The bug that eats machine learning alive
+
+Ask any practitioner what actually goes wrong in machine learning, day to day. It is not the mathematics. It is the shapes. Somewhere in a hundred-layer network, a tensor that was supposed to be *batch × features* arrives as *features × batch*, and because both are just rectangles of numbers, nothing complains — the network trains on nonsense and the loss even goes down. Weeks of compute, gone to a transposed matrix nobody noticed.
+
+The root cause is that in most tools, a tensor's directions are *positions*: dimension 0, dimension 1, dimension 2. Positions mean nothing, so nothing can be checked. Galva's answer is uncompromising: **directions are names, and the machine refuses to mix them up.**
+
+## The program, dissected
+
+<CodeWalk
+  lang="en"
+  file="examples/academy/11-axes-are-names.gva"
+  code={`rows = 2
+cols = 3
+grid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])
+
+print(mean(grid, over: rows))
+
+print(mean(grid, over: cols))
+
+print(grid.shape)`}
+  steps={[
+    {
+      lines: [1, 2, 3],
+      title: 'The grid from last time, with its names',
+      body: `<p>Same 2×3 grid — and the same insistence: the tensor carries its axis names wherever it goes. They are not comments. They are part of the value, like the numbers themselves.</p>`,
+    },
+    {
+      lines: [5],
+      title: 'Averaging <em>over rows</em> — the rows disappear',
+      body: `<p><code>mean(grid, over: rows)</code> — read it as a sentence: "the mean of the grid, over rows". You are not saying <em>which dimension</em> in some positional jargon; you are saying <em>which idea</em>: collapse the rows. Each column's two values merge into their average — (1+4)/2 = 2.5, (2+5)/2 = 3.5, (3+6)/2 = 4.5 — and the <code>rows</code> axis is gone. What remains knows exactly what it is: three values along <code>cols</code>.</p>`,
+      inside: `<p>This is a reduction: an operation that consumes an axis. Sum, mean, maximum — they all work this way. The output shape is not a mystery to memorize; it is simply "the input shape, minus the axis you named". You can always predict it before you run the line.</p>`,
+      output: `tensor(cols 3) [2.500, 3.500, 4.500]`,
+    },
+    {
+      lines: [7],
+      title: 'The other direction — same word, different axis',
+      body: `<p>Now collapse the columns instead. Each row's three values merge — (1+2+3)/3 = 2, (4+5+6)/3 = 5 — and what remains is two values along <code>rows</code>. Same operation, same grid, opposite meaning — and the difference is a <em>name you can read</em>, not an index you have to count on your fingers.</p>`,
+      inside: `<p>Here is the safety paying out: if you wrote <code>over: batch</code> — an axis this tensor does not have — the machine refuses <em>before running anything</em>. In position-based tools, the equivalent mistake is dimension-number soup that fails silently or three functions later. In Galva the error happens where the error is, while you are still looking at it.</p>`,
+      output: `tensor(rows 2) [2.000, 5.000]`,
+    },
+    {
+      lines: [9],
+      title: 'Asking a tensor what it is',
+      body: `<p><code>grid.shape</code> — every tensor can describe itself, and the answer is not a bare list of numbers like <code>[2, 3]</code>. It is <code>rows 2 × cols 3</code>: the sizes <em>with their names attached</em>. When you debug a network — and you will — this is the difference between reading a story and reading a serial number.</p>`,
+      output: `rows 2 × cols 3`,
+    },
+  ]}
+/>
+
+## The payoff, once and for all
+
+Deep learning code in the wild is full of comments like `# (B, T, C) -> (B, C, T)  # careful!` — humans apologizing to other humans because the machine cannot help. Named axes are the machine helping. From here through the end of the academy, every tensor you meet will introduce itself by name — and in part 3, when attention rearranges four directions at once, you will still be able to read it.
+
+## Run it yourself
+
+[`examples/academy/11-axes-are-names.gva`](https://github.com/Moussa-Ball/galva/blob/main/examples/academy/11-axes-are-names.gva) — then try `mean(grid, over: batch)` and watch the machine refuse, politely and precisely, before anything runs. That refusal is the whole point.
