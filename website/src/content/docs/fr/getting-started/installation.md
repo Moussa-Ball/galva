@@ -9,7 +9,7 @@ Il n’existe pas encore de version installable de Galva. Cette page décrit com
 
 ## Compiler depuis les sources aujourd’hui
 
-Le compilateur est un espace de travail de crates Rust. Avec une toolchain Rust installée :
+Le compilateur est un espace de travail de crates Rust. Avec une toolchain Rust installée :
 
 ```bash
 git clone https://github.com/Moussa-Ball/galva.git
@@ -19,7 +19,7 @@ cargo build
 
 La toolchain épinglée dans `rust-toolchain.toml` s’installe automatiquement au premier build.
 
-Ce que vous pouvez en faire aujourd’hui :
+Ce que vous pouvez en faire aujourd’hui :
 
 ```bash
 # Exécuter un programme — scalaires et tenseurs tournent aujourd’hui
@@ -32,6 +32,6 @@ cargo run -- check examples/gpt-oss.gva
 cargo run -- fmt examples/fizzbuzz.gva
 ```
 
-## Prévu : la vraie installation
+## Prévu : la vraie installation
 
-Quand la première version sera publiée, installer Galva sera une seule commande qui place un seul binaire — `galva` — dans votre chemin. Aucune dépendance d’exécution, rien d’autre à installer : la prise en charge du GPU est détectée automatiquement quand un pilote est présent, et le même binaire fonctionne sur les machines sans GPU.
+Quand la première version sera publiée, installer Galva sera une seule commande qui place un seul binaire — `galva` — dans votre chemin. Aucune dépendance d’exécution, rien d’autre à installer : la prise en charge du GPU est détectée automatiquement quand un pilote est présent, et le même binaire fonctionne sur les machines sans GPU.

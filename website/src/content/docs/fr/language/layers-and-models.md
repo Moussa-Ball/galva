@@ -3,7 +3,7 @@ title: Couches et modèles
 description: layer et model sont les deux seuls mots-clés de composition de Galva — des données simples en entrée, le calcul dans run.
 ---
 
-La composition dans Galva repose sur deux mots-clés : `layer` pour un morceau de réseau, `model` pour l’ensemble. Les deux ont la même forme : paramètres entre parenthèses, sous-parties en assignations, calcul dans `run`.
+La composition dans Galva repose sur deux mots-clés : `layer` pour un morceau de réseau, `model` pour l’ensemble. Les deux ont la même forme : paramètres entre parenthèses, sous-parties en assignations, calcul dans `run`.
 
 > **Statut — expérimental.** La construction, `run`, l’accès aux membres et l’imbrication
 > tournent dans l’interpréteur de référence aujourd’hui. `repeat` en position de membre,
@@ -29,7 +29,7 @@ layer Experts(dim, hidden, experts, expertsPerToken) {
 
 - **Pas de `this`, pas de classes.** Les noms assignés sont simplement les parties de la couche.
 - **`copies` et `spread: gpus`** déclarent le parallélisme d’experts en un seul endroit — le compilateur et le runtime gèrent le placement, vous n’écrivez jamais d’arithmétique de rang.
-- **`run(x)`** est la passe avant. C’est du Galva ordinaire : tout ce que vous pouvez écrire ailleurs, vous pouvez l’écrire ici.
+- **`run(x)`** est la passe avant. C’est du Galva ordinaire : tout ce que vous pouvez écrire ailleurs, vous pouvez l’écrire ici.
 
 ## Les modèles sont pareils, un niveau au-dessus
 
