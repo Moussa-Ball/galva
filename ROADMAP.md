@@ -157,9 +157,34 @@ each validated by parity against the interpreter:
    loop carried the win, bit-exact. Compiler-level IR fusion (the tensor IR
    of decision 2, cross-op fusion, memory planning) remains untouched — the
    compiled pipeline is still direct AST→LLVM without the IR.
-9. Next: the compiled subset is narrower than the interpreter — the
-   remaining measured gaps are now **layers (ADR 0004 written, oracle
-   golden-tested) and closures**. Done since the audit: object literals,
+9. Layers compile — **done** (ADR 0004): instantiation with constructor
+   specialization, `run` dispatch through the hidden instance word, member
+   reads and persistent writes, nested composition, external member
+   assignment (`mlp.up.w = …` — the optimizer pattern, byte-exact training
+   through layers, memory-flat over 3000 steps), repeat chains
+   (`repeat n as i { A(…) B(…) }` in member position, heterogeneous lines,
+   runtime repetition count, pipe composition). Ownership exact: layer
+   instances drop at scope end through object machinery — a real leak and a
+   real double-free were found and fixed in the doing.
+10. Closures compile — **done** (ADR 0005): capture **by reference** exactly
+    as the spec says, never a snapshot. Capture analysis is compile-time
+    and syntactic; captures move into one shared reference-counted store at
+    creation, and every read and write afterwards compiles through it. The
+    classic tests pass byte-exact: reassignment after creation visible
+    inside (11 then 21), closures passed as arguments, fresh loop captures,
+    and a closure escaping its dead frame (counter → 101, 102).
+11. Data builtins compile — **done**: `idxImages`/`idxLabels`/`accuracy`
+    mirror the oracle down to the magic bytes. `examples/learn-mnist.gva`
+    — a real two-layer network trained end to end on 60000 handwritten
+    digits — compiles to a native binary and trains byte-exact (same loss
+    at every logged step, same accuracy digit for digit). Method-form
+    reductions `x.sum`/`x.mean` compile. A real correctness bug was found
+    by probing: compound assignment (`+= -= *= /=`) compiled as plain
+    assignment, silently discarding the operator — fixed by desugaring
+    exactly like the oracle, with regression tests.
+12. Next measured gaps, in order: `every N steps` and `when` parse but no
+    engine implements them yet; objects as layer members; the high-level
+    `use galva` API (M8). Done since the audit: object literals,
    nested lists depth-two (self-describing runtime lists — the element tag
    is adopted at first push, drops recurse; memory-flat under stress),
    printing whole lists byte-exact, tensor comparisons in both engines

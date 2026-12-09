@@ -869,3 +869,33 @@ fn closures_capture_loop_variables_byte_exact() {
         "10\n11\n12\n",
     );
 }
+
+#[test]
+fn compound_assignment_in_loops_byte_exact() {
+    // Regression: the compiled backend once ignored the compound operator
+    // entirely — `step += 1` compiled as `step = 1`. The oracle desugars to
+    // a binary expression; the compiled backend now does exactly the same.
+    assert_output(
+        "compound-loops",
+        "step = 0\nfor i in 0..10 {\n  step += 1\n  if step >= 5 { break }\n}\nprint(step)\n",
+        "5\n",
+    );
+}
+
+#[test]
+fn compound_assignment_all_operators_byte_exact() {
+    assert_output(
+        "compound-operators",
+        "a = 10\na += 5\nprint(a)\na -= 3\nprint(a)\na *= 2\nprint(a)\na /= 4\nprint(a)\n",
+        "15\n12\n24\n6\n",
+    );
+}
+
+#[test]
+fn compound_assignment_float_accumulation_byte_exact() {
+    assert_output(
+        "compound-float-accumulation",
+        "t = 0.0\nfor i in 0..100 {\n  t += 1.5\n}\nprint(t)\n",
+        "150\n",
+    );
+}

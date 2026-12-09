@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed — compound assignment silently dropped its operator
+
+- `x += 1` compiled as `x = 1` in the native backend — the compound
+  operator was parsed but never read, a silent divergence on core control
+  flow. Found by systematic probing. The compiled backend now desugars
+  exactly like the oracle (`x += v` is `x = x + v` through the same binary
+  machinery); all four operators byte-exact in loops, with `break`, on
+  floats, with regression tests.
+
 ### Added — data builtins compile; learn-mnist trains natively, byte-exact
 
 - `idxImages`, `idxLabels` and `accuracy` compile — the IDX parsing mirrors

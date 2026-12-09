@@ -1115,7 +1115,31 @@ impl<'ctx> Compiler<'ctx> {
 
     fn stmt(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
         match &stmt.kind {
-            StmtKind::Assign { targets, value, .. } => {
+            StmtKind::Assign { targets, op, value } => {
+                // Compound assignment desugars exactly like the oracle:
+                // `x += v` is `x = x + v` through the same binary machinery —
+                // never a silent plain assignment (SPEC §3: `+= -= *= /=`).
+                let desugared;
+                let value = if *op == galva_syntax::ast::AssignOp::Assign {
+                    value
+                } else {
+                    let binop = match op {
+                        galva_syntax::ast::AssignOp::Add => galva_syntax::ast::BinOp::Add,
+                        galva_syntax::ast::AssignOp::Sub => galva_syntax::ast::BinOp::Sub,
+                        galva_syntax::ast::AssignOp::Mul => galva_syntax::ast::BinOp::Mul,
+                        galva_syntax::ast::AssignOp::Div => galva_syntax::ast::BinOp::Div,
+                        galva_syntax::ast::AssignOp::Assign => unreachable!("handled above"),
+                    };
+                    desugared = galva_syntax::ast::Expr {
+                        kind: ExprKind::Binary {
+                            op: binop,
+                            left: Box::new(targets[0].clone()),
+                            right: Box::new(value.clone()),
+                        },
+                        span: value.span,
+                    };
+                    &desugared
+                };
                 let v = self.expr(value)?;
                 if targets.len() != 1 {
                     return self.destructure_assign(targets, v);
