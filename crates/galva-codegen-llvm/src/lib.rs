@@ -36,6 +36,9 @@ enum ScalarTy {
     /// Runtime-wise this is the chain representation generalized: a list of
     /// tag-4 handles, ownership already correct.
     ListObject(usize),
+    /// A list of layer instances — homogeneous, every element the same layer
+    /// type; the usize is that type's index. Same tag-4 runtime discipline.
+    ListLayer(usize),
     /// Depth-2 nested lists — `[[1, 2], [3]]`. The runtime is self-describing,
     /// so ownership recurses automatically; depth 3+ is honestly rejected.
     ListListTensor,
@@ -81,6 +84,7 @@ impl ScalarTy {
                 | ScalarTy::ListListBool
                 | ScalarTy::ListListText
                 | ScalarTy::ListObject(_)
+                | ScalarTy::ListLayer(_)
         )
     }
 
@@ -98,6 +102,7 @@ impl ScalarTy {
             ScalarTy::ListListBool => Some(ScalarTy::ListBool),
             ScalarTy::ListListText => Some(ScalarTy::ListText),
             ScalarTy::ListObject(_) => Some(ScalarTy::Object),
+            ScalarTy::ListLayer(lt) => Some(ScalarTy::LayerType(lt)),
             _ => None,
         }
     }
@@ -114,7 +119,7 @@ impl ScalarTy {
             | ScalarTy::ListListFloat
             | ScalarTy::ListListBool
             | ScalarTy::ListListText => 3,
-            ScalarTy::ChainType(_) | ScalarTy::ListObject(_) => 4,
+            ScalarTy::ChainType(_) | ScalarTy::ListObject(_) | ScalarTy::ListLayer(_) => 4,
             _ => 0,
         }
     }
@@ -131,6 +136,7 @@ impl ScalarTy {
             ScalarTy::ListFloat => ScalarTy::ListListFloat,
             ScalarTy::ListBool => ScalarTy::ListListBool,
             ScalarTy::ListText => ScalarTy::ListListText,
+            ScalarTy::LayerType(lt) => ScalarTy::ListLayer(lt),
             other => unreachable!("lists of {other:?} are not in the compiled subset"),
         }
     }
@@ -1372,7 +1378,9 @@ impl<'ctx> Compiler<'ctx> {
                         self.emit_drop(old)?;
                     } else if ty == ScalarTy::Text {
                         self.emit_drop_str(old)?;
-                    } else if ty == ScalarTy::Object {
+                    } else if ty == ScalarTy::Object
+                        || matches!(ty, ScalarTy::LayerType(_) | ScalarTy::ClosureType(_))
+                    {
                         self.emit_drop_obj(old)?;
                     } else {
                         self.emit_drop_list(old, ty)?;
@@ -1717,7 +1725,9 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop(handle)?;
             } else if ty == ScalarTy::Text {
                 self.emit_drop_str(handle)?;
-            } else if ty == ScalarTy::Object {
+            } else if ty == ScalarTy::Object
+                || matches!(ty, ScalarTy::LayerType(_) | ScalarTy::ClosureType(_))
+            {
                 self.emit_drop_obj(handle)?;
             } else {
                 self.emit_drop_list(handle, ty)?;
@@ -3160,6 +3170,15 @@ impl<'ctx> Compiler<'ctx> {
                 shape,
             ));
         }
+        if let ScalarTy::ListLayer(lt) = lty {
+            let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+            return Ok(Val::LayerInstance(
+                self.builder
+                    .build_int_to_ptr(word, ptr_ty, "ull")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                lt,
+            ));
+        }
         let Some(elem) = lty.list_elem() else {
             return err("reading elements of an untyped list — internal error");
         };
@@ -3484,6 +3503,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     Some(ScalarTy::ListObject(shape)) => {
                         Box::leak(format!("O{shape}").into_boxed_str())
+                    }
+                    Some(ScalarTy::ListLayer(lt)) => {
+                        Box::leak(format!("Y{lt}").into_boxed_str())
                     }
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
@@ -3811,6 +3833,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     Some(ScalarTy::ListObject(shape)) => {
                         Box::leak(format!("O{shape}").into_boxed_str())
+                    }
+                    Some(ScalarTy::ListLayer(lt)) => {
+                        Box::leak(format!("Y{lt}").into_boxed_str())
                     }
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
@@ -4407,6 +4432,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     Some(ScalarTy::ListObject(shape)) => {
                         Box::leak(format!("O{shape}").into_boxed_str())
+                    }
+                    Some(ScalarTy::ListLayer(lt)) => {
+                        Box::leak(format!("Y{lt}").into_boxed_str())
                     }
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
@@ -5120,8 +5148,8 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Tensor(x) => x.into(),
                     Val::Text(x) => x.into(),
                     Val::Object(x, _) => x.into(),
+                    Val::LayerInstance(x, _) => x.into(),
                     Val::List(_, _)
-                    | Val::LayerInstance(_, _)
                     | Val::Chain(_, _)
                     | Val::Closure(_, _)
                     | Val::NoneLit
@@ -5146,7 +5174,12 @@ impl<'ctx> Compiler<'ctx> {
                         self.emit_drop(old)?;
                     } else if existing_ty == ScalarTy::Text {
                         self.emit_drop_str(old)?;
-                    } else if existing_ty == ScalarTy::Object {
+                    } else if existing_ty == ScalarTy::Object
+                        || matches!(
+                            existing_ty,
+                            ScalarTy::LayerType(_) | ScalarTy::ClosureType(_)
+                        )
+                    {
                         self.emit_drop_obj(old)?;
                     } else {
                         self.emit_drop_list(old, existing_ty)?;
@@ -5170,15 +5203,15 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(x) => x.into(),
                 Val::Text(x) => x.into(),
                 Val::Object(x, _) => x.into(),
+                Val::LayerInstance(x, _) => x.into(),
                 Val::List(_, _)
-                | Val::LayerInstance(_, _)
                 | Val::Chain(_, _)
                 | Val::Closure(_, _)
                 | Val::NoneLit
                 | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
                     return err(
-                        "lists of lists, layers or closures are not in the compiled subset",
+                        "lists of lists, chains or closures are not in the compiled subset",
                     );
                 }
             };
@@ -6044,7 +6077,11 @@ impl<'ctx> Compiler<'ctx> {
             return err("list read did not return a word — internal error");
         };
         // Drop the previous iteration's element, store the new one.
-        if elem == ScalarTy::Tensor || elem == ScalarTy::Text || elem == ScalarTy::Object {
+        if elem == ScalarTy::Tensor
+            || elem == ScalarTy::Text
+            || elem == ScalarTy::Object
+            || matches!(elem, ScalarTy::LayerType(_))
+        {
             let old = self
                 .builder
                 .build_load(
@@ -6056,7 +6093,7 @@ impl<'ctx> Compiler<'ctx> {
                 .into_pointer_value();
             if elem == ScalarTy::Tensor {
                 self.emit_drop(old)?;
-            } else if elem == ScalarTy::Object {
+            } else if elem == ScalarTy::Object || matches!(elem, ScalarTy::LayerType(_)) {
                 self.emit_drop_obj(old)?;
             } else {
                 self.emit_drop_str(old)?;
@@ -6072,8 +6109,8 @@ impl<'ctx> Compiler<'ctx> {
             Val::Tensor(x) => x.into(),
             Val::Text(x) => x.into(),
             Val::Object(x, _) => x.into(),
+            Val::LayerInstance(x, _) => x.into(),
             Val::List(_, _)
-            | Val::LayerInstance(_, _)
             | Val::Chain(_, _)
             | Val::Closure(_, _)
             | Val::NoneLit
@@ -6150,9 +6187,10 @@ impl<'ctx> Compiler<'ctx> {
             Val::Bool(_) => ScalarTy::Bool,
             Val::Tensor(_) => ScalarTy::Tensor,
             Val::Text(_) => ScalarTy::Text,
-            Val::LayerInstance(_, _) | Val::Chain(_, _) | Val::Closure(_, _) => {
+            Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+            Val::Chain(_, _) | Val::Closure(_, _) => {
                 self.drop_value(v)?;
-                return err("lists of layer instances are not in the compiled subset yet");
+                return err("lists of chains or closures are not in the compiled subset yet");
             }
             Val::List(_, lty) => {
                 if lty.list_elem().is_some_and(|e| e.is_list()) || lty == ScalarTy::ListEmpty {
@@ -6833,10 +6871,11 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Bool(_) => ScalarTy::Bool,
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::Text(_) => ScalarTy::Text,
-                Val::LayerInstance(_, _) | Val::Chain(_, _) | Val::Closure(_, _) => {
+                Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                Val::Chain(_, _) | Val::Closure(_, _) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
-                    return err("lists of layer instances are not in the compiled subset yet");
+                    return err("lists of chains or closures are not in the compiled subset yet");
                 }
                 Val::List(_, lty) => {
                     if lty.list_elem().is_some_and(|e| e.is_list()) {

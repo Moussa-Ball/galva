@@ -195,9 +195,12 @@ each validated by parity against the interpreter:
     compile-time tables keyed by parent shape, collisions rejected in
     words, a latent tag-4 leak in object literals found and fixed in the
     doing. Next measured gaps, in order: `when` (M7 event sugar); the
-    high-level `use galva` API (M8). Lists of objects compile too —
+    high-level `use galva` API (M8). Lists of objects and lists of layer
+   instances compile too —
    construction, indexing, push, iteration byte-exact, shape-guided typing
-   like chains, memory flat over 20,000 iterations. Done since the audit:
+   like chains, memory flat over 20,000 iterations; layer iteration drops
+   through object machinery — a real leak in the iteration drop-previous
+   found and fixed. Done since the audit:
    object literals,
    nested lists depth-two (self-describing runtime lists — the element tag
    is adopted at first push, drops recurse; memory-flat under stress),

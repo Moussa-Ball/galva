@@ -741,6 +741,15 @@ fn lists_of_objects_parity() {
 }
 
 #[test]
+fn lists_of_layers_parity() {
+    assert_output(
+        "listlayer",
+        "layer Scaler(factor) {\n  w = weights([n: 2], seed: 1)\n  run(x) { return x * factor }\n}\na = Scaler(2)\nb = Scaler(3)\nlayers = [a, b]\nprint(len(layers))\nx = tensor([1.0, 2.0], axes: [n: 2])\nfor l in layers {\n    print(l(x))\n}\nprint(layers[0].factor)\nprint(layers[1].factor)\n",
+        "2\ntensor(n 2) [2.000, 4.000]\ntensor(n 2) [3.000, 6.000]\n2\n3\n",
+    );
+}
+
+#[test]
 fn tensor_comparisons_masks_parity() {
     assert_output(
         "tensor-comparisons",

@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — lists of layer instances in the compiled backend
+
+- `[head1, head2]` compiles byte-exact — construction, indexing, iteration
+  with invocation and member access. `LayerType` already carries its type
+  index in the scalar type, so the generic homogeneous-list machinery
+  accepts it with one `list_of` arm; iteration drops each element through
+  object machinery. Two real leaks found and fixed in the doing: the
+  iteration drop-previous missed layer types (15 MB over 20,000 iterations,
+  now flat at 2.3 MB), and the overwrite-drop of reassignment fell through
+  to the wrong runtime path.
+
 ### Added — lists of objects in the compiled backend
 
 - `[cfg1, cfg2]` compiles byte-exact — construction, indexing, `push`,
