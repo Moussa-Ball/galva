@@ -389,6 +389,10 @@ struct Compiler<'ctx> {
     /// member name — ScalarTy::Object does not carry the shape, so member
     /// reads recover it here, exactly compile-time information.
     obj_member_shapes: std::collections::HashMap<(usize, String), usize>,
+    /// Shapes of objects nested inside plain objects, keyed by the parent
+    /// shape and the member name — compile-time information, exactly like
+    /// the layer-member table.
+    obj_nested_shapes: std::collections::HashMap<(usize, String), usize>,
 }
 
 impl<'ctx> Compiler<'ctx> {
@@ -419,6 +423,7 @@ impl<'ctx> Compiler<'ctx> {
             loop_stack: Vec::new(),
             loop_counters: Vec::new(),
             obj_member_shapes: std::collections::HashMap::new(),
+            obj_nested_shapes: std::collections::HashMap::new(),
         }
     }
 
@@ -6536,8 +6541,45 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop_obj(handle)?;
                 return Ok(member);
             }
+            let Some(nested) = self
+                .obj_nested_shapes
+                .get(&(shape, key.to_string()))
+                .copied()
+            else {
+                self.emit_drop_obj(handle)?;
+                return err(format!(
+                    "internal: nested object `{key}` has no registered shape"
+                ));
+            };
+            let key_bytes = self
+                .builder
+                .build_global_string_ptr(key, "nmemkey")
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let function = self
+                .module
+                .get_function("galva_rt_obj_get")
+                .expect("declared in the runtime");
+            let call = self
+                .builder
+                .build_call(
+                    function,
+                    &[handle.into(), key_bytes.as_pointer_value().into()],
+                    "nmemget",
+                )
+                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
+                call.try_as_basic_value()
+            else {
+                return err("member read did not return a word — internal error");
+            };
             self.emit_drop_obj(handle)?;
-            return err("objects nested inside plain objects are not in the compiled subset yet");
+            let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+            return Ok(Val::Object(
+                self.builder
+                    .build_int_to_ptr(word, ptr_ty, "un")
+                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                nested,
+            ));
         }
         let key_bytes = self
             .builder
@@ -6583,16 +6625,13 @@ impl<'ctx> Compiler<'ctx> {
         entries: &[galva_syntax::ast::ObjectEntry],
     ) -> Result<Val<'ctx>, CompileError> {
         let mut ordered: Vec<(String, Val<'ctx>)> = Vec::new();
+        let mut nested_pending: Vec<(String, usize)> = Vec::new();
         for entry in entries {
             let value = match &entry.value {
                 Some(e) => self.expr(e)?,
                 None => self.load(&entry.key.name)?,
             };
-            match value {
-                Val::Object(_, _) => {
-                    self.drop_value(value)?;
-                    return err("objects inside objects are not in the compiled subset yet");
-                }
+            match &value {
                 Val::NoneLit | Val::Holey(_) => {
                     return err("none inside an object is not in the compiled subset yet");
                 }
@@ -6636,13 +6675,20 @@ impl<'ctx> Compiler<'ctx> {
                     (2u64, elem_tag, *lty)
                 }
                 Val::Text(_) => (3u64, 0u64, ScalarTy::Text),
-                Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => unreachable!("checked above"),
+                Val::Object(_, shape) => {
+                    nested_pending.push((key.clone(), *shape));
+                    (4u64, 0u64, ScalarTy::Object)
+                }
+                Val::NoneLit | Val::Holey(_) => unreachable!("checked above"),
             };
             shape_keys.push((key.clone(), ty));
             let owned_handle = match &value {
                 Val::Tensor(p) => Some((*p, 1u8)),
                 Val::List(p, _) => Some((*p, 2u8)),
                 Val::Text(p) => Some((*p, 3u8)),
+                Val::Object(p, _) | Val::LayerInstance(p, _) | Val::Closure(p, _) => {
+                    Some((*p, 4u8))
+                }
                 _ => None,
             };
             let owned_lty = match &value {
@@ -6673,11 +6719,24 @@ impl<'ctx> Compiler<'ctx> {
                 match kind {
                     1 => self.emit_drop(p)?,
                     2 => self.emit_drop_list(p, owned_lty.expect("lists carry their type"))?,
+                    4 => self.emit_drop_obj(p)?,
                     _ => self.emit_drop_str(p)?,
                 }
             }
         }
         let shape = self.register_obj_shape(shape_keys);
+        for (key, child) in nested_pending.drain(..) {
+            // The parent shape keys member *types*, not nested shapes — the
+            // same outer shape holding a differently-shaped inner object
+            // would silently misread, so it is a compile error in words.
+            if let Some(existing) = self.obj_nested_shapes.insert((shape, key.clone()), child)
+                && existing != child
+            {
+                return err(format!(
+                    "`{key}` holds objects of different shapes in the same outer shape — compile-time shapes must agree"
+                ));
+            }
+        }
         Ok(Val::Object(handle, shape))
     }
 

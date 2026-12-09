@@ -190,8 +190,11 @@ each validated by parity against the interpreter:
     read inside `run` and read externally (`b.cfg.width`) byte-exact; the
     object shape is compile-time information ScalarTy cannot carry, so the
     constructor registers it and member reads recover it — never guessed;
-    memory flat over 20,000 constructions. Next measured gaps, in order:
-    objects nested inside plain objects; `when` (M7 event sugar); the
+    memory flat over 20,000 constructions. Nested objects compile too —
+    `{ inner: { width: 4 } }` at any depth, shapes recovered through
+    compile-time tables keyed by parent shape, collisions rejected in
+    words, a latent tag-4 leak in object literals found and fixed in the
+    doing. Next measured gaps, in order: `when` (M7 event sugar); the
     high-level `use galva` API (M8). Done since the audit: object literals,
    nested lists depth-two (self-describing runtime lists — the element tag
    is adopted at first push, drops recurse; memory-flat under stress),

@@ -133,11 +133,14 @@ fn nested_loops() {
 
 #[test]
 fn outside_the_subset_is_a_clear_error() {
-    let parsed = galva_syntax::parser::parse_str("x = {a: {b: 1}}\n");
+    // Nested objects compile since the shape-table slice — the frontier
+    // moved. `none` inside an object stays honestly out: it has no value
+    // tag at runtime.
+    let parsed = galva_syntax::parser::parse_str("x = {a: none}\n");
     assert!(!parsed.diagnostics.has_errors());
     let result = galva_codegen_llvm::compile_to_ir(&parsed.program);
     let Err(err) = result else {
-        panic!("nested objects are outside the compiled subset — must be a hard error");
+        panic!("none inside an object is outside the compiled subset — must be a hard error");
     };
     let message = err.to_string();
     assert!(
@@ -947,5 +950,16 @@ fn tensor_negation_byte_exact() {
         "tensor-negation",
         "x = tensor([1.0, -2.0, 3.0], axes: [n: 3])\nprint(-x)\nprint(-x * -1)\n",
         "tensor(n 3) [-1.000, 2.000, -3.000]\ntensor(n 3) [1.000, -2.000, 3.000]\n",
+    );
+}
+
+#[test]
+fn objects_nested_in_objects_byte_exact() {
+    // Nested config objects — the recursive shape tables recover every
+    // level exactly, depth three included.
+    assert_output(
+        "nested-objects",
+        "cfg = { inner: { width: 4, depth: 2 }, name: \"block\" }\nprint(cfg.inner.width)\nprint(cfg.name)\ncfg2 = { a: { b: { c: 42 } } }\nprint(cfg2.a.b.c)\n",
+        "4\nblock\n42\n",
     );
 }
