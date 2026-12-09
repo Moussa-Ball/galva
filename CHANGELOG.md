@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — closures cross every boundary in the compiled backend
+
+- Passing closures as arguments, capturing loop variables fresh per
+  iteration, and — the classic test — a closure escaping its creating
+  frame all compile byte-exact. The escape case works because captures
+  live in the reference-counted store, never in the dead frame: `counter`
+  returns `step => n + step`, the frame dies, and `c(1)` still reads `n`
+  correctly at `101` then `102`.
+
 ### Added — tensor method reductions in the compiled backend
 
 - `x.sum(over: n)` and `x.mean(over: n)` — the method forms of the

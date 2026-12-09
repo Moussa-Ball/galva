@@ -837,3 +837,35 @@ fn tensor_method_reductions_byte_exact() {
         "10.0000\n2.5000\n",
     );
 }
+
+#[test]
+fn closures_pass_as_arguments_byte_exact() {
+    assert_output(
+        "closures-as-arguments",
+        "apply = (f, x) => f(x)\ndouble = n => n * 2\nprint(apply(double, 21))\n",
+        "42\n",
+    );
+}
+
+#[test]
+fn closures_escape_their_frame_byte_exact() {
+    // The classic test: the closure outlives the frame that created it, and
+    // the capture survives because it lives in the shared store — never in
+    // the dead frame.
+    assert_output(
+        "closures-escape",
+        "fn counter(start) {\n  n = start\n  f = step => n + step\n  return f\n}\nc = counter(100)\nprint(c(1))\nprint(c(2))\n",
+        "101\n102\n",
+    );
+}
+
+#[test]
+fn closures_capture_loop_variables_byte_exact() {
+    // Each iteration creates a fresh capture — 10, 11, 12, never three
+    // copies of the same last binding.
+    assert_output(
+        "closures-loop-captures",
+        "for i in 0..3 {\n  f = x => x + i\n  print(f(10))\n}\n",
+        "10\n11\n12\n",
+    );
+}
