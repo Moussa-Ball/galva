@@ -278,3 +278,15 @@ fn masks_multiply_and_gradients_flow_through() {
     .expect("runs");
     assert_eq!(out[0], "tensor(a 2) [1.000, 1.000]");
 }
+
+#[test]
+fn every_value_compares_with_none() {
+    // SPEC §4: a value that may be absent is checked with `!= none` before
+    // use — so the comparison must be defined for every kind of value,
+    // tensors included (they used to be lifted into tensor arithmetic and
+    // rejected).
+    prints(
+        "t = tensor([1.0, 2.0], axes: [n: 2])\nprint(t != none)\nprint(t == none)\nprint(none != t)\nprint([1] == none)\nprint({ a: 1 } != none)\nprint(\"a\" == none)\nprint(none == none)\n",
+        &["true", "false", "true", "false", "true", "false", "true"],
+    );
+}

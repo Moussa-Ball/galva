@@ -760,6 +760,17 @@ fn none_inside_objects_parity() {
 }
 
 #[test]
+fn every_value_compares_with_none_parity() {
+    // The oracle used to reject `tensor != none` while the spec mandates the
+    // presence check — both engines now agree on every kind of value.
+    assert_output(
+        "none-presence",
+        "t = tensor([1.0, 2.0], axes: [n: 2])\nprint(t != none)\nprint(t == none)\nprint(none != t)\nprint([1] == none)\nprint({ a: 1 } != none)\nprint(\"a\" == none)\nprint(none == none)\n",
+        "true\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\n",
+    );
+}
+
+#[test]
 fn tensor_comparisons_masks_parity() {
     assert_output(
         "tensor-comparisons",

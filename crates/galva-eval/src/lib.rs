@@ -1288,6 +1288,12 @@ impl Interpreter {
 
     fn binary(&mut self, op: BinOp, l: Value, r: Value, span: Span) -> Result<Value, RuntimeError> {
         use BinOp::*;
+        // An equality against `none` is a presence check (SPEC §4), defined
+        // for every value — it must never fall into tensor arithmetic.
+        if matches!(op, Eq | NotEq) && (matches!(l, Value::None) || matches!(r, Value::None)) {
+            let both_none = matches!(l, Value::None) && matches!(r, Value::None);
+            return Ok(Value::Bool(if op == Eq { both_none } else { !both_none }));
+        }
         // Tensor arithmetic: either operand a tensor lifts the other to a scalar.
         if matches!(l, Value::Tensor(_)) || matches!(r, Value::Tensor(_)) {
             return self.binary_tensor(op, l, r, span);
