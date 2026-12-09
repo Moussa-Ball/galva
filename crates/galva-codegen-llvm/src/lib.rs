@@ -6640,6 +6640,12 @@ impl<'ctx> Compiler<'ctx> {
             self.emit_drop_obj(handle)?;
             return err(format!("this object has no key `{key}` at compile time"));
         };
+        // A none member needs no runtime read at all — the value is
+        // compile-time definite, the type table already says everything.
+        if ty == ScalarTy::NoneTy {
+            self.emit_drop_obj(handle)?;
+            return Ok(Val::NoneLit);
+        }
         // Object members of layers carry their shape in the constructor's
         // registration — the dedicated path recovers it, never guesses.
         if ty == ScalarTy::Object {
@@ -6741,11 +6747,10 @@ impl<'ctx> Compiler<'ctx> {
                 Some(e) => self.expr(e)?,
                 None => self.load(&entry.key.name)?,
             };
-            match &value {
-                Val::NoneLit | Val::Holey(_) => {
-                    return err("none inside an object is not in the compiled subset yet");
-                }
-                _ => {}
+            if let Val::Holey(_) = &value {
+                return err(
+                    "a sometimes-none value inside an object is not in the compiled subset yet",
+                );
             }
             if let Some(slot) = ordered.iter_mut().find(|(k, _)| *k == entry.key.name) {
                 let previous = std::mem::replace(&mut slot.1, value);
@@ -6789,7 +6794,8 @@ impl<'ctx> Compiler<'ctx> {
                     nested_pending.push((key.clone(), *shape));
                     (4u64, 0u64, ScalarTy::Object)
                 }
-                Val::NoneLit | Val::Holey(_) => unreachable!("checked above"),
+                Val::NoneLit => (0u64, 0u64, ScalarTy::NoneTy),
+                Val::Holey(_) => unreachable!("checked above"),
             };
             shape_keys.push((key.clone(), ty));
             let owned_handle = match &value {

@@ -133,18 +133,19 @@ fn nested_loops() {
 
 #[test]
 fn outside_the_subset_is_a_clear_error() {
-    // Nested objects compile since the shape-table slice — the frontier
-    // moved. `none` inside an object stays honestly out: it has no value
-    // tag at runtime.
-    let parsed = galva_syntax::parser::parse_str("x = {a: none}\n");
+    // Literal `none` compiles since the none-member slice — the frontier
+    // moved again. Holey variables keep their honest restriction: a
+    // variable born none can only become a reference type, so scalars
+    // branching in from none are a hard error in plain words.
+    let parsed = galva_syntax::parser::parse_str("x = none\nif 1 == 1 {\n  x = 3\n}\n");
     assert!(!parsed.diagnostics.has_errors());
     let result = galva_codegen_llvm::compile_to_ir(&parsed.program);
     let Err(err) = result else {
-        panic!("none inside an object is outside the compiled subset — must be a hard error");
+        panic!("a scalar born none is outside the compiled subset — must be a hard error");
     };
     let message = err.to_string();
     assert!(
-        message.contains("not in the compiled subset"),
+        message.contains("compiled subset"),
         "the error says what is missing in plain words, got: {message}"
     );
 }
@@ -746,6 +747,15 @@ fn lists_of_layers_parity() {
         "listlayer",
         "layer Scaler(factor) {\n  w = weights([n: 2], seed: 1)\n  run(x) { return x * factor }\n}\na = Scaler(2)\nb = Scaler(3)\nlayers = [a, b]\nprint(len(layers))\nx = tensor([1.0, 2.0], axes: [n: 2])\nfor l in layers {\n    print(l(x))\n}\nprint(layers[0].factor)\nprint(layers[1].factor)\n",
         "2\ntensor(n 2) [2.000, 4.000]\ntensor(n 2) [3.000, 6.000]\n2\n3\n",
+    );
+}
+
+#[test]
+fn none_inside_objects_parity() {
+    assert_output(
+        "noneobj",
+        "cfg = { width: 784, dropout: none }\nprint(cfg.width)\nprint(cfg.dropout)\ninner = { opts: { lr: none, steps: 3 } }\nprint(inner.opts.lr)\nprint(inner.opts.steps)\n",
+        "784\nnone\nnone\n3\n",
     );
 }
 

@@ -196,7 +196,8 @@ each validated by parity against the interpreter:
     words, a latent tag-4 leak in object literals found and fixed in the
     doing. Next measured gaps, in order: `when` (M7 event sugar); the
     high-level `use galva` API (M8). Lists of objects and lists of layer
-   instances compile too —
+   instances compile too, and `none` is a valid object member — optional
+   config compiles byte-exact, reads compile-time definite. Lists:
    construction, indexing, push, iteration byte-exact, shape-guided typing
    like chains, memory flat over 20,000 iterations; layer iteration drops
    through object machinery — a real leak in the iteration drop-previous

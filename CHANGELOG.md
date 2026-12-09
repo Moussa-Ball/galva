@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — `none` inside objects in the compiled backend
+
+- `{ width: 784, dropout: none }` compiles byte-exact — optional config
+  members, the real ML pattern. Literal `none` is a compile-time definite
+  value: it stores as a scalar zero word, the member type table keys it as
+  `NoneTy`, and reads need no runtime call at all. Sometimes-none (holey)
+  members stay honestly out — their type is genuinely undecided.
+
 ### Added — lists of layer instances in the compiled backend
 
 - `[head1, head2]` compiles byte-exact — construction, indexing, iteration
