@@ -17,7 +17,7 @@
   "M2": {
    "title": "Checking",
    "state": "building",
-   "note": "galva check verifies names, types, named-axis shapes and none safety before running. Using a value that may be none is error E0110, with its origin and a fix. Zero false positives on every runnable example. Units of measure are still to come."
+   "note": "galva check verifies names, types, named-axis shapes, none safety and units of measure before running. Using a value that may be none is E0110, mixing mismatched units is E0112 — each with its origin and a fix. Zero false positives on every runnable example. Checked annotations are still to come."
   },
   "M3": {
    "title": "Reference interpreter",

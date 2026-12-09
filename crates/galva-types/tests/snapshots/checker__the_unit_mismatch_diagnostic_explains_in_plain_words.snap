@@ -1,0 +1,14 @@
+---
+source: crates/galva-types/tests/checker.rs
+expression: "rendered.join(\"\\n\")"
+---
+error[E0112]: these units don't fit together — you cannot add time and voltage
+  --> neuron.gva:3:5
+    |
+  3 | t = tau + rest
+    |     ^^^ this is time
+  3 | t = tau + rest
+    |           ^^^^ this is voltage
+    |
+ why: units are checked at compile time so a wrong one never reaches the hardware
+ fix: give both sides the same unit, or check which quantity you actually meant

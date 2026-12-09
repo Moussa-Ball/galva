@@ -26,6 +26,185 @@ struct Axis {
     size: Option<i64>,
 }
 
+/// A physical dimension: exponents over the six base dimensions, in the order
+/// time, length, mass, current, temperature, angle (SPEC §11.1, ADR 0008).
+/// Two quantities are compatible exactly when their dimensions are equal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Dim([i8; 6]);
+
+impl Dim {
+    const ZERO: Dim = Dim([0; 6]);
+
+    fn compose(&self, other: &Dim, sign: i8) -> Dim {
+        let mut out = [0; 6];
+        for i in 0..6 {
+            out[i] = self.0[i] + other.0[i] * sign;
+        }
+        Dim(out)
+    }
+
+    fn scale(&self, n: i8) -> Dim {
+        let mut out = [0; 6];
+        for i in 0..6 {
+            out[i] = self.0[i] * n;
+        }
+        Dim(out)
+    }
+
+    fn is_dimensionless(&self) -> bool {
+        self.0.iter().all(|e| *e == 0)
+    }
+}
+
+/// Base and derived units as dimension vectors — indices are time, length,
+/// mass, current, temperature, angle.
+fn base_units() -> &'static [(&'static str, Dim)] {
+    &[
+        ("Ohm", Dim([0, 2, 1, -2, 0, 0])),
+        ("rad", Dim([0, 0, 0, 0, 0, 1])),
+        ("deg", Dim([0, 0, 0, 0, 0, 1])),
+        ("kg", Dim([0, 0, 1, 0, 0, 0])),
+        ("Hz", Dim([-1, 0, 0, 0, 0, 0])),
+        ("s", Dim([1, 0, 0, 0, 0, 0])),
+        ("m", Dim([0, 1, 0, 0, 0, 0])),
+        ("A", Dim([0, 0, 0, 1, 0, 0])),
+        ("K", Dim([0, 0, 0, 0, 1, 0])),
+        ("V", Dim([-3, 2, 1, -1, 0, 0])),
+        ("F", Dim([4, -2, -1, 2, 0, 0])),
+        ("S", Dim([3, -2, -1, 2, 0, 0])),
+        ("N", Dim([-2, 1, 1, 0, 0, 0])),
+    ]
+}
+
+/// Parse a unit suffix multiplicatively, longest `prefix + unit` first, then
+/// the longest bare unit — `mV` is millivolt, `Nm` newton·meter, `kg` atomic
+/// because `g` is not a unit (SPEC §11.1). Prefixes scale values, never
+/// dimensions, so they only guide the segmentation.
+fn parse_unit(unit: &str) -> Option<Dim> {
+    const PREFIXES: [char; 6] = ['n', 'u', 'm', 'k', 'M', 'G'];
+    let mut dim = Dim::ZERO;
+    let mut rest = unit;
+    while !rest.is_empty() {
+        let mut hit: Option<Dim> = None;
+        let mut len = 0;
+        // longest prefix + unit first
+        for prefix in PREFIXES {
+            if let Some(after) = rest.strip_prefix(prefix) {
+                for (name, d) in base_units() {
+                    if after.starts_with(name) && name.len() + 1 > len {
+                        hit = Some(*d);
+                        len = name.len() + 1;
+                    }
+                }
+            }
+        }
+        if hit.is_none() {
+            for (name, d) in base_units() {
+                if rest.starts_with(name) && name.len() > len {
+                    hit = Some(*d);
+                    len = name.len();
+                }
+            }
+        }
+        hit?;
+        dim = dim.compose(&hit?, 1);
+        rest = &rest[len..];
+    }
+    Some(dim)
+}
+
+/// A dimension in words, for diagnostics: an exact known unit when there is
+/// one (`ms` is "time", `mV` "voltage"), a greedy derived decomposition when
+/// it helps (`V/s`), else the base-dimension form.
+fn format_dim(dim: &Dim) -> String {
+    const NAMES: [(&str, Dim, &str); 13] = [
+        ("s", Dim([1, 0, 0, 0, 0, 0]), "time"),
+        ("m", Dim([0, 1, 0, 0, 0, 0]), "length"),
+        ("kg", Dim([0, 0, 1, 0, 0, 0]), "mass"),
+        ("A", Dim([0, 0, 0, 1, 0, 0]), "current"),
+        ("K", Dim([0, 0, 0, 0, 1, 0]), "temperature"),
+        ("rad", Dim([0, 0, 0, 0, 0, 1]), "angle"),
+        ("Hz", Dim([-1, 0, 0, 0, 0, 0]), "frequency"),
+        ("N", Dim([-2, 1, 1, 0, 0, 0]), "force"),
+        ("V", Dim([-3, 2, 1, -1, 0, 0]), "voltage"),
+        ("Ohm", Dim([0, 2, 1, -2, 0, 0]), "resistance"),
+        ("F", Dim([4, -2, -1, 2, 0, 0]), "capacitance"),
+        ("S", Dim([3, -2, -1, 2, 0, 0]), "conductance"),
+        ("", Dim([0, 0, 0, 0, 0, 0]), "dimensionless"),
+    ];
+    for (_, d, name) in NAMES {
+        if d == *dim {
+            return name.to_string();
+        }
+    }
+    // greedy decomposition over derived units, then base units
+    let derived: [(&str, Dim); 5] = [
+        ("V", Dim([-3, 2, 1, -1, 0, 0])),
+        ("Ohm", Dim([0, 2, 1, -2, 0, 0])),
+        ("F", Dim([4, -2, -1, 2, 0, 0])),
+        ("S", Dim([3, -2, -1, 2, 0, 0])),
+        ("N", Dim([-2, 1, 1, 0, 0, 0])),
+    ];
+    let base: [(&str, usize); 6] = [
+        ("s", 0),
+        ("m", 1),
+        ("kg", 2),
+        ("A", 3),
+        ("K", 4),
+        ("rad", 5),
+    ];
+    let mut remaining = *dim;
+    let mut num: Vec<String> = Vec::new();
+    let mut den: Vec<String> = Vec::new();
+    let push = |sym: &str, n: i8, num: &mut Vec<String>, den: &mut Vec<String>| {
+        let piece = if n.abs() == 1 {
+            sym.to_string()
+        } else {
+            format!("{sym}^{}", n.abs())
+        };
+        if n > 0 {
+            num.push(piece)
+        } else {
+            den.push(piece)
+        }
+    };
+    for (sym, d) in derived {
+        loop {
+            let reduced = remaining.compose(&d, -1);
+            let gain: i8 = remaining.0.iter().map(|e| e.abs()).sum::<i8>()
+                - reduced.0.iter().map(|e| e.abs()).sum::<i8>();
+            // only subtract when the whole unit fits without flipping signs
+            let fits = (0..6).all(|i| {
+                remaining.0[i] == 0
+                    || d.0[i] == 0
+                    || (remaining.0[i] > 0) == (d.0[i] > 0) && remaining.0[i].abs() >= d.0[i].abs()
+            });
+            if fits && gain > 0 {
+                push(sym, 1, &mut num, &mut den);
+                remaining = reduced;
+            } else {
+                break;
+            }
+        }
+    }
+    for (sym, idx) in base {
+        let e = remaining.0[idx];
+        if e != 0 {
+            push(sym, e, &mut num, &mut den);
+        }
+    }
+    let numerator = if num.is_empty() {
+        "1".to_string()
+    } else {
+        num.join("·")
+    };
+    if den.is_empty() {
+        numerator
+    } else {
+        format!("{numerator}/{}", den.join("·"))
+    }
+}
+
 /// Statically inferred type. `Unknown` is not an error — it is honesty.
 #[derive(Debug, Clone, PartialEq)]
 enum Ty {
@@ -42,6 +221,8 @@ enum Ty {
     Tensor(Vec<Axis>),
     /// `T?` — a `T` on some paths, `none` on others (ADR 0007).
     Optional(Box<Ty>),
+    /// A number with a physical dimension — `20ms` (SPEC §11).
+    Quantity(Dim),
 }
 
 impl Ty {
@@ -526,8 +707,11 @@ impl Checker {
                         },
                     );
                 }
-                if let FnBody::Block(block) = &f.body {
-                    self.check_block(&block.stmts);
+                match &f.body {
+                    FnBody::Block(block) => self.check_block(&block.stmts),
+                    FnBody::Expr(expr) => {
+                        self.infer(expr);
+                    }
                 }
                 self.scopes.pop();
             }
@@ -600,7 +784,23 @@ impl Checker {
             }
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::NoneLit => Ty::None,
-            ExprKind::Unit { .. } | ExprKind::Percent(_) => Ty::Float,
+            ExprKind::Percent(_) => Ty::Float,
+            ExprKind::Unit { unit, .. } => match parse_unit(unit) {
+                Some(dim) => Ty::Quantity(dim),
+                None => {
+                    self.error(
+                        expr.span,
+                        Diagnostic::error(format!(
+                            "`{unit}` is not a unit Galva knows"
+                        ))
+                        .with_code("E0111")
+                        .with_label(Label::primary(expr.span, "unknown unit"))
+                        .why("units are case-sensitive: `s` is the second, `S` the siemens, `m` the meter")
+                        .fix("check the spelling against SPEC §11 — s, m, kg, A, K, V, Ohm, F, S, Hz, N, rad, deg, with prefixes n u m k M G"),
+                    );
+                    Ty::Unknown
+                }
+            },
             ExprKind::Range { .. } => Ty::Range,
             ExprKind::Object(_) => Ty::Object,
             ExprKind::Lambda { .. } => Ty::Function,
@@ -669,6 +869,94 @@ impl Checker {
         }
     }
 
+    /// A composed dimension — dimensionless results are plain numbers, so
+    /// `1s / 1s + 5` is fine and `+ 5ms` is still the mismatch it should be.
+    fn quantity_or_float(dim: Dim) -> Ty {
+        if dim.is_dimensionless() {
+            Ty::Float
+        } else {
+            Ty::Quantity(dim)
+        }
+    }
+
+    /// Unit algebra (SPEC §11.1): addition and modulo need one dimension,
+    /// multiplication and division compose, power repeats. Returns the type
+    /// when quantities are involved, `None` to fall through to scalars.
+    fn check_units(
+        &mut self,
+        op: BinOp,
+        lt: &Ty,
+        rt: &Ty,
+        left: &Expr,
+        right: &Expr,
+    ) -> Option<Ty> {
+        let dimensionless = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
+        match (op, lt, rt) {
+            (BinOp::Add | BinOp::Sub | BinOp::Mod, Ty::Quantity(a), Ty::Quantity(b)) => {
+                if a != b {
+                    self.unit_mismatch(op, left, right, lt, rt);
+                    return Some(Ty::Unknown);
+                }
+                Some(lt.clone())
+            }
+            (BinOp::Add | BinOp::Sub | BinOp::Mod, Ty::Quantity(_), t)
+            | (BinOp::Add | BinOp::Sub | BinOp::Mod, t, Ty::Quantity(_))
+                if dimensionless(t) =>
+            {
+                self.unit_mismatch(op, left, right, lt, rt);
+                Some(Ty::Unknown)
+            }
+            (BinOp::Mul | BinOp::Div, Ty::Quantity(a), Ty::Quantity(b)) => Some(
+                Self::quantity_or_float(a.compose(b, if op == BinOp::Mul { 1 } else { -1 })),
+            ),
+            (BinOp::Mul | BinOp::Div, Ty::Quantity(_), t) if dimensionless(t) => Some(lt.clone()),
+            (BinOp::Mul, t, Ty::Quantity(_)) if dimensionless(t) => Some(rt.clone()),
+            (BinOp::Div, t, Ty::Quantity(b)) if dimensionless(t) => {
+                Some(Self::quantity_or_float(b.scale(-1)))
+            }
+            (BinOp::Pow, Ty::Quantity(a), _) => {
+                match const_int(right, self).and_then(|n| i8::try_from(n).ok()) {
+                    Some(n) => Some(Self::quantity_or_float(a.scale(n))),
+                    None => Some(Ty::Unknown),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// E0112 — two quantities do not fit together.
+    fn unit_mismatch(&mut self, op: BinOp, left: &Expr, right: &Expr, lt: &Ty, rt: &Ty) {
+        let describe = |t: &Ty| match t {
+            Ty::Quantity(dim) => format_dim(dim),
+            _ => "dimensionless".to_string(),
+        };
+        let (ld, rd) = (describe(lt), describe(rt));
+        let verb = match op {
+            BinOp::Add => "add",
+            BinOp::Sub => "subtract",
+            BinOp::Mod => "take the remainder of",
+            _ => "compare",
+        };
+        let bare = if ld == "dimensionless" || rd == "dimensionless" {
+            " — a bare number has no dimension, write it with the unit you mean"
+        } else {
+            ""
+        };
+        self.error(
+            left.span,
+            Diagnostic::error(format!(
+                "these units don't fit together — you cannot {verb} {ld} and {rd}"
+            ))
+            .with_code("E0112")
+            .with_label(Label::primary(left.span, format!("this is {ld}")))
+            .with_label(Label::primary(right.span, format!("this is {rd}")))
+            .why(format!(
+                "units are checked at compile time so a wrong one never reaches the hardware{bare}"
+            ))
+            .fix("give both sides the same unit, or check which quantity you actually meant"),
+        );
+    }
+
     fn infer_binary(&mut self, op: BinOp, left: &Expr, right: &Expr, span: Span) -> Ty {
         let lt = self.infer(left);
         // `and`/`or` check their right side with the left side's proof in
@@ -690,11 +978,27 @@ impl Checker {
             BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq => {
                 self.require_value(left, &lt, "a comparison");
                 self.require_value(right, &rt, "a comparison");
+                if let (Ty::Quantity(a), Ty::Quantity(b)) = (&lt, &rt) {
+                    if a != b {
+                        self.unit_mismatch(op, left, right, &lt, &rt);
+                    }
+                } else {
+                    match (&lt, &rt) {
+                        (Ty::Quantity(_), Ty::Int | Ty::Float)
+                        | (Ty::Int | Ty::Float, Ty::Quantity(_)) => {
+                            self.unit_mismatch(op, left, right, &lt, &rt);
+                        }
+                        _ => {}
+                    }
+                }
             }
             BinOp::In => self.require_value(right, &rt, "`in`"),
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => {
                 self.require_value(left, &lt, "arithmetic");
                 self.require_value(right, &rt, "arithmetic");
+                if let Some(ty) = self.check_units(op, &lt, &rt, left, right) {
+                    return ty;
+                }
             }
             _ => {}
         }
@@ -1187,14 +1491,15 @@ impl Checker {
             );
         }
         let outer_returns = std::mem::take(&mut self.returns);
-        if let FnBody::Block(block) = &f.body {
-            self.check_block(&block.stmts);
+        let mut expr_ret = None;
+        match &f.body {
+            FnBody::Block(block) => self.check_block(&block.stmts),
+            FnBody::Expr(expr) => {
+                expr_ret = Some(self.infer(expr));
+            }
         }
-        let ret = self
-            .returns
-            .first()
-            .cloned()
-            .unwrap_or(Ty::Unknown)
+        let ret = expr_ret
+            .unwrap_or_else(|| self.returns.first().cloned().unwrap_or(Ty::Unknown))
             .across_call();
         self.returns = outer_returns;
         self.scopes.pop();
@@ -1489,6 +1794,14 @@ fn fingerprint(ty: &Ty) -> String {
         Ty::Object => "obj".into(),
         Ty::Function => "fn".into(),
         Ty::Optional(inner) => format!("{}?", fingerprint(inner)),
+        Ty::Quantity(dim) => format!(
+            "unit{}",
+            dim.0
+                .iter()
+                .map(|e| e.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
         Ty::Tensor(axes) => format!(
             "tensor[{}]",
             axes.iter()

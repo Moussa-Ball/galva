@@ -65,8 +65,15 @@ Progress so far:
   nearest binding). The interpreter's refusal of `tensor != none` was fixed in
   the same change. Limit: optional types do not cross function calls until
   annotations are checked.
-- Still missing: units of measure (SPEC §11). After that, checked annotations
-  (`x: T?`, `[axes] dtype`) can extend `none` safety across calls.
+- Units of measure — **done** (ADR 0008, SPEC §11.1): dimension algebra in the
+  checker, `20ms + 5mV` caught as E0112 before running, unknown suffixes as
+  E0111, composition through `*` `/` `**` (a dimensionless result is a plain
+  number), units flowing through calls with the arguments' real types.
+  Checking only — quantities do not run until the M9 runtime. A real hole
+  found and fixed in the doing: single-expression function bodies were never
+  checked at all.
+- Still missing: checked annotations (`x: T?`, `[axes] dtype`, `tau: ms`),
+  which extend `none` safety and units across declared boundaries.
 - Honest note on the exit criterion: `examples/gpt-oss.gva` cannot check
   until the M8/M11 library it uses (`GptOss`, `load`, `generate`) exists. The
   other half, a catalogue of wrong programs with documented diagnostics, grows

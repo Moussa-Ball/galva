@@ -344,6 +344,31 @@ Numbers can carry physical units. Units are checked at compile time: `20ms + 5mV
 - SI prefixes: `n u m k M G` (`us` for microseconds).
 - Tensors can carry a unit: `[6] Nm`.
 
+### 11.1 Dimensions
+
+A unit is a dimension — time, length, mass, current, temperature, angle — not a name
+(ADR 0008). `20ms` and `0.02s` are the same type. Prefixes scale the value, never the
+dimension. `kg` is a base unit in its own right. `rad` and `deg` both measure angles.
+A unit string reads multiplicatively and case-sensitively: `mV` is millivolt, `Nm` is
+newton·meter, `s` is the second and `S` the siemens. An unknown suffix is error E0111.
+
+Arithmetic follows the physics:
+
+```galva
+tau = 20ms
+tau + 5ms        // fine — same dimension
+tau + 5mV        // error E0112 — time is not voltage
+tau + 5          // error E0112 — a bare number has no dimension
+tau * 2          // fine — scaling never changes a dimension
+5mV / 20ms       // dimension of V/s
+(3m) ** 2        // an area
+tau < 1s         // fine — comparisons need the same dimension too
+```
+
+When the checker cannot know a unit, it stays silent. Checking is compile-time only for
+now: unit values do not run yet — they arrive with the brain-inspired runtime (M9),
+where they are used.
+
 ## 12. Brain-inspired computation
 
 ```galva

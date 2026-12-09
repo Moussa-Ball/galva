@@ -68,6 +68,35 @@ Deux façons de corriger :
 
 Le vérificateur suit chaque chemin à travers les `if`, les boucles, `and` et `or`. Comparer avec `==` ou `!=`, utiliser `??`, affecter, passer en argument ou afficher reste toujours permis. L’arithmétique, les comparaisons comme `<`, l’accès à un membre, l’indexation et l’appel exigent une vraie valeur. Une limite actuelle : quand vous passez `none` à une fonction, le paramètre n’est pas encore vérifié dans le corps de cette fonction.
 
+## E0111 et E0112 — les unités de mesure
+
+**Statut : disponible** dans `galva check`.
+
+Les nombres peuvent porter des unités physiques — `20ms`, `-65mV`, `16kHz`, `5Nm`. Le vérificateur sait ce qu’elles signifient, donc une erreur est attrapée avant l’exécution, pas quand elle atteint le matériel :
+
+```galva
+tau = 20ms
+rest = -65mV
+t = tau + rest
+```
+
+```text
+error[E0112]: these units don't fit together — you cannot add time and voltage
+  --> neuron.gva:3:5
+    |
+  3 | t = tau + rest
+    |     ^^^ this is time
+  3 | t = tau + rest
+    |           ^^^^ this is voltage
+    |
+ why: units are checked at compile time so a wrong one never reaches the hardware
+ fix: give both sides the same unit, or check which quantity you actually meant
+```
+
+Les règles sont celles de la physique. L’addition, la soustraction et les comparaisons exigent la même dimension — `tau + 5ms` et `tau < 1s` sont corrects, quel que soit le préfixe. La multiplication et la division composent librement : `5mV / 20ms` est un `V/s`. Un nombre nu n’a pas de dimension, donc `tau + 5` est une erreur — écrivez l’unité que vous voulez dire. Un suffixe inconnu (`5xyz`, ou un préfixe seul comme `5M`) est l’erreur E0111. Les unités connues : `s`, `m`, `kg`, `A`, `K`, `V`, `Ohm`, `F`, `S`, `Hz`, `N`, `rad`, `deg`, avec les préfixes SI `n u m k M G` — et la casse compte : `s` est la seconde, `S` le siemens.
+
+Une limite actuelle : les unités sont vérifiées, pas encore exécutées — les programmes qui les utilisent tourneront avec le runtime des réseaux de neurones impulsionnels.
+
 ## La suite
 
 À mesure que le vérificateur de types et le débogueur conscient de l’apprentissage arrivent, la même voix explique les incohérences de formes, les erreurs d’unités (`20ms + 5mV` est une erreur de compilation), les origines de NaN et les pathologies de gradients — toujours en phrases simples, toujours avec le correctif à côté du problème.

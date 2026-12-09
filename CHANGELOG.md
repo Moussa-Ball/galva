@@ -6,6 +6,32 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — units of measure in `galva check` (ADR 0008, SPEC §11.1)
+
+- Numbers with physical units — `20ms`, `-65mV`, `16kHz`, `5Nm` — are checked
+  statically. `20ms + 5mV` is error **E0112** ("you cannot add time and
+  voltage"), with both operands labeled and a fix proposed. A bare number has
+  no dimension: `tau + 5` is an error too. Multiplication and division
+  compose freely (`5mV / 20ms` is a `V/s`); a quantity divided down to
+  dimensionless is a plain number again. Unknown suffixes (`5xyz`, a prefix
+  alone like `5M`) are error **E0111**.
+- Unit strings parse multiplicatively and case-sensitively: `mV` is
+  millivolt, `Nm` newton·meter, `s` the second and `S` the siemens; `kg` is
+  atomic. Dimensions flow through variables, branches and user function
+  calls. When a unit is not knowable, the checker stays silent — never a
+  false positive.
+- Scope: checking only, honestly. Programs using units still do not run;
+  the runtime representation arrives with the brain-inspired runtime (M9).
+- Docs: E0111/E0112 section on the error-messages page, EN and FR. The
+  rendered diagnostic is snapshot-tested.
+
+### Fixed — single-expression function bodies were never checked
+
+- `fn f(x) = expr` bodies were invisible to the checker: neither the
+  top-level pass nor call-site instantiation looked inside them. A shape or
+  unit mistake inside a single-expression function is now caught at the call
+  that causes it, and the inferred return type feeds back into inference.
+
 ### Added — `none` safety in `galva check` (ADR 0007, SPEC §4.1)
 
 - The checker infers optional types from the program's flow. Using a value

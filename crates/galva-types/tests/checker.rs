@@ -271,3 +271,115 @@ fn the_none_diagnostic_explains_where_and_why() {
         .collect();
     insta::assert_snapshot!(rendered.join("\n"));
 }
+
+// ── Units of measure (SPEC §11, ADR 0008) ───────────────────────────────────
+
+fn unit_errors(source: &str, code: &str) -> usize {
+    check_source(source)
+        .items
+        .iter()
+        .filter(|d| d.code == Some(code))
+        .count()
+}
+
+#[test]
+fn mismatched_units_in_addition_are_caught() {
+    for source in [
+        // time + voltage, the spec's own example
+        "x = 20ms + 5mV\n",
+        // a bare number has no dimension — silently treating it as ms is the bug
+        "tau = 20ms\ny = tau + 5\n",
+        "tau = 20ms\ny = 5 + tau\n",
+        // mismatch through variables and flow
+        "tau = 20ms\nv = 5mV\nx = tau + v\n",
+        // a unit error deep inside a function call is caught at the call
+        "fn step(dt, dv) = dt + dv\nx = step(20ms, 5mV)\n",
+        // comparisons cannot order unlike quantities
+        "if 20ms < 5mV { print(1) }\n",
+        "if 1s >= 1m { print(1) }\n",
+        // modulo follows addition
+        "x = 20ms % 5mV\n",
+        // a composite unit still mismatches what it is not: V/s is not V
+        "v = 5mV / 20ms\nz = v + 1V\n",
+    ] {
+        assert_eq!(
+            unit_errors(source, "E0112"),
+            1,
+            "exactly one E0112 expected for:\n{source}"
+        );
+    }
+}
+
+#[test]
+fn unknown_unit_suffixes_are_caught() {
+    for source in [
+        "x = 5xyz\n",
+        "x = 5M\n", // a prefix alone is not a unit
+    ] {
+        assert_eq!(
+            unit_errors(source, "E0111"),
+            1,
+            "exactly one E0111 expected for:\n{source}"
+        );
+    }
+}
+
+#[test]
+fn sound_unit_arithmetic_passes() {
+    for source in [
+        // same dimension, any prefix
+        "tau = 20ms\ny = tau + 5ms\n",
+        "tau = 20ms\ny = tau + 5s\n",
+        "x = 20ms - 1s\n",
+        // composition through multiplication and division
+        "v = 5mV / 20ms\n",
+        "x = 5Nm\ny = x / 1m\n", // torque over length is a force — fine, it composes
+        "tau = 20ms\nx = tau * 2\nx = tau / 4\n",
+        "area = (3m) ** 2\n",
+        // modulo within one dimension
+        "x = 20ms % 5ms\n",
+        // comparisons inside one dimension
+        "if 20ms < 1s { print(1) }\n",
+        // angles convert freely
+        "x = 0.5rad + 90deg\n",
+        // multiplicative and prefixed units parse
+        "x = 10MOhm\ny = 16kHz\nz = 5us\n",
+        // equality stays lenient across dimensions (defined on everything)
+        "print(20ms == 5mV)\n",
+        // percent is dimensionless
+        "x = 10% + 5\n",
+        // a quantity divided down to dimensionless is a plain number
+        "x = 1s / 1s\ny = x + 5\n",
+        "x = (3m) / (2m) * 4\n",
+        // units flow through calls with the arguments' real types
+        "fn decay(dt) = dt / 2\nx = decay(20ms) + 1s\n",
+        // unknown stays silent — a parameter's unit is not knowable
+        "fn half(x) = x / 2\ny = half(20ms)\n",
+    ] {
+        let msgs = messages(source);
+        assert!(
+            msgs.is_empty(),
+            "no errors expected for:\n{source}\ngot: {msgs:?}"
+        );
+    }
+}
+
+#[test]
+fn the_unit_mismatch_diagnostic_explains_in_plain_words() {
+    let source = "tau = 20ms\nrest = -65mV\nt = tau + rest\n";
+    let diagnostics = check_source(source);
+    let rendered: Vec<String> = diagnostics
+        .items
+        .iter()
+        .map(|d| {
+            galva_diagnostics::render(
+                d,
+                source,
+                "neuron.gva",
+                galva_diagnostics::ColorChoice::Never,
+            )
+            .text
+        })
+        .collect();
+    insta::assert_snapshot!(rendered.join("\n"));
+}

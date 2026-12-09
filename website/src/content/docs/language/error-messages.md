@@ -68,6 +68,35 @@ Two fixes:
 
 The checker follows every path through `if`, loops, `and` and `or`. Comparing with `==` or `!=`, `??`, assigning, passing as an argument and printing are always allowed. Arithmetic, comparisons such as `<`, member access, indexing and calling need a real value. One current limit: when you pass `none` to a function, the parameter is not checked inside the function body yet.
 
+## E0111 and E0112 — units of measure
+
+**Status: Available** in `galva check`.
+
+Numbers can carry physical units — `20ms`, `-65mV`, `16kHz`, `5Nm`. The checker knows what they mean, so a mistake is caught before running, not when it reaches the hardware:
+
+```galva
+tau = 20ms
+rest = -65mV
+t = tau + rest
+```
+
+```text
+error[E0112]: these units don't fit together — you cannot add time and voltage
+  --> neuron.gva:3:5
+    |
+  3 | t = tau + rest
+    |     ^^^ this is time
+  3 | t = tau + rest
+    |           ^^^^ this is voltage
+    |
+ why: units are checked at compile time so a wrong one never reaches the hardware
+ fix: give both sides the same unit, or check which quantity you actually meant
+```
+
+The rules are the physics. Addition, subtraction and comparisons need the same dimension — `tau + 5ms` and `tau < 1s` are fine, whatever the prefix. Multiplication and division compose freely: `5mV / 20ms` is a `V/s`. A bare number has no dimension, so `tau + 5` is an error — write the unit you mean. A suffix the checker does not know (`5xyz`, or a prefix alone like `5M`) is error E0111. The known units: `s`, `m`, `kg`, `A`, `K`, `V`, `Ohm`, `F`, `S`, `Hz`, `N`, `rad`, `deg`, with the SI prefixes `n u m k M G` — and case matters: `s` is the second, `S` the siemens.
+
+One current limit: units are checked, not yet run — programs using them execute when the brain-inspired runtime lands.
+
 ## Where this goes next
 
 As the type checker and the learning-aware debugger land, the same voice explains shape mismatches, unit errors (`20ms + 5mV` is a compile error), NaN origins and gradient pathologies — always in plain sentences, always with the fix next to the problem.
