@@ -9,6 +9,7 @@ import '../styles/landing.css';
 import { highlightGalva } from '../highlight';
 import type { LandingStrings } from '../i18n';
 import mark from '../assets/spark.svg';
+import instrument from '../assets/mark-instrument.svg';
 
 interface Props {
   s: LandingStrings;
@@ -421,7 +422,7 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
       </section>
 
       <section class="final wrap">
-        <img src={mark.src} alt="" width="56" height="56" />
+        <img src={instrument.src} alt="" width="88" height="88" />
         <h2>{s.cta.title}</h2>
         <p>{s.cta.body}</p>
         <div class="ctas center">

@@ -10,8 +10,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - New identity: ink background, paper-white type, a single "volt" accent
   (#d4ff3f); Geist, Geist Mono and Instrument Serif (fonts pinned to releases
-  older than seven days). New mark: a geometric G whose crossbar points at a
-  volt node, with light and dark variants, favicon and wordmark.
+  older than seven days). New mark: a geometric G drawn as a galvanometer — the
+  crossbar is the needle, the volt node its pivot. A detailed "instrument"
+  version with dial ticks for large sizes, a plain one for 16–40 px, light
+  and dark variants, favicon and wordmark.
 - Landing rebuilt: galvanometer motif, product shot of the real
   `causalAttention` from `std/nn.gva` beside a real terminal session, a proof
   strip limited to measured facts, verbatim `galva check` diagnostics (shapes,
