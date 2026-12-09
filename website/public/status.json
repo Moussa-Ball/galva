@@ -2,7 +2,7 @@
  "project": "galva",
  "version": "0.0.0",
  "phase": "early-development",
- "updated": "2026-12-08",
+ "updated": "2026-12-09",
  "milestones": {
   "M0": {
    "title": "Foundations",
@@ -27,12 +27,12 @@
   "M4": {
    "title": "Standard library",
    "state": "building",
-   "note": "A small GPT written in pure Galva trains on tinyshakespeare and generates text. The library has linear, rmsNorm, causalAttention, feedForward and Adam written in plain Galva; convolutions, data sources and train are still missing."
+   "note": "A small GPT written in pure Galva trains on tinyshakespeare and generates text; a full MNIST digit classifier trains end-to-end in both engines with identical numbers. The library has linear, rmsNorm, causalAttention, feedForward and Adam written in plain Galva; convolutions, data sources and train are still missing."
   },
   "M5": {
    "title": "Native CPU compiler",
    "state": "building",
-   "note": "tiny-gpt, learn-xor, learn-linear and mlp-std compile and train natively, byte-identical to the interpreter (diff-verified); tensor-kernel fusion campaign: 2.1x faster training on both sides. The compiled subset covers named arguments, destructuring reassignment, object literals, typed lists, strings, none/??, break/continue/repeat — still narrower than the interpreter (closures, nested lists, layer/model declarations) and being completed feature by feature."
+   "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter (diff-verified, MNIST loss and accuracy digit-for-digit). The compiled subset now covers layers end-to-end (construction, run dispatch, member reads and persistent writes, nested composition, repeat chains, pipe composition), closures capturing by reference across every boundary, objects nested and as layer members, lists of objects and of layer instances, none inside objects, every N steps, compound assignment — ownership exact, memory flat on every structure, 91/91 parity tests. Remaining gaps: printing composite values, len on objects, deeper list nesting; the IR-level fusion campaign and memory planning remain."
   },
   "M6": {
    "title": "CUDA backend",
