@@ -238,6 +238,27 @@ y = conv2d(x, w, over: chan, padding: same)
 - `conv1d` is the one-dimensional twin. Dilation, per-axis stride and groups are future
   work, explicitly — they are errors today, not silent no-ops.
 
+### 6.5 Data sources: text and images
+
+A data source reads files and yields tensors whose axis names are part of the
+language — the contract downstream operations align on (ADR 0011):
+
+```galva
+corpus = text("shakespeare.txt")          // [tokens] — the stream, one axis
+imgs   = images("mnist/train/")           // [batch, height, width, channels]
+```
+
+- `text(path)` reads a file (or every file matching a glob) as one token stream
+  and yields `[tokens]`. `images(path)` reads a directory of images and yields
+  `[batch, height, width, channels]`. Sizes are runtime values — dynamic axes,
+  named, checked symbolically like every axis (§6.1).
+- `x.batched(n)` groups examples along a leading `batch` axis; the last partial
+  batch is dropped — keeping it would change downstream shapes silently.
+  `x.shuffled(seed:)` permutes deterministically: same seed, same order.
+- A missing file, an unreadable image, a glob that matches nothing: a runtime
+  error in plain words naming the path and the reason — never `none`, never an
+  empty tensor pretending to be data.
+
 ## 7. Functions
 
 ```galva
@@ -539,7 +560,7 @@ A built model executable exposes `generate`, `serve`, `train` and `inspect` subc
 
 Tracked here until decided by an ADR:
 
-1. Exact dynamic-axis naming for all data sources.
+1. ~~Exact dynamic-axis naming for all data sources.~~ Decided for data loading in ADR 0011.
 2. Generics syntax for user-defined layers polymorphic over dtype.
-3. Error handling for I/O (result values vs. exceptions).
+3. Error handling for I/O — decided for data loading in ADR 0011 (runtime errors in plain words); still open beyond it.
 4. Package manager and registry design.
