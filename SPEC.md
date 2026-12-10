@@ -207,6 +207,34 @@ Writing a type that does not exist is error E0114.
 The compiler checks every operation: `split` sizes must add up, `merge` must cover existing
 axes, indices must be within the axis range.
 
+### 6.4 Convolution: sliding by name
+
+A convolution is a sliding contraction, expressed entirely by name (ADR 0010):
+
+```galva
+x = randn([batch: 4, chan: 3, height: 28, width: 28])
+w = randn([out: 16, chan: 3, height: 5, width: 5])
+y = conv2d(x, w, over: chan, padding: same)
+// y has axes [batch, out, height, width] — spatial axes keep their names
+```
+
+- `over:` names the contracted axis — the input channels — required, present in both
+  operands with equal size, reduced completely as in `dot`.
+- Every other axis shared between input and kernel **slides**: the kernel's `height` is a
+  window travelling along the input's `height`. This is the one principled exception to
+  the same-name-same-size rule — one direction seen at two scales, and the operation is
+  the travel between them. The output keeps the axis name with its new size.
+- Output size along a sliding axis: `floor((input + 2·padding − window) / stride) + 1`.
+  `stride` (default 1) and `padding` (default 0) are integers applied to every sliding
+  axis; `padding: same` makes output size equal input size (stride 1, odd windows only).
+- Leading axes the kernel does not mention (`batch`) pass through as batch dimensions.
+  A kernel axis that is neither `over` nor a sliding pair is an error in plain words.
+- `maxPool2d(x, window: 2)` / `avgPool2d` slide the same way without a kernel: positions
+  are reduced, channels untouched; stride defaults to the window. No gradient flows
+  through pooling indices — the argmax is a choice, like in comparisons.
+- `conv1d` is the one-dimensional twin. Dilation, per-axis stride and groups are future
+  work, explicitly — they are errors today, not silent no-ops.
+
 ## 7. Functions
 
 ```galva
