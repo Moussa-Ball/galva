@@ -13,10 +13,10 @@ Galva est construit en douze étapes, chacune avec une ligne d’arrivée vérif
 |---|---|---|
 | M0 | Fondations : dépôt, CI, ce site | **Disponible** |
 | M1 | Syntaxe : lexer, parser, `galva check`, `galva fmt` | **Disponible** |
-| M2 | Vérification : résolution des noms, types, axes nommés, sécurité de `none` | En cours |
+| M2 | Vérification : noms, types, axes nommés, sécurité de `none`, unités, annotations — plus le catalogue de programmes faux | **Disponible** |
 | M3 | Interpréteur de référence : tenseurs, autodiff, entraînement réel | **Disponible** |
 | M4 | Bibliothèque standard : couches, attention, optimiseurs, `train` | En construction |
-| M5 | Compilateur CPU natif | Planifié |
+| M5 | Compilateur CPU natif | **Disponible** |
 | M6 | Backend CUDA | Planifié |
 | M7 | Débogueur d’apprentissage | Planifié |
 | M8 | Outillage éditeur | Planifié |

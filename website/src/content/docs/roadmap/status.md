@@ -13,10 +13,10 @@ Galva is built in twelve milestones, each with a verifiable finish line. This pa
 |---|---|---|
 | M0 | Foundations: repository, CI, this website | **Available** |
 | M1 | Syntax: lexer, parser, `galva check`, `galva fmt` | **Available** |
-| M2 | Checking: name resolution, types, named-axis shape checking, `none` safety | Being built |
+| M2 | Checking: names, types, named axes, `none` safety, units, annotations — plus the wrong-program catalogue | **Available** |
 | M3 | Reference interpreter: tensors, autodiff, real training | **Available** |
 | M4 | Standard library: layers, attention, optimizers, `train` | Being built |
-| M5 | Native CPU compiler | Planned |
+| M5 | Native CPU compiler | **Available** |
 | M6 | CUDA backend | Planned |
 | M7 | Learning debugger | Planned |
 | M8 | Editor tooling | Planned |
@@ -49,7 +49,7 @@ cargo run --release -- run examples/tiny-gpt.gva
 **Honest limits, stated plainly:**
 
 - The interpreter is a tree-walking reference implementation. It is correct, not fast — native compilation is milestones M5 and M6.
-- Static checking (M2) is underway: `galva check` catches undefined names, broadcast mismatches, bad contractions and duplicate axes, follows shapes through user functions and modules, and stops a value that may be `none` from being used unchecked (E0110). Units of measure are still missing, and `none` safety does not cross function calls yet.
+- Static checking (M2) is done: `galva check` verifies names, types, named-axis shapes, `none` safety, units of measure and type annotations before anything runs, with zero false positives on every runnable example. A catalogue of wrong programs (`tests/wrong/`) pins every diagnostic a user can meet end to end, each documented in these pages. Known limits, honestly: optional types do not cross *unannotated* calls, dtype checking waits on dtype tracking in the compiler, and units are checked but do not run yet — that runtime is M9.
 - The `layer`, `model`, `neuron`, `agent` and `kernel` constructs parse but do not execute yet — everything in the examples is written with plain functions and values.
 
 Every example in `examples/` — and every Galva block in the specification — is enforced to parse cleanly by the test suite.

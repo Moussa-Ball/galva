@@ -169,7 +169,7 @@ export const en: LandingStrings = {
     milestones: [
       { id: 'M0', title: 'Foundations', state: 'done' },
       { id: 'M1', title: 'Syntax', state: 'done' },
-      { id: 'M2', title: 'Static checking', state: 'building' },
+      { id: 'M2', title: 'Static checking', state: 'done' },
       { id: 'M3', title: 'Interpreter', state: 'done' },
       { id: 'M4', title: 'Standard library', state: 'building' },
       { id: 'M5', title: 'Native compiler', state: 'done' },
@@ -304,7 +304,7 @@ export const fr: LandingStrings = {
     milestones: [
       { id: 'M0', title: 'Fondations', state: 'done' },
       { id: 'M1', title: 'Syntaxe', state: 'done' },
-      { id: 'M2', title: 'Vérification statique', state: 'building' },
+      { id: 'M2', title: 'Vérification statique', state: 'done' },
       { id: 'M3', title: 'Interpréteur', state: 'done' },
       { id: 'M4', title: 'Bibliothèque standard', state: 'building' },
       { id: 'M5', title: 'Compilateur natif', state: 'done' },
