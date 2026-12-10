@@ -119,3 +119,147 @@ Les annotations ne coûtent rien à l’exécution : aucun des deux moteurs ne 
 ## La suite
 
 À mesure que le vérificateur de types et le débogueur conscient de l’apprentissage arrivent, la même voix explique les incohérences de formes, les erreurs d’unités (`20ms + 5mV` est une erreur de compilation), les origines de NaN et les pathologies de gradients — toujours en phrases simples, toujours avec le correctif à côté du problème.
+
+## E0002 — du texte jamais fermé
+
+**Statut : disponible** dans `galva check`.
+
+Une chaîne ouverte avec `"` doit être fermée sur la même ligne. Si la ligne finit d’abord, le lexer s’arrête là plutôt que de deviner :
+
+```galva
+x = "the string never closes
+```
+
+```text
+error[E0002]: this text is never closed
+  --> unterminated-string.gva:2:5
+    |
+  2 | x = "the string never closes
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+## E0011 — la forme d’une ligne
+
+**Statut : disponible** dans `galva check`.
+
+Le parseur lit une ligne et attend une certaine forme — un nom, une valeur, un opérateur. Quand le token suivant ne peut pas être ce qu’il doit, il dit ce qu’il attendait et ce qu’il a trouvé à la place :
+
+```galva
+x = = 2
+```
+
+```text
+error[E0011]: expected a value, but found `=`
+  --> unexpected-token.gva:2:5
+    |
+  2 | x = = 2
+    |     ^ here
+```
+
+## E0012 — les points-virgules ne sont pas nécessaires
+
+**Statut : disponible** dans `galva check`.
+
+Un point-virgule n’est pas une faute à gronder — c’est une habitude à rattraper. Galva termine les instructions à la ligne, donc le compilateur pointe le `;` et vous dit de l’enlever :
+
+```galva
+x = 1;
+```
+
+```text
+error[E0012]: semicolons are not needed in Galva — remove the `;`
+  --> semicolon.gva:2:6
+    |
+  2 | x = 1;
+    |      ^ not needed
+```
+
+## E0101 — un nom qui n’est pas dans la portée
+
+**Statut : disponible** dans `galva check`.
+
+Utiliser un nom jamais défini est l’erreur la plus courante dans tous les langages. Le vérificateur la signale — et quand un nom défini s’en rapproche, il le suggère :
+
+```galva
+volts = 9
+print(vlot)
+```
+
+```text
+error[E0101]: there is no `vlot` in scope
+  --> undefined-name.gva:3:7
+    |
+  3 | print(vlot)
+    |       ^^^^ not defined here or anywhere visible
+    |
+ fix: did you mean `log`?
+```
+
+## E0201 — des formes qui ne s’accordent pas
+
+**Statut : disponible** dans `galva check`.
+
+Quand deux tenseurs se rencontrent dans une opération — une contraction de produit scalaire, une diffusion — le vérificateur compare les axes nommés avant toute exécution. Si le même nom d’axe veut dire deux tailles différentes, c’est l’erreur :
+
+```galva
+tokens = 2
+dimIn = 3
+dim = 4
+x = randn([tokens: 2, dimIn: 3])
+w = randn([dimIn: 5, dim: 4])
+y = x.dot(w, over: [dimIn])
+```
+
+```text
+error[E0201]: these shapes don't fit together: axis `dimIn` is 3 on one side and 5 on the other
+  --> dot-size-mismatch.gva:7:5
+    |
+  7 | y = x.dot(w, over: [dimIn])
+    |     ^^^^^^^^^^^^^^^^^^^^^^^ in this contraction
+```
+
+Parce que l’axe a un nom, le message nomme le désaccord — plus besoin de compter les dimensions sur vos doigts.
+
+## E0202 — réduire un axe qui n’existe pas
+
+**Statut : disponible** dans `galva check`.
+
+Les réductions — `mean`, `sum`, `dot` — consomment un axe par son nom. En nommer un que le tenseur n’a pas est intercepté avant l’exécution :
+
+```galva
+tokens = 2
+x = randn([tokens: 2])
+y = mean(x, over: bogus)
+```
+
+```text
+error[E0202]: this tensor has no `bogus` axis
+  --> mean-missing-axis.gva:4:5
+    |
+  4 | y = mean(x, over: bogus)
+    |     ^^^^^^^^^^^^^^^^^^^^ reduced here
+```
+
+## E0203 — deux axes du même nom
+
+**Statut : disponible** dans `galva check`.
+
+Dans Galva le nom *est* l’axe — deux directions appelées `dim` rendent toute référence ultérieure ambiguë, donc le vérificateur refuse la forme elle-même et suggère la correction qu’il faut :
+
+```galva
+dim = 2
+x = randn([dim: 2, dim: 3])
+```
+
+```text
+error[E0203]: two axes named `dim` — in Galva the name is the axis, so a duplicate makes every reference ambiguous
+  --> duplicate-axis.gva:3:5
+    |
+  3 | x = randn([dim: 2, dim: 3])
+    |     ^^^^^^^^^^^^^^^^^^^^^^^ in this shape
+    |
+ fix: give the second axis its own name — for a square weight matrix, write `[dimIn, dim]` and contract over `dimIn`
+```
+
+Chaque programme ci-dessus vit dans `tests/wrong/`, où la suite de tests épingle chaque diagnostic de bout en bout — ce que vous venez de lire est donc exactement ce que le compilateur affiche.
+

@@ -1,0 +1,3 @@
+// expect E0113
+fn f(x: i64) = x
+print(f(1.5))

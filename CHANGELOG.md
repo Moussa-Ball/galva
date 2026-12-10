@@ -6,6 +6,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — the wrong-program catalogue (M2 exit, first tranche)
+
+- `tests/wrong/`: twelve real programs that must each be rejected by
+  `galva check` with exactly the diagnostic code declared in their
+  `// expect E0xxx` header — E0002 unclosed text, E0011 unexpected token,
+  E0012 stray semicolon, E0101 undefined name, E0110 none safety,
+  E0111 unknown unit, E0112 unit mismatch, E0113 annotation violation,
+  E0114 unknown type, E0201 shape disagreement, E0202 missing reduction
+  axis, E0203 duplicate axis name. The suite runs the real CLI end to end
+  (`galva-cli/tests/wrong_programs.rs`) and refuses extra diagnostics, so
+  each entry pins one error, not noise.
+- Every code above now has its own section in the error-messages docs,
+  English and French, quoting the diagnostic the compiler actually prints.
+
 ### Added — the Galva Academy
 
 - The Galva Academy: a complete learning path in the docs, from the first

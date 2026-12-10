@@ -119,3 +119,147 @@ Annotations are compile-time only: neither engine checks anything again at run t
 ## Where this goes next
 
 As the type checker and the learning-aware debugger land, the same voice explains shape mismatches, unit errors (`20ms + 5mV` is a compile error), NaN origins and gradient pathologies — always in plain sentences, always with the fix next to the problem.
+
+## E0002 — text that never closes
+
+**Status: Available** in `galva check`.
+
+A string opened with `"` must be closed on the same line. If the line ends first, the lexer stops there rather than guessing:
+
+```galva
+x = "the string never closes
+```
+
+```text
+error[E0002]: this text is never closed
+  --> unterminated-string.gva:2:5
+    |
+  2 | x = "the string never closes
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+## E0011 — the shape of a line
+
+**Status: Available** in `galva check`.
+
+The parser reads a line and expects a certain shape — a name, a value, an operator. When the next token cannot be what it must be, it says what it expected and what it found instead:
+
+```galva
+x = = 2
+```
+
+```text
+error[E0011]: expected a value, but found `=`
+  --> unexpected-token.gva:2:5
+    |
+  2 | x = = 2
+    |     ^ here
+```
+
+## E0012 — semicolons are not needed
+
+**Status: Available** in `galva check`.
+
+A semicolon is not an error to scold — it is a habit to catch. Galva ends statements at the line, so the compiler points at the `;` and tells you to remove it:
+
+```galva
+x = 1;
+```
+
+```text
+error[E0012]: semicolons are not needed in Galva — remove the `;`
+  --> semicolon.gva:2:6
+    |
+  2 | x = 1;
+    |      ^ not needed
+```
+
+## E0101 — a name that is not in scope
+
+**Status: Available** in `galva check`.
+
+Using a name that was never defined is the most common mistake in any language. The checker reports it — and when a defined name is close, it suggests it:
+
+```galva
+volts = 9
+print(vlot)
+```
+
+```text
+error[E0101]: there is no `vlot` in scope
+  --> undefined-name.gva:3:7
+    |
+  3 | print(vlot)
+    |       ^^^^ not defined here or anywhere visible
+    |
+ fix: did you mean `log`?
+```
+
+## E0201 — shapes that do not fit
+
+**Status: Available** in `galva check`.
+
+When two tensors meet in an operation — a dot contraction, a broadcast — the checker compares the named axes before anything runs. If the same axis name means two different sizes, that is the error:
+
+```galva
+tokens = 2
+dimIn = 3
+dim = 4
+x = randn([tokens: 2, dimIn: 3])
+w = randn([dimIn: 5, dim: 4])
+y = x.dot(w, over: [dimIn])
+```
+
+```text
+error[E0201]: these shapes don't fit together: axis `dimIn` is 3 on one side and 5 on the other
+  --> dot-size-mismatch.gva:7:5
+    |
+  7 | y = x.dot(w, over: [dimIn])
+    |     ^^^^^^^^^^^^^^^^^^^^^^^ in this contraction
+```
+
+Because the axis is named, the message names the disagreement — no counting dimensions on your fingers.
+
+## E0202 — reducing an axis that is not there
+
+**Status: Available** in `galva check`.
+
+Reductions — `mean`, `sum`, `dot` — consume an axis by name. Naming one the tensor does not have is caught before running:
+
+```galva
+tokens = 2
+x = randn([tokens: 2])
+y = mean(x, over: bogus)
+```
+
+```text
+error[E0202]: this tensor has no `bogus` axis
+  --> mean-missing-axis.gva:4:5
+    |
+  4 | y = mean(x, over: bogus)
+    |     ^^^^^^^^^^^^^^^^^^^^ reduced here
+```
+
+## E0203 — two axes with the same name
+
+**Status: Available** in `galva check`.
+
+In Galva the name *is* the axis — two directions called `dim` make every later reference ambiguous, so the checker refuses the shape itself and suggests the fix it means:
+
+```galva
+dim = 2
+x = randn([dim: 2, dim: 3])
+```
+
+```text
+error[E0203]: two axes named `dim` — in Galva the name is the axis, so a duplicate makes every reference ambiguous
+  --> duplicate-axis.gva:3:5
+    |
+  3 | x = randn([dim: 2, dim: 3])
+    |     ^^^^^^^^^^^^^^^^^^^^^^^ in this shape
+    |
+ fix: give the second axis its own name — for a square weight matrix, write `[dimIn, dim]` and contract over `dimIn`
+```
+
+Every program above lives in `tests/wrong/`, where the test suite pins each diagnostic end to end — so what you just read is what the compiler actually prints.
+

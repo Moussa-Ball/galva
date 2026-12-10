@@ -1,0 +1,3 @@
+// expect E0203
+dim = 2
+x = randn([dim: 2, dim: 3])

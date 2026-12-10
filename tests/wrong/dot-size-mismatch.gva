@@ -1,0 +1,7 @@
+// expect E0201
+tokens = 2
+dimIn = 3
+dim = 4
+x = randn([tokens: 2, dimIn: 3])
+w = randn([dimIn: 5, dim: 4])
+y = x.dot(w, over: [dimIn])

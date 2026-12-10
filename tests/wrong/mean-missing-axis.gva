@@ -1,0 +1,4 @@
+// expect E0202
+tokens = 2
+x = randn([tokens: 2])
+y = mean(x, over: bogus)

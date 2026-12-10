@@ -1,0 +1,5 @@
+// expect E0110
+ready = true
+lr = none
+if ready { lr = 0.1 }
+step = lr * 2
