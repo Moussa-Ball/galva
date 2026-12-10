@@ -348,6 +348,85 @@ impl Interpreter {
         let _timer = crate::prof::Timer::tensor();
         let _ = &args;
         match name {
+            "batched" => {
+                // x.batched(n) — data loading, not algebra (SPEC §6.5): groups
+                // n consecutive examples of the leading axis into a new leading
+                // `batch` axis; the short tail is dropped so no downstream shape
+                // ever changes silently. A plain data movement, a fresh leaf.
+                let n = match args.first() {
+                    Some((_, Value::Int(i))) if *i > 0 => *i as usize,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            span,
+                            "`batched` needs a positive count, like `x.batched(32)`",
+                        ));
+                    }
+                };
+                let Some(lead) = tensor.axes.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "nothing to batch — the tensor is scalar",
+                    ));
+                };
+                if lead.size < n {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "batched({n}) on a `{}` axis of only {} examples — nothing but a tail",
+                            lead.name, lead.size
+                        ),
+                    ));
+                }
+                let batches = lead.size / n;
+                let inner: usize = tensor.axes[1..].iter().map(|a| a.size).product();
+                let mut data = Vec::with_capacity(batches * n * inner);
+                for b in 0..batches {
+                    let start = b * n * inner;
+                    data.extend_from_slice(&tensor.data[start..start + n * inner]);
+                }
+                let mut axes = vec![Axis::new("batch", batches), Axis::new(lead.name.clone(), n)];
+                axes.extend(tensor.axes[1..].iter().cloned());
+                let out =
+                    Tensor::from_data(axes, data).map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
+            "shuffled" => {
+                // x.shuffled(seed:) — permutes the leading axis, deterministic:
+                // same seed, same order, every run (AGENTS.md §5). A fresh leaf.
+                let seed = match args.first() {
+                    Some((_, Value::Int(i))) => *i as u64,
+                    _ => 42,
+                };
+                let Some(lead) = tensor.axes.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "nothing to shuffle — the tensor is scalar",
+                    ));
+                };
+                // Fisher–Yates over a simple splitmix stream — small, deterministic,
+                // and exactly what a data loader needs.
+                let mut order: Vec<usize> = (0..lead.size).collect();
+                let mut state = seed.wrapping_add(0x9E3779B97F4A7C15);
+                let mut next = || {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (state >> 33) as usize
+                };
+                for i in (1..lead.size).rev() {
+                    let j = next() % (i + 1);
+                    order.swap(i, j);
+                }
+                let inner: usize = tensor.axes[1..].iter().map(|a| a.size).product();
+                let mut data = vec![0.0f32; tensor.data.len()];
+                for (dst, src) in order.iter().enumerate() {
+                    data[dst * inner..(dst + 1) * inner]
+                        .copy_from_slice(&tensor.data[src * inner..(src + 1) * inner]);
+                }
+                let out = Tensor::from_data(tensor.axes.clone(), data)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
             "backward" => {
                 let _bw = crate::prof::Timer::backward();
                 tensor_backward(tensor).map_err(|e| RuntimeError::new(span, e.0))?;
@@ -801,7 +880,14 @@ impl Interpreter {
                 let Some((_, Value::Text(path))) = args.first() else {
                     return Err(RuntimeError::new(span, "`text` needs a file path"));
                 };
-                let (ids, _) = char_tokens_of(path, span)?;
+                // A glob (`corpus/*.txt`) reads every match in sorted order —
+                // deterministic, same order every run — as one long stream.
+                let paths = expand_glob(path, span)?;
+                let mut ids = Vec::new();
+                for one in &paths {
+                    let (mut part, _) = char_tokens_of(one, span)?;
+                    ids.append(&mut part);
+                }
                 let tensor = Tensor::from_data(vec![Axis::new("tokens", ids.len())], ids)
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(tensor)))
@@ -876,6 +962,43 @@ fn vocab_of(path: &str, span: Span) -> Result<Vec<char>, RuntimeError> {
     chars.sort_unstable();
     chars.dedup();
     Ok(chars)
+}
+
+/// A path or a simple `*` glob — sorted so every run reads in the same order.
+/// No matches is an error in plain words, never an empty corpus (ADR 0011).
+fn expand_glob(pattern: &str, span: Span) -> Result<Vec<String>, RuntimeError> {
+    if !pattern.contains('*') {
+        return Ok(vec![pattern.to_string()]);
+    }
+    let Some(dir) = std::path::Path::new(pattern).parent() else {
+        return Err(RuntimeError::new(span, format!("cannot read `{pattern}`")));
+    };
+    let suffix = pattern.rsplit('*').next().unwrap_or("");
+    let prefix = pattern
+        .rsplit('/')
+        .next()
+        .unwrap_or(pattern)
+        .split('*')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let mut matches: Vec<String> = Vec::new();
+    let entries = std::fs::read_dir(dir)
+        .map_err(|_| RuntimeError::new(span, format!("cannot read `{pattern}`")))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(&prefix) && name.ends_with(suffix) {
+            matches.push(entry.path().to_string_lossy().to_string());
+        }
+    }
+    matches.sort();
+    if matches.is_empty() {
+        return Err(RuntimeError::new(
+            span,
+            format!("`{pattern}` matches nothing — check the path"),
+        ));
+    }
+    Ok(matches)
 }
 
 fn char_tokens_of(path: &str, span: Span) -> Result<(Vec<f32>, usize), RuntimeError> {
