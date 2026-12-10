@@ -56,6 +56,13 @@ These are hard rules. Breaking one is a bug, even if everything else works.
    Commit messages never contain tool attribution footers (no "Generated with…",
    no "Co-Authored-By: <tool>").
 8. **No secrets** in the repository, in logs, in test fixtures or in the website.
+9. **The documents rule, the agent obeys.** `AGENTS.md`, `SPEC.md`, `ROADMAP.md`, the ADRs
+   and `CHANGELOG.md` are the law of this repository. Re-read the relevant sections before
+   planning and before committing; never act from memory or assumption. No rule, spec,
+   directive or milestone ordering may ever be deviated from silently — if the task and
+   the documents conflict, stop, surface the conflict, and let Moussa decide. If a
+   document is wrong, fix the document in the same change (see §1): the documents and
+   the code must never tell two different stories.
 
 ## 3. Repository layout
 
