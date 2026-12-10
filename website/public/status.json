@@ -1,62 +1,62 @@
 {
- "project": "galva",
- "version": "0.0.0",
- "phase": "early-development",
- "updated": "2026-12-09",
- "milestones": {
-  "M0": {
-   "title": "Foundations",
-   "state": "done",
-   "note": "Workspace, CI, EN/FR website, diagnostics style"
-  },
-  "M1": {
-   "title": "Syntax",
-   "state": "done",
-   "note": "Full grammar parses, galva check and galva fmt work"
-  },
-  "M2": {
-   "title": "Checking",
-   "state": "building",
-   "note": "galva check verifies names, types, shapes, none safety, units and annotations before running. Annotated functions are contracts checked at every call — none safety and units cross their boundaries. Zero false positives on every runnable example."
-  },
-  "M3": {
-   "title": "Reference interpreter",
-   "state": "done",
-   "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
-  },
-  "M4": {
-   "title": "Standard library",
-   "state": "building",
-   "note": "A small GPT written in pure Galva trains on tinyshakespeare and generates text; a full MNIST digit classifier trains end-to-end in both engines with identical numbers. The library has linear, rmsNorm, causalAttention, feedForward and Adam written in plain Galva; convolutions, data sources and train are still missing."
-  },
-  "M5": {
-   "title": "Native CPU compiler",
-   "state": "building",
-   "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter (diff-verified, MNIST loss and accuracy digit-for-digit). The compiled subset now covers layers end-to-end (construction, run dispatch, member reads and persistent writes, nested composition, repeat chains, pipe composition), closures capturing by reference across every boundary, objects nested and as layer members, lists of objects and of layer instances, none inside objects, every N steps, compound assignment — ownership exact, memory flat on every structure, 91/91 parity tests. Remaining gaps: printing composite values, len on objects, deeper list nesting; the IR-level fusion campaign and memory planning remain."
-  },
-  "M6": {
-   "title": "CUDA backend",
-   "state": "planned"
-  },
-  "M7": {
-   "title": "Learning debugger",
-   "state": "planned"
-  },
-  "M8": {
-   "title": "Editor tooling",
-   "state": "planned"
-  },
-  "M9": {
-   "title": "Brain-inspired computation",
-   "state": "planned"
-  },
-  "M10": {
-   "title": "Modalities and deployment",
-   "state": "planned"
-  },
-  "M11": {
-   "title": "Large models",
-   "state": "planned"
+  "project": "galva",
+  "version": "0.0.0",
+  "phase": "early-development",
+  "updated": "2026-12-09",
+  "milestones": {
+    "M0": {
+      "title": "Foundations",
+      "state": "done",
+      "note": "Workspace, CI, EN/FR website, diagnostics style"
+    },
+    "M1": {
+      "title": "Syntax",
+      "state": "done",
+      "note": "Full grammar parses, galva check and galva fmt work"
+    },
+    "M2": {
+      "title": "Checking",
+      "state": "done",
+      "note": "galva check verifies names, types, shapes, none safety, units and annotations before running — zero false positives. The wrong-program catalogue pins every diagnostic code end to end, each documented EN/FR."
+    },
+    "M3": {
+      "title": "Reference interpreter",
+      "state": "done",
+      "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
+    },
+    "M4": {
+      "title": "Standard library",
+      "state": "building",
+      "note": "A small GPT written in pure Galva trains on tinyshakespeare and generates text; a full MNIST digit classifier trains end-to-end in both engines with identical numbers. The library has linear, rmsNorm, causalAttention, feedForward and Adam written in plain Galva; convolutions, data sources and train are still missing."
+    },
+    "M5": {
+      "title": "Native CPU compiler",
+      "state": "building",
+      "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter (diff-verified, MNIST loss and accuracy digit-for-digit). The compiled subset now covers layers end-to-end (construction, run dispatch, member reads and persistent writes, nested composition, repeat chains, pipe composition), closures capturing by reference across every boundary, objects nested and as layer members, lists of objects and of layer instances, none inside objects, every N steps, compound assignment — ownership exact, memory flat on every structure, 91/91 parity tests. Remaining gaps: printing composite values, len on objects, deeper list nesting; the IR-level fusion campaign and memory planning remain."
+    },
+    "M6": {
+      "title": "CUDA backend",
+      "state": "planned"
+    },
+    "M7": {
+      "title": "Learning debugger",
+      "state": "planned"
+    },
+    "M8": {
+      "title": "Editor tooling",
+      "state": "planned"
+    },
+    "M9": {
+      "title": "Brain-inspired computation",
+      "state": "planned"
+    },
+    "M10": {
+      "title": "Modalities and deployment",
+      "state": "planned"
+    },
+    "M11": {
+      "title": "Large models",
+      "state": "planned"
+    }
   }
- }
 }

@@ -216,21 +216,19 @@ mod tests {
 
     #[test]
     fn renders_spec_shape() {
-        let source = "q, k = rope(q, k)\n";
-        let d = Diagnostic::error("these shapes don't fit together")
-            .with_code("E0412")
-            .with_label(Label::primary(
-                Span::new(12, 13),
-                "rope expects headDim = 64",
-            ))
-            .why("k comes from `qkv.split` on line 9")
-            .fix("check `headDim` in your config");
-        let out = render(&d, source, "example.gva", ColorChoice::Never).text;
-        assert!(out.contains("error[E0412]: these shapes don't fit together"));
-        assert!(out.contains("--> example.gva:1:13"));
-        assert!(out.contains("^ rope expects headDim = 64"));
-        assert!(out.contains("why: k comes from `qkv.split` on line 9"));
-        assert!(out.contains("fix: check `headDim` in your config"));
+        // SPEC §16's example: a label with a reason, a `why`, a `fix`.
+        let source = "step = lr * 2\n";
+        let d = Diagnostic::error("`lr` may be none here — check it before using it")
+            .with_code("E0110")
+            .with_label(Label::primary(Span::new(7, 9), "arithmetic needs a value"))
+            .why("on at least one path to this line, `lr` is still none")
+            .fix("check it first with `if lr != none { … }`");
+        let out = render(&d, source, "train.gva", ColorChoice::Never).text;
+        assert!(out.contains("error[E0110]: `lr` may be none here"));
+        assert!(out.contains("--> train.gva:1:8"));
+        assert!(out.contains("arithmetic needs a value"));
+        assert!(out.contains("why: on at least one path to this line"));
+        assert!(out.contains("fix: check it first"));
     }
 
     #[test]

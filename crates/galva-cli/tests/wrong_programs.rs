@@ -26,7 +26,9 @@ fn expected(source: &str, name: &str) -> (&'static str, String) {
         .strip_prefix("// expect ")
         .map(str::trim)
         .filter(|code| code.starts_with('E'))
-        .unwrap_or_else(|| panic!("{name}: first line must be `// expect E0xxx` or `// expect-run E0xxx`"));
+        .unwrap_or_else(|| {
+            panic!("{name}: first line must be `// expect E0xxx` or `// expect-run E0xxx`")
+        });
     ("check", code.to_string())
 }
 

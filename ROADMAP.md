@@ -7,7 +7,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 |---|---|---|
 | M0 | Foundations: spec, repository, CI, website skeleton | done |
 | M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | done |
-| M2 | Checking: names, types, named axes, units | in progress — active front |
+| M2 | Checking: names, types, named axes, units | done |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | exit met (small GPT trains and generates); broadening: convolutions, data sources, `train` |
 | M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); remaining polish: printing composites, `len` on objects, then the IR fusion slice — sequenced after M2 per §13 |
@@ -40,7 +40,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 **Exit:** every code block in `SPEC.md` and `examples/` parses; snapshot tests for AST and
 syntax errors; fuzzer runs without panic.
 
-## M2 — Checking
+## M2 — Checking ✅
 
 - Name resolution, modules, `export`.
 - Type inference, optional types, `none` safety.
@@ -87,6 +87,16 @@ Progress so far:
   lives. M2 closes on the work that is real today: every program writable in
   the current language checks clean, and the catalogue of wrong programs
   produces the expected diagnostics, each documented in EN and FR.
+- **Done.** Every runnable example — language examples, `std/`, and all ten
+  Academy programs — checks clean and is pinned in CI. The catalogue in
+  `tests/wrong/` pins twenty wrong programs end to end through the real CLI,
+  every diagnostic code a user can meet (E0001–E0012 lexer/parser,
+  E0101–E0114 checker, E0201–E0203 shapes, E0300 runtime), each with its own
+  documented section in the error-messages pages, EN and FR. Closing the
+  catalogue surfaced and fixed a real violation of the checker's law:
+  `tensor(...)` literals were typed as zero-axis tensors, a false positive on
+  correct programs — the checker now tracks their declared axes. SPEC §16's
+  example was aligned with the diagnostic the compiler actually prints.
 
 Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
 interpreter had to exist first as the correctness oracle, and the checker needs real

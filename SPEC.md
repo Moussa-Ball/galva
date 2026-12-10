@@ -465,14 +465,16 @@ visible to the importer. Circular imports are an error in plain words.
 Every compile error follows this shape:
 
 ```
-error[E0412]: these shapes don't fit together
-
-  12 |   q, k = rope(q, k)
-                 ^^^^^^^^^
-  rope expects headDim = 64, but k has headDim = 80
-
-  why: k comes from `qkv.split` on line 9
-  fix: check `headDim` in your config
+error[E0110]: `lr` may be none here — check it before using it
+  --> train.gva:4:8
+    |
+  2 | lr = none
+    |      ---- none comes from here
+  4 | step = lr * 2
+    |        ^^ arithmetic needs a value
+    |
+ why: on at least one path to this line, `lr` is still none
+ fix: check it first with `if lr != none { … }`, or give a default with `lr ?? fallback`
 ```
 
 Line one says what is wrong in plain English. Then: the code, the conflicting facts, where

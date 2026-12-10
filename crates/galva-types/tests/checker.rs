@@ -101,7 +101,10 @@ fn tensor_axes_are_tracked_through_reductions() {
     let msgs = messages(
         "rows = 2\ncols = 3\ngrid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])\nprint(mean(grid, over: rows))\nprint(mean(grid, over: cols))\n",
     );
-    assert!(msgs.is_empty(), "reductions over declared axes pass: {msgs:?}");
+    assert!(
+        msgs.is_empty(),
+        "reductions over declared axes pass: {msgs:?}"
+    );
 }
 
 #[test]
@@ -121,7 +124,10 @@ fn tensor_axes_catch_a_wrong_reduction() {
 fn tensors_of_unknown_shape_reduce_in_silence() {
     // Without `axes:` the checker knows nothing — the law applies: silence.
     let msgs = messages("grid = tensor([[1, 2], [3, 4]])\nprint(mean(grid, over: rows))\n");
-    assert!(msgs.is_empty(), "no false positive on unknown shapes: {msgs:?}");
+    assert!(
+        msgs.is_empty(),
+        "no false positive on unknown shapes: {msgs:?}"
+    );
 }
 
 #[test]

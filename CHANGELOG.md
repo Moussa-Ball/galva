@@ -32,6 +32,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each entry pins one error, not noise.
 - Every code above now has its own section in the error-messages docs,
   English and French, quoting the diagnostic the compiler actually prints.
+- Second tranche: E0001 unexpected character, E0003 unclosed comment,
+  E0004 C operators out of habit, E0010 misplaced `export`/annotation,
+  the broadcast variant of E0201, the return-position variant of E0113,
+  the comparison variant of E0110, and E0300 division by zero at run time
+  — every diagnostic code a user can meet is now pinned end to end.
+- SPEC §16's diagnostic example was aligned with reality: it now quotes
+  the E0110 diagnostic the compiler actually prints instead of an
+  invented E0412 — one story, per the fidelity rule.
 
 ### Added — the Galva Academy
 
