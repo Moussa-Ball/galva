@@ -82,10 +82,10 @@ Progress so far:
   names, types, shapes, `none` safety, units, annotations. Remaining before
   the milestone closes: broadening the wrong-program catalogue and deciding
   the gpt-oss exit criterion, which depends on the M8/M11 library existing.
-- Honest note on the exit criterion: `examples/gpt-oss.gva` cannot check
-  until the M8/M11 library it uses (`GptOss`, `load`, `generate`) exists. The
-  other half, a catalogue of wrong programs with documented diagnostics, grows
-  with each checker slice.
+- Exit criterion — **decided (Moussa)**: the GPT-OSS check stays as written; M2
+  stays open until M11 delivers the library the example needs. The remaining
+  open work meanwhile is the catalogue of wrong programs with documented
+  diagnostics, which proceeds with no dependency.
 
 Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
 interpreter had to exist first as the correctness oracle, and the checker needs real
