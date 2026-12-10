@@ -82,18 +82,20 @@ Progress so far:
   names, types, shapes, `none` safety, units, annotations. Remaining before
   the milestone closes: broadening the wrong-program catalogue and deciding
   the gpt-oss exit criterion, which depends on the M8/M11 library existing.
-- Exit criterion — **decided (Moussa)**: the GPT-OSS check stays as written; M2
-  stays open until M11 delivers the library the example needs. The remaining
-  open work meanwhile is the catalogue of wrong programs with documented
-  diagnostics, which proceeds with no dependency.
+- Exit criterion — **decided (Moussa)**: redefined. The GPT-OSS check moves to
+  M11, where the library the example needs (`GptOss`, `load`, `generate`)
+  lives. M2 closes on the work that is real today: every program writable in
+  the current language checks clean, and the catalogue of wrong programs
+  produces the expected diagnostics, each documented in EN and FR.
 
 Sequencing note: M2 is built after M3/M4 even though it is numbered earlier — the
 interpreter had to exist first as the correctness oracle, and the checker needs real
 programs to check. But M5 is impossible without M2: native code generation needs
 statically known types and shapes, so the checker lands before the compiler.
 
-**Exit:** the GPT-OSS example checks; a catalogue of wrong programs produces the expected
-diagnostics, each documented in EN and FR.
+**Exit:** every program writable in the current language checks clean, and a
+catalogue of wrong programs produces the expected diagnostics, each documented
+in EN and FR. (The GPT-OSS check is an M11 exit item — its library lives there.)
 
 ## M3 — Reference interpreter ✅
 
@@ -284,3 +286,6 @@ detected and reported with the layer, step and source line.
 
 - Checkpoint loading (safetensors, MXFP4), `spread` across GPUs, KV-cache derivation,
   GPT-OSS generation.
+
+**Exit:** `examples/gpt-oss.gva` loads, checks and generates; `spread` runs a model
+across the dev machine's GPUs (inherited from the original M2 exit criterion).
