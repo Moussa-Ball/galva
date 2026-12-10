@@ -91,6 +91,11 @@ export default defineConfig({
               slug: 'language/layers-and-models',
             },
             {
+              label: 'Data sources',
+              translations: { fr: 'Sources de données' },
+              slug: 'language/data-sources',
+            },
+            {
               label: 'Error messages',
               translations: { fr: 'Messages d’erreur' },
               slug: 'language/error-messages',

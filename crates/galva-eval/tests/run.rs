@@ -290,3 +290,57 @@ fn every_value_compares_with_none() {
         &["true", "false", "true", "false", "true", "false", "true"],
     );
 }
+
+#[test]
+fn data_sources_read_real_files() {
+    // SPEC §6.5 end to end: text() yields the tokens axis, batched drops the
+    // tail, shuffled is deterministic, images() reads a real directory of
+    // hand-written PGMs into [batch, height, width, channels].
+    let dir = std::env::temp_dir().join("galva-data-source-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let imgdir = dir.join("imgs");
+    std::fs::create_dir_all(&imgdir).unwrap();
+    std::fs::write(imgdir.join("a.pgm"), b"P5\n2 2\n255\n\x00\x80\xff\x40").unwrap();
+    std::fs::write(imgdir.join("b.pgm"), b"P5\n2 2\n255\n\xff\xff\x00\x00").unwrap();
+    std::fs::write(dir.join("corpus.txt"), "abcdabcd").unwrap();
+    let path = dir.to_string_lossy().to_string();
+    let program = format!(
+        r#"
+c = text("{path}/corpus.txt")
+print(c.shape)
+imgs = images("{path}/imgs")
+print(imgs.shape)
+items = 8
+x = tensor([1, 2, 3, 4, 5, 6, 7, 8], axes: [items])
+print(x.batched(3).shape)
+a = x.shuffled(seed: 7)
+b = x.shuffled(seed: 7)
+print(a - b)
+"#
+    );
+    prints(
+        &program,
+        &[
+            "tokens 8",
+            "batch 2 × height 2 × width 2 × channels 1",
+            "batch 2 × items 3",
+            "tensor(items 8) [0.000, 0.000, 0.000, 0.000]",
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn data_source_errors_are_plain_words() {
+    // ADR 0011: missing files and empty globs are errors naming the path —
+    // never none, never an empty tensor.
+    fails(
+        "c = text(\"/tmp/galva-no-such-file-ever.txt\")\n",
+        "cannot read `/tmp/galva-no-such-file-ever.txt`",
+    );
+    fails(
+        "c = text(\"/tmp/*.galva-never-matches\")\n",
+        "matches nothing",
+    );
+}

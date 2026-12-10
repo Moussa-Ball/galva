@@ -498,6 +498,7 @@ impl Interpreter {
             "tanh",
             "sigmoid",
             "idxImages",
+            "images",
             "idxLabels",
             "accuracy",
             "gather",

@@ -35,6 +35,7 @@ const BUILTINS: &[&str] = &[
     "gather",
     "argmax",
     "idxImages",
+    "images",
     "idxLabels",
     "charTokens",
     "text",

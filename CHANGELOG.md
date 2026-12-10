@@ -6,6 +6,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — data sources, second slice of the M4 completion
+
+- `text(path)` — a file or a glob (`"corpus/*.txt"`, sorted so every run reads
+  the same stream) as character ids on the `tokens` axis, on the deterministic
+  vocabulary `detokenize` shares. `images(path)` — a directory or glob of
+  images stacked into `[batch, height, width, channels]`, the axis names
+  SPEC §6.5 makes part of the language, normalized to 0–1. First version
+  decodes PGM/PPM natively; PNG and JPEG are honestly deferred and say so in
+  plain words. Following ADR 0011: a missing file, a foreign file in an image
+  directory, a glob matching nothing — errors that name the path, never
+  `none`, never an empty tensor pretending to be data.
+- `x.batched(n)` groups n consecutive examples into a leading `batch` axis,
+  the short tail dropped so no downstream shape changes silently.
+  `x.shuffled(seed:)` permutes deterministically — same seed, same order.
+- Docs EN + FR: a new *Data sources* page; pinned end to end in
+  `galva-eval`'s test suite with real files.
+
+
 ### Added — convolutions, first slice of the M4 completion
 
 - `conv1d` and `conv2d` in the interpreter, designed in ADR 0010 and specified

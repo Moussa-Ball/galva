@@ -800,6 +800,46 @@ impl Interpreter {
                 let t = parse_idx_images(&bytes).map_err(|e| RuntimeError::new(span, e))?;
                 Ok(Some(Value::Tensor(t)))
             }
+            "images" => {
+                // images(path) — a directory or glob of images as
+                // [batch, height, width, channels] (SPEC §6.5). First version
+                // decodes PGM/PPM by hand — no codec dependency — and says so
+                // in plain words for anything else. Values normalized to 0..1.
+                let Some((_, Value::Text(path))) = args.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`images` needs a directory or glob",
+                    ));
+                };
+                let paths = expand_glob(path, span)?;
+                let mut tensors = Vec::new();
+                for one in &paths {
+                    tensors.push(decode_image(one, span)?);
+                }
+                let (h, w, c) = tensors[0].0;
+                if let Some((other, _)) = tensors.iter().find(|(s, _)| *s != (h, w, c)) {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "images in one batch must share a shape — one is {}×{}×{}, another {}×{}×{}",
+                            h, w, c, other.0, other.1, other.2
+                        ),
+                    ));
+                }
+                let batch = tensors.len();
+                let mut data = Vec::with_capacity(batch * h * w * c);
+                for (_, pixels) in &tensors {
+                    data.extend_from_slice(pixels);
+                }
+                let axes = vec![
+                    Axis::new("batch", batch),
+                    Axis::new("height", h),
+                    Axis::new("width", w),
+                    Axis::new("channels", c),
+                ];
+                let t = Tensor::from_data(axes, data).map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(t)))
+            }
             "accuracy" => {
                 if args.len() != 2 {
                     return Err(RuntimeError::new(
@@ -968,6 +1008,24 @@ fn vocab_of(path: &str, span: Span) -> Result<Vec<char>, RuntimeError> {
 /// No matches is an error in plain words, never an empty corpus (ADR 0011).
 fn expand_glob(pattern: &str, span: Span) -> Result<Vec<String>, RuntimeError> {
     if !pattern.contains('*') {
+        // A bare directory reads every file inside, sorted like a glob.
+        let p = std::path::Path::new(pattern);
+        if p.is_dir() {
+            let mut files: Vec<String> = std::fs::read_dir(p)
+                .map_err(|_| RuntimeError::new(span, format!("cannot read `{pattern}`")))?
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| e.path().to_string_lossy().to_string())
+                .collect();
+            files.sort();
+            if files.is_empty() {
+                return Err(RuntimeError::new(
+                    span,
+                    format!("`{pattern}` holds no files — nothing to read"),
+                ));
+            }
+            return Ok(files);
+        }
         return Ok(vec![pattern.to_string()]);
     }
     let Some(dir) = std::path::Path::new(pattern).parent() else {
@@ -999,6 +1057,71 @@ fn expand_glob(pattern: &str, span: Span) -> Result<Vec<String>, RuntimeError> {
         ));
     }
     Ok(matches)
+}
+
+/// One decoded image: (height, width, channels) and pixels normalized to 0..1.
+type DecodedImage = ((usize, usize, usize), Vec<f32>);
+
+/// Hand-decoded PGM (P5) and PPM (P6); anything richer is a plain-words
+/// error until the codec slice lands (ADR 0011 defers it honestly).
+fn decode_image(path: &str, span: Span) -> Result<DecodedImage, RuntimeError> {
+    let bytes = std::fs::read(path)
+        .map_err(|_| RuntimeError::new(span, format!("cannot read `{path}`")))?;
+    if bytes.starts_with(b"P5") || bytes.starts_with(b"P6") {
+        return decode_pnm(&bytes, path, span);
+    }
+    Err(RuntimeError::new(
+        span,
+        format!(
+            "cannot decode `{path}` — images reads PGM/PPM today; PNG and JPEG land with the codec slice"
+        ),
+    ))
+}
+
+fn decode_pnm(
+    bytes: &[u8],
+    path: &str,
+    span: Span,
+) -> Result<DecodedImage, RuntimeError> {
+    let channels = if bytes.starts_with(b"P5") { 1 } else { 3 };
+    // Header: magic, width, height, maxval — whitespace-separated, `#` comments.
+    let mut tokens = Vec::new();
+    let mut i = 2usize;
+    while tokens.len() < 3 && i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        tokens.push(
+            std::str::from_utf8(&bytes[start..i])
+                .unwrap_or("0")
+                .to_string(),
+        );
+    }
+    i += 1; // the single whitespace after maxval
+    let bad = || RuntimeError::new(span, format!("`{path}` is not a well-formed PGM/PPM"));
+    if tokens.len() < 3 {
+        return Err(bad());
+    }
+    let width: usize = tokens[0].parse().map_err(|_| bad())?;
+    let height: usize = tokens[1].parse().map_err(|_| bad())?;
+    let maxval: f32 = tokens[2].parse().map_err(|_| bad())?;
+    let expect = width * height * channels;
+    let body = &bytes[i.min(bytes.len())..];
+    if body.len() < expect {
+        return Err(bad());
+    }
+    let pixels: Vec<f32> = body[..expect].iter().map(|b| *b as f32 / maxval).collect();
+    Ok(((height, width, channels), pixels))
 }
 
 fn char_tokens_of(path: &str, span: Span) -> Result<(Vec<f32>, usize), RuntimeError> {
