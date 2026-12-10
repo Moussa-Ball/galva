@@ -634,3 +634,54 @@ pre { margin: 0; }
   padding-left: 12px;
   border-left: 1px solid rgba(255, 255, 255, 0.1);
 }
+/* the honesty contract */
+.contract { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 28px; }
+.contract-col {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  padding: 22px 24px;
+  background: rgba(255, 255, 255, 0.015);
+}
+.contract-col h3 {
+  margin: 0 0 14px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-weight: 500;
+}
+.contract-col.now h3 { color: #d4ff3f; }
+.contract-col.next h3 { color: rgba(244, 244, 245, 0.45); }
+.contract-col.now { border-color: rgba(212, 255, 63, 0.18); }
+.contract-col ul { margin: 0; padding: 0; list-style: none; }
+.contract-col li {
+  font-size: 14px;
+  line-height: 1.6;
+  color: rgba(244, 244, 245, 0.72);
+  padding: 10px 0 10px 20px;
+  position: relative;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
+}
+.contract-col li:first-child { border-top: none; }
+.contract-col.now li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 18px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d4ff3f;
+  box-shadow: 0 0 8px rgba(212, 255, 63, 0.5);
+}
+.contract-col.next li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 18px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid rgba(244, 244, 245, 0.3);
+}
+@media (max-width: 760px) { .contract { grid-template-columns: 1fr; } }

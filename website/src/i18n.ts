@@ -25,6 +25,7 @@ export interface LandingStrings {
   genWords: string[];
   proof: { value: string; label: string }[];
   proofNote: string;
+  contract: { kicker: string; title: string; nowT: string; now: string[]; nextT: string; next: string[] };
   axes: { kicker: string; title: string; body: string; points: { title: string; body: string }[] };
   errors: { kicker: string; title: string; body: string; tabs: string[]; note: string };
   engines: {
@@ -102,6 +103,22 @@ export const en: LandingStrings = {
       { title: 'No positions', body: 'Contract over headDim, not over axis −1.' },
       { title: 'Checked everywhere', body: 'Shapes flow through functions and modules.' },
       { title: 'Readable by anyone', body: 'The code says what the whiteboard said.' },
+    ],
+  },
+  contract: {
+    kicker: 'The contract',
+    title: 'What is true today. What is under construction. Never mixed up.',
+    nowT: 'True today',
+    now: [
+      'AI code you can actually read — axes have names, the standard library is written in Galva, and the academy walks you through real programs line by line.',
+      'Mistakes cost at compile time — shapes, axes and types are checked before anything runs, not twenty minutes into a training loop.',
+      'One native toolchain — linux, macOS, windows, compiled from source, byte-exact with the reference interpreter.',
+    ],
+    nextT: 'Under construction',
+    next: [
+      'Faster prototyping — the compile-time loop is designed to collapse debugging time; it becomes true as the toolchain completes.',
+      'Closer to the hardware — ahead-of-time native compilation with whole-model memory planning and fusion. No memory claims until a benchmark in benches/ proves one.',
+      'GPU — CUDA backend in design, CPU-first today.',
     ],
   },
   errors: {
@@ -221,6 +238,22 @@ export const fr: LandingStrings = {
       { title: 'Pas de positions', body: 'On contracte sur headDim, pas sur l’axe −1.' },
       { title: 'Vérifié partout', body: 'Les formes traversent fonctions et modules.' },
       { title: 'Lisible par tous', body: 'Le code dit ce que disait le tableau blanc.' },
+    ],
+  },
+  contract: {
+    kicker: 'Le contrat',
+    title: 'Ce qui est vrai aujourd’hui. Ce qui est en construction. Jamais mélangé.',
+    nowT: 'Vrai aujourd’hui',
+    now: [
+      'Du code d’IA réellement lisible — les axes ont des noms, la bibliothèque standard est écrite en Galva, et l’académie vous guide dans de vrais programmes ligne par ligne.',
+      'Les erreurs se paient à la compilation — formes, axes et types sont vérifiés avant toute exécution, pas vingt minutes dans une boucle d’entraînement.',
+      'Une seule chaîne native — linux, macOS, windows, compilée depuis la source, à l’octet près identique à l’interpréteur de référence.',
+    ],
+    nextT: 'En construction',
+    next: [
+      'Prototypage plus rapide — la boucle de compilation est conçue pour effondrer le temps de débogage ; elle deviendra vraie à mesure que la chaîne se complète.',
+      'Plus proche du hardware — compilation native anticipée, planification mémoire du modèle entier et fusion. Aucune affirmation mémoire tant qu’un benchmark dans benches/ ne l’a prouvée.',
+      'GPU — backend CUDA en conception, CPU d’abord aujourd’hui.',
     ],
   },
   errors: {

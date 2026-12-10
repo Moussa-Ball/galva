@@ -436,6 +436,25 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
         <a class="link" href={roadmapPage}>{s.nav.roadmap} →</a>
       </section>
 
+      <section class="sec wrap">
+        <p class="kicker">{s.contract.kicker}</p>
+        <h2>{s.contract.title}</h2>
+        <div class="contract">
+          <div class="contract-col now">
+            <h3>{s.contract.nowT}</h3>
+            <ul>
+              {s.contract.now.map((x) => <li>{x}</li>)}
+            </ul>
+          </div>
+          <div class="contract-col next">
+            <h3>{s.contract.nextT}</h3>
+            <ul>
+              {s.contract.next.map((x) => <li>{x}</li>)}
+            </ul>
+          </div>
+        </div>
+      </section>
+
       <section class="final wrap">
         <img src={instrument.src} alt="" width="88" height="88" />
         <h2>{s.cta.title}</h2>
