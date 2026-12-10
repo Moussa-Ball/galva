@@ -793,6 +793,19 @@ impl Interpreter {
                     std::cell::RefCell::new(entries),
                 ))))
             }
+            "text" => {
+                // text(path) — the corpus as one token stream on the `tokens`
+                // axis (SPEC §6.5): character ids on the same deterministic
+                // vocabulary as `charTokens`. Missing file: an error naming
+                // the path, never an empty tensor (ADR 0011).
+                let Some((_, Value::Text(path))) = args.first() else {
+                    return Err(RuntimeError::new(span, "`text` needs a file path"));
+                };
+                let (ids, _) = char_tokens_of(path, span)?;
+                let tensor = Tensor::from_data(vec![Axis::new("tokens", ids.len())], ids)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(tensor)))
+            }
             "detokenize" => {
                 // detokenize(ids, from: path) — ids back to text using the same
                 // deterministic vocabulary as `charTokens` on the same file.

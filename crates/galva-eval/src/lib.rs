@@ -507,6 +507,7 @@ impl Interpreter {
             "conv1d",
             "conv2d",
             "charTokens",
+            "text",
             "detokenize",
         ] {
             declare(&env, name, Value::Builtin(name));

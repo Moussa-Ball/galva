@@ -37,6 +37,7 @@ const BUILTINS: &[&str] = &[
     "idxImages",
     "idxLabels",
     "charTokens",
+    "text",
     "detokenize",
     "dot",
     "narrow",
