@@ -1,0 +1,2 @@
+// expect E0010
+export x = 1

@@ -1,0 +1,4 @@
+// expect E0110
+x = none
+if true { x = 5 }
+ok = x < 10

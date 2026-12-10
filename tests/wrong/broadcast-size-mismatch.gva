@@ -1,0 +1,4 @@
+// expect E0201
+x = randn([a: 2, b: 3])
+y = randn([b: 5])
+z = x + y

@@ -95,6 +95,36 @@ fn functions_resolve_recursively_and_locally() {
 }
 
 #[test]
+fn tensor_axes_are_tracked_through_reductions() {
+    // `tensor(data, axes: [...])` declares its axes by name — a reduction over
+    // one of them is exactly what the named-axis system exists to check.
+    let msgs = messages(
+        "rows = 2\ncols = 3\ngrid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])\nprint(mean(grid, over: rows))\nprint(mean(grid, over: cols))\n",
+    );
+    assert!(msgs.is_empty(), "reductions over declared axes pass: {msgs:?}");
+}
+
+#[test]
+fn tensor_axes_catch_a_wrong_reduction() {
+    // The academy promise: `over:` on an axis the tensor does not have is
+    // caught before running — for tensor literals too.
+    let msgs = messages(
+        "rows = 2\ncols = 3\ngrid = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows, cols])\nprint(mean(grid, over: bogus))\n",
+    );
+    assert!(
+        msgs.iter().any(|m| m.contains("bogus")),
+        "a wrong axis is caught: {msgs:?}"
+    );
+}
+
+#[test]
+fn tensors_of_unknown_shape_reduce_in_silence() {
+    // Without `axes:` the checker knows nothing — the law applies: silence.
+    let msgs = messages("grid = tensor([[1, 2], [3, 4]])\nprint(mean(grid, over: rows))\n");
+    assert!(msgs.is_empty(), "no false positive on unknown shapes: {msgs:?}");
+}
+
+#[test]
 fn unknown_shapes_stay_silent() {
     // tensor() shapes are not tracked — no guesswork, no false positive.
     let msgs = messages("x = tensor([1, 2], axes: [tokens: 2])\ny = x.dot(x, over: [tokens])\n");
@@ -116,6 +146,16 @@ fn runnable_examples_check_clean() {
         "../../examples/learn-linear.gva",
         "../../std/nn.gva",
         "../../std/optim.gva",
+        "../../examples/academy/00-first-spark.gva",
+        "../../examples/academy/01-labeled-boxes.gva",
+        "../../examples/academy/02-tireless-loop.gva",
+        "../../examples/academy/03-build-a-machine.gva",
+        "../../examples/academy/04-decisions.gva",
+        "../../examples/academy/10-first-grid.gva",
+        "../../examples/academy/11-axes-are-names.gva",
+        "../../examples/academy/12-the-dot.gva",
+        "../../examples/academy/20-one-dial.gva",
+        "../../examples/academy/21-xor-first-network.gva",
     ] {
         // File-based checking, like the CLI: `use` resolves against real paths.
         let source = std::fs::read_to_string(file).expect("example exists");

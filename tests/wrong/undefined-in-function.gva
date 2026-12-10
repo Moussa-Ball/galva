@@ -1,0 +1,3 @@
+// expect E0101
+fn f(x) = x + missing
+print(f(1))

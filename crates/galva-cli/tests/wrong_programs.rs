@@ -14,15 +14,20 @@ fn workspace_root() -> std::path::PathBuf {
         .to_path_buf()
 }
 
-fn expected_code(source: &str, name: &str) -> String {
-    source
-        .lines()
-        .next()
-        .and_then(|line| line.strip_prefix("// expect "))
+// `// expect E0xxx` pins a `galva check` diagnostic; `// expect-run E0xxx`
+// pins a `galva run` diagnostic for wrong programs that only fail once
+// they execute (the checker's law: never a false positive on unknowns).
+fn expected(source: &str, name: &str) -> (&'static str, String) {
+    let line = source.lines().next().unwrap_or_default();
+    if let Some(code) = line.strip_prefix("// expect-run ") {
+        return ("run", code.trim().to_string());
+    }
+    let code = line
+        .strip_prefix("// expect ")
         .map(str::trim)
         .filter(|code| code.starts_with('E'))
-        .unwrap_or_else(|| panic!("{name}: first line must be `// expect E0xxx`"))
-        .to_string()
+        .unwrap_or_else(|| panic!("{name}: first line must be `// expect E0xxx` or `// expect-run E0xxx`"));
+    ("check", code.to_string())
 }
 
 #[test]
@@ -42,14 +47,14 @@ fn every_wrong_program_fails_with_its_declared_code() {
     for path in files {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let source = std::fs::read_to_string(&path).expect("wrong program reads");
-        let want = expected_code(&source, &name);
+        let (command, want) = expected(&source, &name);
 
         let out = Command::new(cli)
-            .arg("check")
+            .arg(command)
             .arg(&path)
             .current_dir(&root)
             .output()
-            .expect("galva check runs");
+            .expect("galva runs");
 
         assert!(
             !out.status.success(),

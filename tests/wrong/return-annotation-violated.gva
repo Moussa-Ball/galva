@@ -1,0 +1,3 @@
+// expect E0113
+fn f() -> i64 = "nope"
+y = f()

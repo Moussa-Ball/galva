@@ -1620,7 +1620,24 @@ impl Checker {
                     None => Ty::Tensor(vec![]),
                 }
             }
-            "tensor" => Ty::Tensor(vec![]),
+            "tensor" => {
+                // `tensor(data, axes: [rows, cols])` declares its axes by name —
+                // tracking them is what makes `over:` mean anything for tensor
+                // literals. Without the argument nothing is known, and empty
+                // stays honest: reductions treat empty as unknown, never a
+                // false positive.
+                match named
+                    .iter()
+                    .find(|(n, _)| *n == "axes")
+                    .and_then(|(_, v)| shape_literal(v, &self.scopes))
+                {
+                    Some(axes) => {
+                        self.check_duplicate_axes(&axes, span);
+                        Ty::Tensor(axes)
+                    }
+                    None => Ty::Tensor(vec![]),
+                }
+            }
             "causalMask" => Ty::Tensor(vec![
                 Axis {
                     name: Some("tokens".into()),
@@ -1640,6 +1657,11 @@ impl Checker {
                 let base = receiver.or_else(|| positional.first().cloned());
                 match base {
                     Some(Ty::Tensor(axes)) => {
+                        if axes.is_empty() {
+                            // Empty means the shape is unknown — the same law as
+                            // in `dot`: no axis can be proven missing, so silence.
+                            return Ty::Tensor(vec![]);
+                        }
                         let over = over_axes(named);
                         match over {
                             Some(names) => {

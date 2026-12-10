@@ -120,6 +120,25 @@ Annotations are compile-time only: neither engine checks anything again at run t
 
 As the type checker and the learning-aware debugger land, the same voice explains shape mismatches, unit errors (`20ms + 5mV` is a compile error), NaN origins and gradient pathologies — always in plain sentences, always with the fix next to the problem.
 
+## E0001 — a character Galva does not know
+
+**Status: Available** in `galva check`.
+
+The very first thing the lexer does is read characters. When one cannot start any Galva token — an operator from another language, a stray symbol — it is reported exactly where it sits:
+
+```galva
+x = 1
+~
+```
+
+```text
+error[E0001]: unexpected character `~`
+  --> unexpected-character.gva:3:1
+    |
+  3 | ~
+    | ^
+```
+
 ## E0002 — text that never closes
 
 **Status: Available** in `galva check`.
@@ -136,6 +155,60 @@ error[E0002]: this text is never closed
     |
   2 | x = "the string never closes
     |     ^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+## E0003 — a comment that never closes
+
+**Status: Available** in `galva check`.
+
+`//` ends at the line, but `/* … */` must be closed. If the file ends first, the error points at the whole unclosed span:
+
+```galva
+x = 1 /* this comment never closes
+```
+
+```text
+error[E0003]: this comment is never closed
+  --> unclosed-comment.gva:2:7
+    |
+  2 | x = 1 /* this comment never closes
+    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+```
+
+## E0004 — C operators out of habit
+
+**Status: Available** in `galva check**.
+
+`!`, `&` and `|` are muscle memory from C-family languages. Galva uses words — `not`, `and`, `or` — and the lexer says so instead of just failing:
+
+```galva
+x = !true
+```
+
+```text
+error[E0004]: unexpected `!` — in Galva, write `not` instead
+  --> c-bang-operator.gva:2:5
+    |
+  2 | x = !true
+    |     ^
+```
+
+## E0010 — `export` and annotations belong to declarations
+
+**Status: Available** in `galva check`.
+
+`export` marks a declaration visible outside its module, and annotations declare types. Both only make sense on a declaration (`fn`, `const`, a module binding) — put them anywhere else and the parser says why:
+
+```galva
+export x = 1
+```
+
+```text
+error[E0010]: `export` and annotations only apply to declarations
+  --> export-non-declaration.gva:2:8
+    |
+  2 | export x = 1
+    |        ^
 ```
 
 ## E0011 — the shape of a line
@@ -262,4 +335,23 @@ error[E0203]: two axes named `dim` — in Galva the name is the axis, so a dupli
 ```
 
 Every program above lives in `tests/wrong/`, where the test suite pins each diagnostic end to end — so what you just read is what the compiler actually prints.
+
+## E0300 — errors that can only appear at run time
+
+**Status: Available** in `galva run`.
+
+The checker's law is *never a false positive*: when a shape or value is genuinely unknown until execution, it stays silent at `galva check`. The price of that honesty is that a few errors can only be caught by running — and they arrive with the same shape as every other diagnostic:
+
+```galva
+x = 1 / 0
+print(x)
+```
+
+```text
+error[E0300]: division by zero — the right side is 0
+  --> division-by-zero.gva:2:5
+    |
+  2 | x = 1 / 0
+    |     ^^^^^
+```
 

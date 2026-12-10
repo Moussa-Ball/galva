@@ -1,0 +1,2 @@
+// expect E0003
+x = 1 /* this comment never closes

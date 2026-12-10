@@ -6,6 +6,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed — a false positive in the checker, found by the catalogue work
+
+- `tensor(data, axes: [rows, cols])` was typed as a zero-axis tensor, so
+  `mean(grid, over: rows)` was rejected as "no `rows` axis" on a program that
+  runs perfectly — a violation of the checker's law (never a false positive).
+  The checker now reads the `axes:` argument of `tensor(...)` and tracks the
+  declared axes (with sizes when they are compile-time constants), so a wrong
+  axis *is* caught for tensor literals — the academy's promise made true —
+  and reductions over unknown shapes stay silent, matching `dot`.
+  `examples/academy/11-axes-are-names.gva` was the reproducer; all Academy
+  examples are now pinned in `runnable_examples_check_clean` so the hole
+  cannot reopen.
+
 ### Added — the wrong-program catalogue (M2 exit, first tranche)
 
 - `tests/wrong/`: twelve real programs that must each be rejected by
