@@ -224,9 +224,12 @@ y = conv2d(x, w, over: chan, padding: same)
   window travelling along the input's `height`. This is the one principled exception to
   the same-name-same-size rule — one direction seen at two scales, and the operation is
   the travel between them. The output keeps the axis name with its new size.
-- Output size along a sliding axis: `floor((input + 2·padding − window) / stride) + 1`.
-  `stride` (default 1) and `padding` (default 0) are integers applied to every sliding
-  axis; `padding: same` makes output size equal input size (stride 1, odd windows only).
+- Output size along a sliding axis: `floor((input + padding_before + padding_after − window) / stride) + 1`.
+  `stride` (default 1) is an integer applied to every sliding axis. `padding` is a count
+  of zero-valued positions added on both sides of every sliding axis (`padding: 2`),
+  or a positional literal: `valid` — no padding, the default — or `same`, which pads
+  asymmetrically per axis so the output length is exactly `ceil(input / stride)`, for
+  every window size and stride.
 - Leading axes the kernel does not mention (`batch`) pass through as batch dimensions.
   A kernel axis that is neither `over` nor a sliding pair is an error in plain words.
 - `maxPool2d(x, window: 2)` / `avgPool2d` slide the same way without a kernel: positions

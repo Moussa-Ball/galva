@@ -256,12 +256,27 @@ impl Interpreter {
                 };
                 let over = over_axis(arg_exprs, span)?;
                 let stride = named_int(args, "stride").unwrap_or(1) as usize;
-                // `padding:` is a positional literal like an axis name — read the syntax.
+                // `padding:` is a positional literal like an axis name — read
+                // the syntax: the word `valid` or `same`, or an integer count
+                // of zero positions added on both sides (SPEC §6.4).
                 let mut same = false;
+                let mut count = 0usize;
                 for arg in arg_exprs {
                     if let Some(n) = &arg.name
                         && n.name == "padding"
                     {
+                        if let galva_syntax::ast::ExprKind::Int(text) = &arg.value.kind {
+                            match text.parse::<usize>() {
+                                Ok(v) => count = v,
+                                Err(_) => {
+                                    return Err(RuntimeError::new(
+                                        arg.value.span,
+                                        "padding is a count of positions — a positive whole number",
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
                         match Self::axis_name_of(&arg.value, arg.value.span)?.as_str() {
                             "valid" => {}
                             "same" => same = true,
@@ -269,7 +284,7 @@ impl Interpreter {
                                 return Err(RuntimeError::new(
                                     arg.value.span,
                                     format!(
-                                        "`padding:` is `valid` or `same` — `{other}` is neither"
+                                        "`padding:` is `valid`, `same` or a count like `padding: 2` — `{other}` is none of those"
                                     ),
                                 ));
                             }
@@ -294,7 +309,7 @@ impl Interpreter {
                             let total = need.saturating_sub(n);
                             pads.push((total / 2, total - total / 2));
                         } else {
-                            pads.push((0, 0));
+                            pads.push((count, count));
                         }
                     }
                 }

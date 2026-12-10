@@ -46,13 +46,17 @@ y = conv2d(x, w, over: chan, padding: same)
   documented exception to the same-name-same-size rule: it is not two axes
   that happen to disagree, it is one direction seen at two scales, and the
   operation *is* the travel from one to the other.
-- Output size along a sliding axis: `floor((input + 2·padding − window) / stride) + 1`.
+- Output size along a sliding axis: `floor((input + padding_before + padding_after − window) / stride) + 1`.
   `stride` is an integer (default 1) applied to every sliding axis.
-  `padding` is an integer count of zero-valued positions added on both sides of
-  every sliding axis, or the word `same` — output size equals input size
-  (valid for stride 1 and odd window sizes; anything else is an error in plain
-  words). No dilation, no per-axis stride in the first version — the spec says
-  so, and the error messages say so too, rather than silently ignoring them.
+  `padding` is an integer count of zero-valued positions added on both sides
+  of every sliding axis, or a positional literal — `valid` (no padding, the
+  default) or `same`, which pads **asymmetrically** per axis (the extra cell
+  goes after) so the output length is exactly `ceil(input / stride)` for every
+  window size and stride. The first draft of this ADR restricted `same` to
+  stride-1 odd windows because symmetric padding cannot represent the general
+  case; the implementation pads asymmetrically instead, which is strictly
+  more useful and matches TensorFlow's `SAME`. No dilation, no per-axis stride
+  in the first version — they are errors in plain words, not silent no-ops.
 - Any kernel axis that is neither `over` nor a sliding pair with the input is
   an error in plain words — no guessing what a window slides over. A spatial
   input axis the kernel does not mention is passed through as a batch axis —
@@ -73,9 +77,11 @@ comparison rule: the argmax inside max-pooling is a choice.
 
 - SPEC §6 gains a convolution subsection stating exactly this; the examples in
   it are real and checked by the suite.
-- The checker's `conv1d`/`conv2d` typing stops being "unknown shape": sliding
-  output sizes are computable statically whenever input, window, stride and
-  padding are known — one more thing caught before running.
+- The checker's `conv1d`/`conv2d` typing is meant to stop being "unknown
+  shape": sliding output sizes are computable statically whenever input,
+  window, stride and padding are known. The first implemented slice kept the
+  unknown-shape typing — silence, never a false positive — so this consequence
+  is deferred to the checker slice that follows, honestly.
 - Vision examples (`learn-mnist` with convolutions, then M10) become writable.
 - Deferred, honestly: dilation, per-axis stride/padding, groups, transposed
   convolutions, `padding: same` for even windows. Each is an additive slice

@@ -28,6 +28,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   compiler subset (`galva build`) does not compile them yet, and the checker
   types their output shape as unknown rather than computing it; both are
   follow-ups the ADR already sequences.
+- `padding: <count>` — symmetric zero-padding by integer positions, as
+  SPEC §6.4 always said — joins `valid` and `same`. A compliance audit
+  after the first push found the documents and the code telling two
+  stories on padding (rule 9): the spec's `same` formula is now the one
+  truth, implemented generally through asymmetric padding, and ADR 0010
+  says so in its own text.
 
 
 ### Fixed — a false positive in the checker, found by the catalogue work

@@ -842,8 +842,7 @@ pub fn conv(
                 if let Some(existing) = out_pos {
                     return err(format!(
                         "the kernel has two axes the input does not share — `{}` is the output axis, so what is `{}`? Every kernel axis must be the contraction, a sliding pair, or the output",
-                        w.axes[existing].name,
-                        axis.name
+                        w.axes[existing].name, axis.name
                     ));
                 }
                 out_pos = Some(wi);
