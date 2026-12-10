@@ -38,3 +38,24 @@ k, v = k.rename(tokens, keys), v.rename(tokens, keys)
 ```
 
 Le coût est une ligne honnête ; la récompense est que chaque incohérence ultérieure est interceptée avant l’exécution.
+
+## Les convolutions glissent par nom
+
+**Disponible** — une convolution, c’est la même idée en mouvement : les axes de la fenêtre du noyau partagent les noms des axes spatiaux de l’entrée qu’ils parcourent, `over:` nomme l’axe de canaux contracté, et le seul axe du noyau que l’entrée n’a pas devient les canaux de sortie :
+
+```galva
+chan = 3
+width = 32
+out = 16
+image = randn([chan, width])
+filt  = weights([out, chan, width: 5])
+y = conv1d(image, filt, over: chan)
+```
+
+L’axe `width` du noyau fait 5 de large alors que celui de l’entrée fait 32 — même nom, tailles différentes, donc la fenêtre *glisse* le long de `width`. La sortie garde les noms d’axes spatiaux de l’entrée avec leurs tailles calculées, si bien que tout ce qui suit se compose sans réapprendre la forme. `stride:` fait avancer la fenêtre par pas, et `padding: same` ajoute du remplissage (asymétrique si nécessaire) pour que la longueur de sortie soit `ceil(n / stride)` :
+
+```galva
+y = conv2d(image, filt, over: chan, stride: 2, padding: same)
+```
+
+`conv1d` comme `conv2d` sont différentiables — `loss.backward()` les traverse, comme `examples/learn-conv.gva` le montre de bout en bout. Ils s’exécutent dans l’interpréteur aujourd’hui ; la compilation native des convolutions arrive avec les travaux du compilateur de M5.

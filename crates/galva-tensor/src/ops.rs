@@ -12,7 +12,7 @@
 
 use std::rc::Rc;
 
-use crate::{Axis, Op, Result, Tensor, arrange, err, produced, strides_of};
+use crate::{Axis, Op, Result, Tensor, TensorError, arrange, err, produced, strides_of};
 
 // ---- elementwise binary with named broadcasting ----
 
@@ -781,4 +781,191 @@ pub fn causal_mask(tokens: usize, keys: usize) -> Rc<Tensor> {
 fn scalar_matmul() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("GALVA_SCALAR_MATMUL").is_ok())
+}
+
+// ---- convolution: sliding contraction over named axes (ADR 0010) ----
+
+/// Sliding contraction: `w`'s window axes share the names of the spatial axes
+/// of `x` they travel along; `over` is contracted completely; leading axes of
+/// `x` the kernel never mentions pass through as batch. Rank-generic — conv1d
+/// and conv2d are the same motion with one or two sliding pairs.
+pub fn conv(
+    x: &Rc<Tensor>,
+    w: &Rc<Tensor>,
+    over: &str,
+    stride: usize,
+    pads: &[(usize, usize)],
+) -> Result<Rc<Tensor>> {
+    // `pads` pairs (before, after) in the order the sliding axes appear in the
+    // kernel — asymmetric padding is what `padding: same` needs for even
+    // kernels and mixed window shapes (ADR 0010).
+    if stride == 0 {
+        return err("convolution stride cannot be zero");
+    }
+    let xc = x
+        .axis_index(over)
+        .ok_or_else(|| TensorError(format!("the input has no `{over}` axis to contract")))?;
+    let wc = w
+        .axis_index(over)
+        .ok_or_else(|| TensorError(format!("the kernel has no `{over}` axis to contract")))?;
+    if x.axes[xc].size != w.axes[wc].size {
+        return err(format!(
+            "these shapes don't fit together: axis `{over}` is {} on one side and {} on the other",
+            x.axes[xc].size, w.axes[wc].size
+        ));
+    }
+
+    // Kernel axes: `over` contracts, axes the input shares slide, exactly one
+    // axis foreign to the input is the output-channel axis.
+    let mut slide: Vec<(usize, usize)> = Vec::new(); // (w axis pos, x axis pos)
+    let mut out_pos: Option<usize> = None;
+    for (wi, axis) in w.axes.iter().enumerate() {
+        if wi == wc {
+            continue;
+        }
+        match x.axis_index(&axis.name) {
+            Some(xi) => {
+                let slide_i = slide.len();
+                let (before, after) = pads.get(slide_i).copied().unwrap_or((0, 0));
+                if axis.size > x.axes[xi].size + before + after {
+                    return err(format!(
+                        "the kernel window `{}` is {} wide but the input axis is only {} (+ {} padding)",
+                        axis.name,
+                        axis.size,
+                        x.axes[xi].size,
+                        before + after
+                    ));
+                }
+                slide.push((wi, xi));
+            }
+            None => {
+                if let Some(existing) = out_pos {
+                    return err(format!(
+                        "the kernel has two axes the input does not share — `{}` is the output axis, so what is `{}`? Every kernel axis must be the contraction, a sliding pair, or the output",
+                        w.axes[existing].name,
+                        axis.name
+                    ));
+                }
+                out_pos = Some(wi);
+            }
+        }
+    }
+    let out_wpos = out_pos.ok_or_else(|| {
+        TensorError("the kernel brings no new axis — one axis must be the output channels".into())
+    })?;
+    if slide.is_empty() {
+        return err(
+            "nothing slides — a convolution needs the kernel window axes to share the input spatial axes' names",
+        );
+    }
+    for (_, xi) in &slide {
+        if *xi == xc {
+            return err(format!(
+                "`{over}` cannot be both the contraction and a sliding axis"
+            ));
+        }
+    }
+
+    // Batch axes: input axes that are neither the contraction nor sliding.
+    let batch_xpos: Vec<usize> = (0..x.axes.len())
+        .filter(|xi| *xi != xc && !slide.iter().any(|(_, s)| s == xi))
+        .collect();
+
+    // Output sizes along sliding axes — spec §6.4: floor((n + 2p − k) / s) + 1.
+    let pad_of = |i: usize| pads.get(i).copied().unwrap_or((0, 0));
+    let out_sizes: Vec<usize> = slide
+        .iter()
+        .enumerate()
+        .map(|(i, (wi, xi))| {
+            let (before, after) = pad_of(i);
+            (x.axes[*xi].size + before + after - w.axes[*wi].size) / stride + 1
+        })
+        .collect();
+
+    let x_strides = strides_of(&x.axes);
+    let w_strides = strides_of(&w.axes);
+
+    let mut out_axes: Vec<Axis> = batch_xpos.iter().map(|xi| x.axes[*xi].clone()).collect();
+    out_axes.push(w.axes[out_wpos].clone());
+    for ((wi, xi), size) in slide.iter().zip(&out_sizes) {
+        let _ = wi;
+        out_axes.push(Axis::new(x.axes[*xi].name.clone(), *size));
+    }
+
+    let n_batch: usize = batch_xpos.iter().map(|xi| x.axes[*xi].size).product();
+    let n_out = w.axes[out_wpos].size;
+    let n_chan = x.axes[xc].size;
+    let n_spatial: usize = out_sizes.iter().product();
+    let win_sizes: Vec<usize> = slide.iter().map(|(wi, _)| w.axes[*wi].size).collect();
+    let n_win: usize = win_sizes.iter().product();
+
+    let mut data = vec![0.0f32; n_batch * n_out * n_spatial];
+    for b in 0..n_batch {
+        // Decompose the batch counter into input batch positions.
+        let mut b_pos = vec![0usize; batch_xpos.len()];
+        let mut rem = b;
+        for i in (0..batch_xpos.len()).rev() {
+            let sz = x.axes[batch_xpos[i]].size;
+            b_pos[i] = rem % sz;
+            rem /= sz;
+        }
+        let x_batch_offset: usize = batch_xpos
+            .iter()
+            .zip(&b_pos)
+            .map(|(xi, p)| p * x_strides[*xi])
+            .sum();
+
+        for oc in 0..n_out {
+            let w_out_offset = oc * w_strides[out_wpos];
+            for sp in 0..n_spatial {
+                // Decompose the spatial output position per sliding axis.
+                let mut spos = vec![0usize; slide.len()];
+                let mut rem = sp;
+                for i in (0..slide.len()).rev() {
+                    spos[i] = rem % out_sizes[i];
+                    rem /= out_sizes[i];
+                }
+                let mut acc = 0.0f32;
+                for c in 0..n_chan {
+                    let x_c = x_batch_offset + c * x_strides[xc];
+                    let w_c = w_out_offset + c * w_strides[wc];
+                    for k in 0..n_win {
+                        // Window multi-index → input positions; out-of-range is
+                        // zero padding and contributes nothing.
+                        let mut krem = k;
+                        let mut x_off = x_c;
+                        let mut w_off = w_c;
+                        let mut inside = true;
+                        for i in (0..slide.len()).rev() {
+                            let ki = krem % win_sizes[i];
+                            krem /= win_sizes[i];
+                            let pos = spos[i] * stride + ki;
+                            let (before, _) = pad_of(i);
+                            if pos < before || pos >= before + x.axes[slide[i].1].size {
+                                inside = false;
+                                break;
+                            }
+                            x_off += (pos - before) * x_strides[slide[i].1];
+                            w_off += ki * w_strides[slide[i].0];
+                        }
+                        if inside {
+                            acc += x.data[x_off] * w.data[w_off];
+                        }
+                    }
+                }
+                data[(b * n_out + oc) * n_spatial + sp] = acc;
+            }
+        }
+    }
+
+    Ok(produced(
+        Op::Conv {
+            over: over.to_string(),
+            stride,
+            pads: pads.to_vec(),
+        },
+        vec![x.clone(), w.clone()],
+        out_axes,
+        data,
+    ))
 }

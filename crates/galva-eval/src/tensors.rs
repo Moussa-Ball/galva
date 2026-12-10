@@ -238,6 +238,70 @@ impl Interpreter {
                 }
                 Ok(Some(Value::Tensor(t_ops::iota(axes[0].clone()))))
             }
+            "conv1d" | "conv2d" => {
+                // conv1d(x, w, over: chan, stride: 1, padding: valid) — ADR 0010.
+                // The kernel's spatial axes share the input spatial axes' names;
+                // `over:` contracts, the one foreign kernel axis is the output.
+                if args.len() < 2 {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!("`{name}` needs an input and a kernel"),
+                    ));
+                }
+                let (Value::Tensor(x), Value::Tensor(w)) = (&args[0].1, &args[1].1) else {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!("`{name}` needs two tensors — the input and the kernel"),
+                    ));
+                };
+                let over = over_axis(arg_exprs, span)?;
+                let stride = named_int(args, "stride").unwrap_or(1) as usize;
+                // `padding:` is a positional literal like an axis name — read the syntax.
+                let mut same = false;
+                for arg in arg_exprs {
+                    if let Some(n) = &arg.name
+                        && n.name == "padding"
+                    {
+                        match Self::axis_name_of(&arg.value, arg.value.span)?.as_str() {
+                            "valid" => {}
+                            "same" => same = true,
+                            other => {
+                                return Err(RuntimeError::new(
+                                    arg.value.span,
+                                    format!(
+                                        "`padding:` is `valid` or `same` — `{other}` is neither"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+                // `same` pads so each output length is ceil(n / stride): total
+                // padding (ceil(n/s) − 1)·s + k − n per axis, split with the
+                // extra cell after — asymmetric, as the spec's formula needs.
+                let s = stride.max(1);
+                let mut pads: Vec<(usize, usize)> = Vec::new();
+                for axis in &w.axes {
+                    if axis.name == over {
+                        continue;
+                    }
+                    if let Some(xi) = x.axis_index(&axis.name) {
+                        if same {
+                            let n = x.axes[xi].size;
+                            let k = axis.size;
+                            let out_len = n.div_ceil(s);
+                            let need = (out_len - 1) * s + k;
+                            let total = need.saturating_sub(n);
+                            pads.push((total / 2, total - total / 2));
+                        } else {
+                            pads.push((0, 0));
+                        }
+                    }
+                }
+                let out =
+                    t_ops::conv(x, w, &over, s, &pads).map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
             "causalMask" => {
                 let size = match args.first() {
                     Some((_, Value::Int(i))) => *i as usize,

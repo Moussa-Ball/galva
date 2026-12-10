@@ -504,6 +504,8 @@ impl Interpreter {
             "argmax",
             "iota",
             "causalMask",
+            "conv1d",
+            "conv2d",
             "charTokens",
             "detokenize",
         ] {
@@ -1512,6 +1514,8 @@ impl Interpreter {
                     | "argmax"
                     | "iota"
                     | "causalMask"
+                    | "conv1d"
+                    | "conv2d"
             )
         {
             let mut evaluated = Vec::new();
@@ -1524,11 +1528,10 @@ impl Interpreter {
                 ) && index == 0
                     && arg.name.is_none()
                     && matches!(arg.value.kind, ExprKind::List(_));
-                let is_axis_position = arg
-                    .name
-                    .as_ref()
-                    .is_some_and(|n| n.name == "over" || n.name == "axes")
-                    || is_shape_position;
+                let is_axis_position =
+                    arg.name.as_ref().is_some_and(|n| {
+                        n.name == "over" || n.name == "axes" || n.name == "padding"
+                    }) || is_shape_position;
                 if is_axis_position {
                     evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
                     continue;
@@ -1544,7 +1547,11 @@ impl Interpreter {
         let mut evaluated = Vec::new();
         for arg in args {
             // `over:` is always an axis position (SPEC §6.1) — never evaluated.
-            if arg.name.as_ref().is_some_and(|n| n.name == "over") {
+            if arg
+                .name
+                .as_ref()
+                .is_some_and(|n| n.name == "over" || n.name == "padding")
+            {
                 evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), Value::None));
                 continue;
             }

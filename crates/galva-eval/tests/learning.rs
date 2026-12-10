@@ -56,3 +56,81 @@ fn a_network_learns_xor() {
         "XOR should be essentially solved, loss is {after}"
     );
 }
+
+/// The convolution slice of M4: examples/learn-conv.gva must train — the loss
+/// falls and the kernel moves, through conv1d's forward and backward in the
+/// language itself (gradcheck covers the numbers; this covers the wiring).
+const CONV_PROGRAM: &str = include_str!("../../../examples/learn-conv.gva");
+
+#[test]
+fn a_convolution_learns() {
+    let parsed = parse_str(CONV_PROGRAM);
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "the example must parse: {:?}",
+        parsed
+            .diagnostics
+            .items
+            .iter()
+            .map(|d| d.headline())
+            .collect::<Vec<_>>()
+    );
+    let mut interp = Interpreter::new();
+    interp
+        .run(&parsed.program)
+        .unwrap_or_else(|e| panic!("the example must run to the end: {}", e.message));
+
+    let before = interp
+        .output
+        .iter()
+        .find(|l| l.starts_with("loss at start"))
+        .map(|l| loss_of(l))
+        .expect("the example prints the starting loss");
+    let after = interp
+        .output
+        .iter()
+        .find(|l| l.starts_with("loss at end"))
+        .map(|l| loss_of(l))
+        .expect("the example prints the final loss");
+    assert!(
+        after < before * 0.01,
+        "the convolution must learn: start {before}, end {after}"
+    );
+}
+
+#[test]
+fn conv_forward_and_padding_are_exact() {
+    // Hand-computed convolutions through the language: valid, same (asymmetric
+    // padding included) and strided — the numbers, not just the plumbing.
+    let program = r#"
+chan = 1
+out = 1
+height = 3
+width = 3
+img = tensor([1, 2, 3, 4, 5, 6, 7, 8, 9], axes: [chan, height, width])
+k = tensor([1, 0, 0, 1], axes: [out, chan, height: 2, width: 2])
+y = conv2d(img, k, over: chan)
+print(y)
+y2 = conv2d(img, k, over: chan, padding: same)
+print(y2.shape)
+widthw = 5
+x = tensor([1, 2, 3, 4, 5], axes: [chan, widthw])
+kw = tensor([1, 0, -1], axes: [out, chan, widthw: 3])
+print(conv1d(x, kw, over: chan))
+"#;
+    let parsed = parse_str(program);
+    assert!(!parsed.diagnostics.has_errors());
+    let mut interp = Interpreter::new();
+    interp
+        .run(&parsed.program)
+        .unwrap_or_else(|e| panic!("the program runs: {}", e.message));
+    let expected = [
+        "tensor(out 1 × height 2 × width 2) [6.000, 8.000, 12.000, 14.000]",
+        "out 1 × height 3 × width 3",
+        "tensor(out 1 × widthw 3) [-2.000, -2.000, -2.000]",
+    ];
+    assert_eq!(
+        interp.output,
+        expected.iter().map(|s| s.to_string()).collect::<Vec<_>>()
+    );
+}

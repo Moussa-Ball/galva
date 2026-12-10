@@ -6,6 +6,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — convolutions, first slice of the M4 completion
+
+- `conv1d` and `conv2d` in the interpreter, designed in ADR 0010 and specified
+  in SPEC §6.4: the kernel window axes share the names of the input spatial
+  axes they slide along, `over:` contracts the channel axis, the one foreign
+  kernel axis becomes the output channels. Output spatial axes keep the
+  input's names with computed sizes, so downstream code composes. `stride:`
+  steps the window; `padding: valid` (default) or `padding: same` — a
+  positional literal like an axis name — pads asymmetrically per axis so the
+  output length is exactly `ceil(n / stride)`, even for even-sized and mixed
+  kernels. Forward and backward are one rank-generic operation in
+  `galva-tensor`, gradcheck-verified against finite differences on both the
+  input and the kernel, strides and padding included.
+- `examples/learn-conv.gva`: a convolution learned from data — the kernel
+  starts random, `loss.backward()` flows through `conv1d`, and the loss falls
+  39.5 → 0.02. Pinned in `galva-eval`'s learning tests along with
+  hand-computed forward, `same`-padding and stride cases.
+- Docs EN + FR: the named-axes page grows a convolutions section.
+  Honest scope: convolutions run in the interpreter today — the native
+  compiler subset (`galva build`) does not compile them yet, and the checker
+  types their output shape as unknown rather than computing it; both are
+  follow-ups the ADR already sequences.
+
+
 ### Fixed — a false positive in the checker, found by the catalogue work
 
 - `tensor(data, axes: [rows, cols])` was typed as a zero-axis tensor, so

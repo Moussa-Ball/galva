@@ -1,0 +1,33 @@
+// A convolution learned from data: the filt starts random and becomes
+// the edge detector that maps a rising ramp to a constant signal —
+// forward, backward and gradient descent on conv1d, no other machinery.
+// Run with: cargo run --release -p galva-cli -- run examples/learn-conv.gva
+
+chan = 1
+out = 1
+width = 8
+
+// A rising ramp — the perfect edge detector [0.5, 0, -0.5] would map it
+// to a constant; here the target is simply what [-1, 2, -1] produces.
+ramp = tensor([1, 2, 3, 4, 5, 6, 7, 8], axes: [chan, width])
+teacher = tensor([-1, 2, -1], axes: [out, chan, width: 3])
+target = conv1d(ramp, teacher, over: chan)
+
+filt = randn([out, chan, width: 3], seed: 7) * 0.1
+firstLoss = 0.0
+for step in 1..400 {
+  pred = conv1d(ramp, filt, over: chan)
+  err = pred - target
+  loss = sum(err * err, over: [out, width])
+  if step == 1 {
+    firstLoss = loss.item()
+  }
+  loss.backward()
+  filt = filt.descend(0.001)
+}
+pred = conv1d(ramp, filt, over: chan)
+err = pred - target
+finalLoss = sum(err * err, over: [out, width])
+print("loss at start: {firstLoss}")
+print("loss at end: {finalLoss.item()}")
+print("filt: {filt}")

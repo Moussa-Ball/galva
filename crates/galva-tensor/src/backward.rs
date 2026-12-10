@@ -347,6 +347,128 @@ fn backward_node(
             let leaf = Tensor::from_data(input.axes.clone(), data)?;
             Ok(vec![Some(leaf)])
         }
+        Op::Conv { over, stride, pads } => {
+            // Mirror of the forward motion: grad_x scatters the output gradient
+            // back through every window position that read it; grad_w correlates
+            // the output gradient with the input. Same axis classification as
+            // the forward — verified against finite differences in gradcheck.
+            let x = &inputs[0];
+            let w = &inputs[1];
+            let xc = x.axis_index(over).unwrap();
+            let wc = w.axis_index(over).unwrap();
+            let mut slide: Vec<(usize, usize)> = Vec::new();
+            let mut out_wpos = 0usize;
+            for (wi, axis) in w.axes.iter().enumerate() {
+                if wi == wc {
+                    continue;
+                }
+                match x.axis_index(&axis.name) {
+                    Some(xi) => slide.push((wi, xi)),
+                    None => out_wpos = wi,
+                }
+            }
+            let batch_xpos: Vec<usize> = (0..x.axes.len())
+                .filter(|xi| *xi != xc && !slide.iter().any(|(_, s)| s == xi))
+                .collect();
+            let x_strides = crate::strides_of(&x.axes);
+            let w_strides = crate::strides_of(&w.axes);
+            let go_strides = crate::strides_of(&grad_out.axes);
+
+            let pad_of = |i: usize| pads.get(i).copied().unwrap_or((0, 0));
+            let out_sizes: Vec<usize> = slide
+                .iter()
+                .enumerate()
+                .map(|(i, (wi, xi))| {
+                    let (before, after) = pad_of(i);
+                    (x.axes[*xi].size + before + after - w.axes[*wi].size) / stride + 1
+                })
+                .collect();
+            // grad_out layout: [batch..., out, spatial...] in input batch order.
+            let batch_axis_count = batch_xpos.len();
+            let out_axis_count = out_sizes.len();
+            let n_batch: usize = batch_xpos.iter().map(|xi| x.axes[*xi].size).product();
+            let n_out = w.axes[out_wpos].size;
+            let n_chan = x.axes[xc].size;
+            let n_spatial: usize = out_sizes.iter().product();
+            let win_sizes: Vec<usize> = slide.iter().map(|(wi, _)| w.axes[*wi].size).collect();
+            let n_win: usize = win_sizes.iter().product();
+
+            let mut gx = vec![0.0f32; x.data.len()];
+            let mut gw = vec![0.0f32; w.data.len()];
+
+            for b in 0..n_batch {
+                let mut b_pos = vec![0usize; batch_axis_count];
+                let mut rem = b;
+                for i in (0..batch_axis_count).rev() {
+                    let sz = x.axes[batch_xpos[i]].size;
+                    b_pos[i] = rem % sz;
+                    rem /= sz;
+                }
+                let x_batch_offset: usize = batch_xpos
+                    .iter()
+                    .zip(&b_pos)
+                    .map(|(xi, p)| p * x_strides[*xi])
+                    .sum();
+                // grad_out batch strides live in its own layout — batch axes lead.
+                let go_batch_offset: usize = {
+                    let mut off = 0usize;
+                    let mut rem2 = b;
+                    for i in (0..batch_axis_count).rev() {
+                        let sz = x.axes[batch_xpos[i]].size;
+                        off += (rem2 % sz) * go_strides[i];
+                        rem2 /= sz;
+                    }
+                    off
+                };
+
+                for oc in 0..n_out {
+                    let w_out_offset = oc * w_strides[out_wpos];
+                    let go_out_offset = go_batch_offset + oc * go_strides[batch_axis_count];
+                    for sp in 0..n_spatial {
+                        let mut spos = vec![0usize; out_axis_count];
+                        let mut rem = sp;
+                        for i in (0..out_axis_count).rev() {
+                            spos[i] = rem % out_sizes[i];
+                            rem /= out_sizes[i];
+                        }
+                        let g = grad_out.data[go_out_offset + sp];
+                        if g == 0.0 {
+                            continue;
+                        }
+                        for c in 0..n_chan {
+                            let x_c = x_batch_offset + c * x_strides[xc];
+                            let w_c = w_out_offset + c * w_strides[wc];
+                            for k in 0..n_win {
+                                let mut krem = k;
+                                let mut x_off = x_c;
+                                let mut w_off = w_c;
+                                let mut inside = true;
+                                for i in (0..slide.len()).rev() {
+                                    let ki = krem % win_sizes[i];
+                                    krem /= win_sizes[i];
+                                    let pos = spos[i] * stride + ki;
+                                    let (before, _) = pad_of(i);
+                                    if pos < before || pos >= before + x.axes[slide[i].1].size {
+                                        inside = false;
+                                        break;
+                                    }
+                                    x_off += (pos - before) * x_strides[slide[i].1];
+                                    w_off += ki * w_strides[slide[i].0];
+                                }
+                                if inside {
+                                    gx[x_off] += g * w.data[w_off];
+                                    gw[w_off] += g * x.data[x_off];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let grad_x = Tensor::from_data(x.axes.clone(), gx)?;
+            let grad_w = Tensor::from_data(w.axes.clone(), gw)?;
+            Ok(vec![Some(grad_x), Some(grad_w)])
+        }
         Op::Scalar => Ok(vec![None]),
     }
 }

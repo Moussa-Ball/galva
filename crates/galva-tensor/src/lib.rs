@@ -140,6 +140,14 @@ pub enum Op {
         start: usize,
         len: usize,
     },
+    /// Sliding contraction (ADR 0010): the kernel window axes share the names
+    /// of the spatial axes they travel. `slide` pairs each spatial axis name
+    /// with its window size; `over` is the contracted channel axis.
+    Conv {
+        over: String,
+        stride: usize,
+        pads: Vec<(usize, usize)>,
+    },
     Scalar,
 }
 
@@ -440,6 +448,7 @@ impl Op {
             Op::Gather { .. } => "gather",
             Op::Argmax { .. } => "argmax",
             Op::Narrow { .. } => "narrow",
+            Op::Conv { .. } => "conv",
             Op::Scalar => "scalar",
         }
     }

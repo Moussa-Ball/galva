@@ -1520,7 +1520,9 @@ impl Checker {
             .filter_map(|a| a.name.as_ref().map(|n| (n.name.as_str(), &a.value)))
             .collect();
         for (n, v) in &named {
-            if *n != "over" {
+            // `over:` takes axis names and `padding:` the literals `valid`/`same`
+            // — positional literals, never resolved as values (SPEC §6.4).
+            if *n != "over" && *n != "padding" {
                 self.infer(v);
             }
         }

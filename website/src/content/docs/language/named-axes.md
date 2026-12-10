@@ -38,3 +38,24 @@ k, v = k.rename(tokens, keys), v.rename(tokens, keys)
 ```
 
 The cost is one honest line; the payoff is that every later mismatch is caught before the program runs.
+
+## Convolutions slide by name
+
+**Available** — a convolution is the same idea in motion: the kernel window axes share the names of the input spatial axes they travel along, `over:` names the contracted channel axis, and the one kernel axis the input does not have is the output channels:
+
+```galva
+chan = 3
+width = 32
+out = 16
+image = randn([chan, width])
+filt  = weights([out, chan, width: 5])
+y = conv1d(image, filt, over: chan)
+```
+
+The kernel's `width` axis is 5 wide while the input's is 32 — same name, different sizes, so the window *slides* along `width`. The output keeps the input's spatial axis names with their computed sizes, so everything downstream composes without relearning the shape. `stride:` steps the window, and `padding: same` pads (asymmetrically when needed) so the output length is `ceil(n / stride)`:
+
+```galva
+y = conv2d(image, filt, over: chan, stride: 2, padding: same)
+```
+
+Both `conv1d` and `conv2d` differentiate — `loss.backward()` flows through them, as `examples/learn-conv.gva` shows end to end. They run in the interpreter today; native compilation of convolutions lands with the M5 compiler work.

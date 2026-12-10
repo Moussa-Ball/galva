@@ -494,3 +494,63 @@ fn check_attention_composite_backward() {
         );
     }
 }
+
+#[test]
+fn check_conv_backward() {
+    // conv1d and conv2d, stride and padding included — input and kernel both
+    // verified against finite differences, per AGENTS.md §6.
+    for (xshape, wshape, stride, pad, label) in [
+        (
+            vec![("batch", 2usize), ("chan", 2), ("width", 5)],
+            vec![("out", 3usize), ("chan", 2), ("width", 3)],
+            1usize,
+            0usize,
+            "conv1d valid",
+        ),
+        (
+            vec![("batch", 2usize), ("chan", 2), ("width", 5)],
+            vec![("out", 2usize), ("chan", 2), ("width", 3)],
+            2usize,
+            1usize,
+            "conv1d strided padded",
+        ),
+        (
+            vec![("batch", 1usize), ("chan", 2), ("height", 4), ("width", 4)],
+            vec![("out", 2usize), ("chan", 2), ("height", 3), ("width", 3)],
+            1usize,
+            1usize,
+            "conv2d same-ish",
+        ),
+    ] {
+        let x = randt(
+            &xshape.iter().map(|(n, s)| (*n, *s)).collect::<Vec<_>>(),
+            11,
+        );
+        let w = randt(
+            &wshape.iter().map(|(n, s)| (*n, *s)).collect::<Vec<_>>(),
+            12,
+        );
+        let spatial: Vec<String> = wshape
+            .iter()
+            .filter(|(n, _)| *n != "out" && *n != "chan")
+            .map(|(n, _)| n.to_string())
+            .collect();
+        check(
+            &[x.clone(), w.clone()],
+            move |inputs| {
+                let pads = vec![(pad, pad); 2];
+                let y = conv(&inputs[0], &inputs[1], "chan", stride, &pads).unwrap();
+                let mut all: Vec<String> = vec!["batch".into(), "out".into(), "chan".into()];
+                all.extend(spatial.iter().cloned());
+                let kept: Vec<String> = y
+                    .axes
+                    .iter()
+                    .map(|a| a.name.clone())
+                    .filter(|n| all.contains(n) || !["batch", "out", "chan"].contains(&n.as_str()))
+                    .collect();
+                sum(&y, &kept).unwrap()
+            },
+            label,
+        );
+    }
+}
