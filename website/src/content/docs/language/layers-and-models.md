@@ -57,7 +57,7 @@ The complete file — attention, experts, model — is about sixty lines and par
 
 ## The standard library layers
 
-**Available** — `galva.nn` provides ready-made layers in plain Galva, readable end to end in `std/nn.gva`. A layer is not decoration: `train` discovers trainable parameters by traversing layer members, so a weight matrix must *live in a layer* to be trained by it:
+**Available** — `galva.nn` provides ready-made layers in plain Galva, readable end to end in `std/nn.gva`. Write `use galva` bare instead and you get the whole standard library — every module, exactly as if each `use galva.<name>` line were written out. A layer is not decoration: `train` discovers trainable parameters by traversing layer members, so a weight matrix must *live in a layer* to be trained by it:
 
 ```galva
 use galva.nn

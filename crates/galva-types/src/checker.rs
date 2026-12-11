@@ -1834,7 +1834,58 @@ impl Checker {
         }
     }
 
-    fn check_use(&mut self, path: &UsePath, _span: Span) {
+    /// The std directory, walking up from the importing file — the same
+    /// walk the engines do.
+    fn std_dir(&self) -> Option<std::path::PathBuf> {
+        let mut dir = self
+            .base_dir
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        loop {
+            let candidate = dir.join("std");
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+            if !dir.pop() {
+                return None;
+            }
+        }
+    }
+
+    fn check_use(&mut self, path: &UsePath, span: Span) {
+        // `use galva` bare is the prelude (ADR 0014, SPEC §15): every
+        // top-level module of std/, in sorted order.
+        if let UsePath::Module(parts) = path
+            && parts.len() == 1
+        {
+            if parts[0].name != "galva" {
+                self.module_not_found(span, &parts[0].name, true);
+                return;
+            }
+            let Some(std) = self.std_dir() else {
+                self.error(
+                    span,
+                    Diagnostic::error("there is no standard library here")
+                        .with_code("E0115")
+                        .with_label(Label::primary(span, "prelude not found"))
+                        .why("`use galva` needs a std/ directory — the search walked up from the importing file")
+                        .fix("run galva from a project that has the standard library, or install it"),
+                );
+                return;
+            };
+            let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&std)
+                .map(|rd| {
+                    rd.filter_map(|entry| entry.ok().map(|e| e.path()))
+                        .filter(|p| p.extension().is_some_and(|ext| ext == "gva"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            files.sort();
+            for file in files {
+                self.check_module_file(file);
+            }
+            return;
+        }
         let resolved = match path {
             UsePath::File(rel, _) => {
                 let base = self
@@ -1856,15 +1907,10 @@ impl Checker {
                     .clone()
                     .unwrap_or_else(|| std::path::PathBuf::from("."));
                 loop {
-                    let candidates = if tail.is_empty() {
-                        vec![dir.join("std").join("mod.gva")]
-                    } else {
-                        vec![
-                            dir.join("std").join(format!("{tail}.gva")),
-                            dir.join("std").join(&tail).join("mod.gva"),
-                        ]
-                    };
-                    for candidate in candidates {
+                    for candidate in [
+                        dir.join("std").join(format!("{tail}.gva")),
+                        dir.join("std").join(&tail).join("mod.gva"),
+                    ] {
                         if candidate.is_file() {
                             found = Some(candidate);
                             break;
@@ -1876,10 +1922,41 @@ impl Checker {
                 }
                 match found {
                     Some(f) => f,
-                    None => return,
+                    None => {
+                        self.module_not_found(span, &tail, false);
+                        return;
+                    }
                 }
             }
         };
+        self.check_module_file(resolved);
+    }
+
+    fn module_not_found(&mut self, span: Span, name: &str, bare: bool) {
+        let (headline, fix) = if bare {
+            (
+                format!("there is no module `{name}`"),
+                "the standard library is `galva` — write `use galva.nn` for one module, or `use galva` for everything".to_string(),
+            )
+        } else {
+            (
+                format!("there is no module `{name}`"),
+                "check the spelling — the search looked for std/ modules walking up from the importing file".to_string(),
+            )
+        };
+        self.error(
+            span,
+            Diagnostic::error(headline)
+                .with_code("E0115")
+                .with_label(Label::primary(span, "unknown module"))
+                .why("module paths must resolve to a file the checker can read — see SPEC §15")
+                .fix(fix),
+        );
+    }
+
+    /// Check one module file: its exported names join the importer's scope,
+    /// private ones stay invisible — the same rule the engines enforce.
+    fn check_module_file(&mut self, resolved: std::path::PathBuf) {
         let canonical = resolved.canonicalize().unwrap_or(resolved);
         if !self.modules.insert(canonical.clone()) {
             if let Some(exports) = self.module_exports.get(&canonical).cloned() {

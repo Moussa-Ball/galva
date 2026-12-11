@@ -1,0 +1,3 @@
+// expect E0115
+use galva.nothere
+print("x")

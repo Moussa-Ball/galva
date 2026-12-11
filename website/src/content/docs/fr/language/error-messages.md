@@ -336,6 +336,29 @@ error[E0203]: two axes named `dim` — in Galva the name is the axis, so a dupli
 
 Chaque programme ci-dessus vit dans `tests/wrong/`, où la suite de tests épingle chaque diagnostic de bout en bout — ce que vous venez de lire est donc exactement ce que le compilateur affiche.
 
+## E0115 — un module qui n’existe pas
+
+**Statut : Disponible** dans `galva check`.
+
+Les chemins `use` se résolvent statiquement — un module manquant est donc une erreur de compilation, jamais du silence, jamais une surprise à l’exécution :
+
+```galva
+use galva.convolucion
+```
+
+```text
+error[E0115]: there is no module `convolucion`
+  --> typo.gva:1:1
+    |
+  1 | use galva.convolucion
+    | ^^^^^^^^^^^^^^^^^^^^^ unknown module
+    |
+ why: module paths must resolve to a file the checker can read — see SPEC §15
+ fix: check the spelling — the search looked for std/ modules walking up from the importing file
+```
+
+`use galva.nn` charge un module standard ; `use galva` nu est le prélude — toute la bibliothèque standard, chaque module, exactement comme si chaque ligne était écrite à la main.
+
 ## E0300 — les erreurs qui ne peuvent apparaître qu’à l’exécution
 
 **Statut : disponible** dans `galva run`.

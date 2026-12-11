@@ -336,6 +336,29 @@ error[E0203]: two axes named `dim` — in Galva the name is the axis, so a dupli
 
 Every program above lives in `tests/wrong/`, where the test suite pins each diagnostic end to end — so what you just read is what the compiler actually prints.
 
+## E0115 — a module that does not exist
+
+**Status: Available** in `galva check`.
+
+`use` paths resolve statically, so a missing module is a compile-time error — never silence, never a surprise at run time:
+
+```galva
+use galva.convolucion
+```
+
+```text
+error[E0115]: there is no module `convolucion`
+  --> typo.gva:1:1
+    |
+  1 | use galva.convolucion
+    | ^^^^^^^^^^^^^^^^^^^^^ unknown module
+    |
+ why: module paths must resolve to a file the checker can read — see SPEC §15
+ fix: check the spelling — the search looked for std/ modules walking up from the importing file
+```
+
+`use galva.nn` loads one standard module; `use galva` bare is the prelude — the whole standard library, every module, exactly as if each line were written out.
+
 ## E0300 — errors that can only appear at run time
 
 **Status: Available** in `galva run`.

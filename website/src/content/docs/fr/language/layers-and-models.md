@@ -59,7 +59,7 @@ Le fichier complet — attention, experts, modèle — fait environ soixante lig
 
 ## Les couches de la bibliothèque standard
 
-**Disponible** — `galva.nn` fournit des couches prêtes à l’emploi en Galva pur, lisibles de bout en bout dans `std/nn.gva`. Une couche n’est pas une décoration : `train` découvre les paramètres entraînables en traversant les membres des couches — une matrice de poids doit donc *vivre dans une couche* pour être entraînée par lui :
+**Disponible** — `galva.nn` fournit des couches prêtes à l’emploi en Galva pur, lisibles de bout en bout dans `std/nn.gva`. Écrivez `use galva` nu à la place et vous obtenez toute la bibliothèque standard — chaque module, exactement comme si chaque ligne `use galva.<nom>` était écrite à la main. Une couche n’est pas une décoration : `train` découvre les paramètres entraînables en traversant les membres des couches — une matrice de poids doit donc *vivre dans une couche* pour être entraînée par lui :
 
 ```galva
 use galva.nn

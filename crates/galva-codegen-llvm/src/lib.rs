@@ -4294,6 +4294,44 @@ impl<'ctx> Compiler<'ctx> {
     /// compiled subset — modules written in plain Galva, like the std.
     fn load_module(&mut self, path: &galva_syntax::ast::UsePath) -> Result<(), CompileError> {
         use galva_syntax::ast::UsePath;
+        // `use galva` bare is the prelude (ADR 0014, SPEC §15): every
+        // top-level module of std/, in sorted order — as if each line
+        // were written out.
+        if let UsePath::Module(parts) = path
+            && parts.len() == 1
+        {
+            if parts[0].name != "galva" {
+                return err(format!(
+                    "there is no module `{}` — the standard library is `galva` (write `use galva.nn`, or `use galva` for everything)",
+                    parts[0].name
+                ));
+            }
+            let mut dir = self.base_dir.clone();
+            let std_dir = loop {
+                let candidate = dir.join("std");
+                if candidate.is_dir() {
+                    break Some(candidate);
+                }
+                if !dir.pop() {
+                    break None;
+                }
+            };
+            let Some(std_dir) = std_dir else {
+                return err(
+                    "there is no standard library here — looked for a std/ directory walking up from the importing file",
+                );
+            };
+            let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&std_dir)
+                .map_err(|e| CompileError(format!("cannot read {}: {e}", std_dir.display())))?
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|ext| ext == "gva"))
+                .collect();
+            files.sort();
+            for file in files {
+                self.load_module_file(&file)?;
+            }
+            return Ok(());
+        }
         let resolved = match path {
             UsePath::File(rel, _) => self.base_dir.join(rel),
             UsePath::Module(parts) => {
@@ -4329,7 +4367,13 @@ impl<'ctx> Compiler<'ctx> {
                 }
             }
         };
-        let source = std::fs::read_to_string(&resolved)
+        self.load_module_file(&resolved)
+    }
+
+    /// Load one module file — exported declarations join the caller's
+    /// globals, private ones stay invisible.
+    fn load_module_file(&mut self, resolved: &std::path::Path) -> Result<(), CompileError> {
+        let source = std::fs::read_to_string(resolved)
             .map_err(|e| CompileError(format!("cannot read {}: {e}", resolved.display())))?;
         let parsed = galva_syntax::parser::parse_str(&source);
         if parsed.diagnostics.has_errors() {

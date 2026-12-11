@@ -307,6 +307,24 @@ impl Interpreter {
     /// Load a module: resolve the path, evaluate the file once in its own
     /// scope, and bring the names it marks `export` into the importer.
     /// Everything else stays private to the file (SPEC §15).
+    /// The std directory, walking up from the importing file — the same
+    /// walk module resolution does, one level up.
+    fn std_dir(&self) -> Option<std::path::PathBuf> {
+        let mut dir = self
+            .base_dir
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        loop {
+            let candidate = dir.join("std");
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+            if !dir.pop() {
+                return None;
+            }
+        }
+    }
+
     fn use_module(
         &mut self,
         path: &galva_syntax::ast::UsePath,
@@ -314,6 +332,40 @@ impl Interpreter {
         span: galva_diagnostics::Span,
     ) -> Result<(), RuntimeError> {
         use galva_syntax::ast::UsePath;
+        // `use galva` bare is the prelude (ADR 0014, SPEC §15): every
+        // top-level module of std/, in sorted order — exactly as if each
+        // line were written out, cached the same way.
+        if let UsePath::Module(parts) = path
+            && parts.len() == 1
+        {
+            if parts[0].name != "galva" {
+                return Err(RuntimeError::new(
+                    span,
+                    format!(
+                        "there is no module `{}` — the standard library is `galva` (write `use galva.nn`, or `use galva` for everything)",
+                        parts[0].name
+                    ),
+                ));
+            }
+            let Some(std) = self.std_dir() else {
+                return Err(RuntimeError::new(
+                    span,
+                    "there is no standard library here — looked for a std/ directory walking up from the importing file",
+                ));
+            };
+            let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&std)
+                .map_err(|e| {
+                    RuntimeError::new(span, format!("cannot read `{}`: {e}", std.display()))
+                })?
+                .filter_map(|entry| entry.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|ext| ext == "gva"))
+                .collect();
+            files.sort();
+            for file in files {
+                self.load_module_file(&file, env, span)?;
+            }
+            return Ok(());
+        }
         let resolved = match path {
             UsePath::File(rel, _) => {
                 let base = self
@@ -363,6 +415,18 @@ impl Interpreter {
                 }
             }
         };
+        self.load_module_file(&resolved, env, span)
+    }
+
+    /// Load one module file: evaluate once in its own scope, cache the
+    /// exports, declare them in the importer's scope.
+    fn load_module_file(
+        &mut self,
+        resolved: &std::path::Path,
+        env: &Env,
+        span: galva_diagnostics::Span,
+    ) -> Result<(), RuntimeError> {
+        let resolved = resolved.to_path_buf();
         let canonical = resolved.canonicalize().unwrap_or(resolved.clone());
         if self.loading.contains(&canonical) {
             return Err(RuntimeError::new(

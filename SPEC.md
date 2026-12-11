@@ -559,6 +559,13 @@ importing file. A module is evaluated once, in its own global scope — builtins
 visible, the importer's names are not — and only its `export`ed declarations become
 visible to the importer. Circular imports are an error in plain words.
 
+`use galva` bare is the prelude: it loads every top-level module of `std/`, in sorted
+order — exactly as if each `use galva.<name>` line were written out (ADR 0014). A new
+standard module joins the prelude automatically, and writing `use galva` together with
+`use galva.nn` is harmless because every module evaluates once. A module path that
+resolves to nothing is a compile-time error naming what was written and where the
+search walked — in the checker as in both engines, never silence.
+
 ## 16. Diagnostics
 
 Every compile error follows this shape:

@@ -5,6 +5,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — the standard library prelude (ADR 0014, SPEC §15)
+
+- `use galva` bare loads the whole standard library in one line — every
+  top-level module of `std/`, exactly as if each `use galva.<name>` were
+  written out, in the interpreter, the native compiler and the checker alike.
+- Checker diagnostic E0115 for module paths that resolve to nothing — plain
+  words, the exact line underlined, where the failure used to pass silently.
+  Catalogued end to end in `tests/wrong/unknown-module.gva`.
+
+### Fixed
+
+- Module resolution failures no longer print an empty module name
+  (`there is no module `` — looked for std/.gva`) in either engine, and the
+  checker no longer blesses programs both engines refuse.
+
 ### Milestone — M4 (standard library for networks and training) is done
 
 Every word of the scope line exists, tested and documented: `Linear` and
