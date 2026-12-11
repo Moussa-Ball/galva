@@ -71,3 +71,27 @@ export fn mseLoss(pred, target) {
   diff = pred - target
   return mean(diff * diff, over: [batch, dim])
 }
+
+// Rotary positional embedding (RoPE) — pairs of the feature axis rotated by
+// position-dependent angles, in plain Galva. x: [.., tokens, headDim].
+// The rotation pairs (i, i + half): out_i = x_i·cos θ − x_{i+half}·sin θ,
+// out_{i+half} = x_i·sin θ + x_{i+half}·cos θ, with θ = pos · theta^(−2i/headDim).
+// Axis sizes arrive as parameters — a library cannot read the caller's
+// variables (module isolation is real).
+export fn rope(x, tokens, headDim, theta = 10000) {
+  half = int(headDim / 2)
+  // Positions 0..tokens−1 on the tokens axis; pair indices on a headDim axis
+  // of size half — the very shape narrow gives the halves below, so everything
+  // aligns by name. Frequencies: theta^(−2i/headDim).
+  pos = iota([tokens])
+  pairIndex = iota([headDim: half])
+  freq = theta ** (pairIndex * (-2.0 / headDim))
+  angles = pos * freq
+  cosA = cos(angles)
+  sinA = sin(angles)
+  x1 = x.narrow("headDim", 0, half)
+  x2 = x.narrow("headDim", half, half)
+  rot1 = x1 * cosA - x2 * sinA
+  rot2 = x1 * sinA + x2 * cosA
+  return concat(rot1, rot2, over: headDim)
+}

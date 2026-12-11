@@ -86,10 +86,13 @@ pub enum Op {
     CmpEq,
     CmpNotEq,
     PowConst(f32),
+    PowBase(f32),
     Exp,
     Log,
     Sqrt,
     Tanh,
+    Sin,
+    Cos,
     Relu,
     Sigmoid,
     /// Contraction over the named axes (one or several).
@@ -139,6 +142,10 @@ pub enum Op {
         over: String,
         start: usize,
         len: usize,
+    },
+    Concat {
+        over: String,
+        left: usize,
     },
     /// Sliding contraction (ADR 0010): the kernel window axes share the names
     /// of the spatial axes they travel. `slide` pairs each spatial axis name
@@ -433,7 +440,10 @@ impl Op {
             Op::Exp => "exp",
             Op::Log => "log",
             Op::Sqrt => "sqrt",
+            Op::PowBase(_) => "powBase",
             Op::Tanh => "tanh",
+            Op::Sin => "sin",
+            Op::Cos => "cos",
             Op::Relu => "relu",
             Op::Sigmoid => "sigmoid",
             Op::Contract { .. } => "contract",
@@ -448,6 +458,7 @@ impl Op {
             Op::Gather { .. } => "gather",
             Op::Argmax { .. } => "argmax",
             Op::Narrow { .. } => "narrow",
+            Op::Concat { .. } => "concat",
             Op::Conv { .. } => "conv",
             Op::Scalar => "scalar",
         }

@@ -155,7 +155,7 @@ impl Interpreter {
                 let out = t_ops::softmax(&x, &over).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
-            "relu" | "exp" | "log" | "sqrt" | "tanh" | "sigmoid" => {
+            "relu" | "exp" | "log" | "sqrt" | "tanh" | "sigmoid" | "sin" | "cos" => {
                 // Tensor form of the math builtins — scalar forms keep working.
                 if args.len() == 1
                     && let Value::Tensor(t) = &args[0].1
@@ -166,6 +166,8 @@ impl Interpreter {
                         "log" => t_ops::log(t),
                         "sqrt" => t_ops::sqrt(t),
                         "tanh" => t_ops::tanh(t),
+                        "sin" => t_ops::sin(t),
+                        "cos" => t_ops::cos(t),
                         _ => t_ops::sigmoid(t),
                     }
                     .map_err(|e| RuntimeError::new(span, e.0))?;
@@ -217,6 +219,17 @@ impl Interpreter {
                 let over = over_axis(arg_exprs, span)?;
                 let out =
                     t_ops::gather(x, indices, &over).map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
+            "concat" => {
+                if args.len() < 2 {
+                    return Err(RuntimeError::new(span, "`concat` needs two tensors"));
+                }
+                let (Value::Tensor(x), Value::Tensor(y)) = (&args[0].1, &args[1].1) else {
+                    return Err(RuntimeError::new(span, "`concat` needs two tensors"));
+                };
+                let over = over_axis(arg_exprs, span)?;
+                let out = t_ops::concat(x, y, &over).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
             "argmax" => {
@@ -728,7 +741,19 @@ impl Interpreter {
                 )),
             }
         };
-        // Pow with a scalar exponent is its own rule.
+        // Pow with a scalar exponent — or a scalar base — is its own rule.
+        if op == Pow
+            && let Value::Tensor(t) = &r
+            && matches!(l, Value::Int(_) | Value::Float(_))
+        {
+            let base = match &l {
+                Value::Int(i) => *i as f32,
+                Value::Float(f) => *f as f32,
+                _ => unreachable!(),
+            };
+            let out = t_ops::pow_base(base, t).map_err(|e| RuntimeError::new(span, e.0))?;
+            return Ok(Value::Tensor(out));
+        }
         if op == Pow
             && let Value::Tensor(t) = &l
         {

@@ -203,6 +203,7 @@ Writing a type that does not exist is error E0114.
 | `x.pick(index)` / `x[index]` | gather along the axis the index refers to |
 | `x.top(k)` | best `k` values along the last named axis, returns `{ scores, index }` |
 | `x.interleaved(2)` | split an axis into even and odd elements |
+| `concat(x, y, over: tokens)` | join two tensors along a named axis: the inputs must carry the same axes in the same order, the concatenated axis may differ in size, and the output axis size is the sum. Differentiating a `concat` slices the gradient back along the same axis |
 
 The compiler checks every operation: `split` sizes must add up, `merge` must cover existing
 axes, indices must be within the axis range.

@@ -4,7 +4,20 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+
+### Added — positional embedding and its primitives
+
+- `rope(x, tokens, headDim, theta = 10000)` in `galva.nn`: the rotary
+  position embedding of modern transformers, written in plain Galva —
+  `iota`, broadcasting, `sin`/`cos`, `narrow` and `concat`, readable end
+  to end in `std/nn.gva`. Verified against hand-computed rotation angles
+  in the test suite.
+- `concat(x, y, over: axis)` joins two tensors along a named axis, the
+  gradient slicing back along the same axis — gradcheck-verified against
+  finite differences.
+- `sin` and `cos` elementwise tensor operations, differentiating through
+  the graph (gradcheck-verified), and scalar-base exponentiation
+  `theta ** x` completing the `**` arithmetic family.
 
 ### Added — the train construct: the last slice of the M4 completion
 
@@ -840,8 +853,6 @@ are identical — only the index arithmetic changed.
 - Roadmap with milestones M0–M11 (`ROADMAP.md`).
 - Repository infrastructure: pinned toolchain, `cargo deny`, dual license, CI running
   fmt, clippy, tests, deny and the website build.
-
-## [Unreleased]
 
 ### Added
 

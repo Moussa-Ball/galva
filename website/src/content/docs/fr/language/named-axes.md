@@ -59,3 +59,28 @@ y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 ```
 
 `conv1d` comme `conv2d` sont différentiables — `loss.backward()` les traverse, comme `examples/learn-conv.gva` le montre de bout en bout. Ils s’exécutent dans l’interpréteur aujourd’hui ; la compilation native des convolutions arrive avec les travaux du compilateur de M5.
+
+## Joindre des tenseurs avec `concat`
+
+**Disponible** — `concat(x, y, over: tokens)` joint deux tenseurs le long d’un axe nommé. Les entrées doivent porter les mêmes axes dans le même ordre ; l’axe concaténé peut différer en taille, et la taille de l’axe de sortie est la somme. Le gradient se redécoupe le long du même axe, donc les jointures à l’intérieur d’un modèle apprennent :
+
+```galva
+first  = tensor([1, 2, 3], axes: [tokens])
+second = tensor([4, 5], axes: [tokens])
+joined = concat(first, second, over: tokens)   // [tokens: 5] — 1, 2, 3, 4, 5
+```
+
+`concat` s’exécute dans l’interpréteur aujourd’hui ; la compilation native arrive avec les travaux du compilateur de M5.
+
+## Encodage rotatif de position avec `rope`
+
+**Disponible** — `galva.nn` fournit `rope(x, tokens, headDim, theta = 10000)`, l’encodage rotatif de position des transformeurs modernes, écrit en Galva pur — chaque ligne se lit dans `std/nn.gva`. Il fait tourner les paires de l’axe de caractéristiques d’angles dépendant de la position, si bien que les scores d’attention dépendent de la *distance* entre les jetons plutôt que de leurs positions absolues :
+
+```galva
+use galva.nn
+tokens = 128
+headDim = 64
+qRot = rope(q, tokens, headDim)
+```
+
+La position 0 est la rotation identité ; la position `p` tourne la paire `i` de l’angle `p · theta^(−2i/headDim)`. L’implémentation est de l’arithmétique ordinaire — `iota`, diffusion, `sin`/`cos`, `narrow`, `concat` — parce que la puissance progressive est la règle : pas de magie cachée. Elle s’exécute dans l’interpréteur aujourd’hui.

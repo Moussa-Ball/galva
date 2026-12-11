@@ -59,3 +59,28 @@ y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 ```
 
 Both `conv1d` and `conv2d` differentiate — `loss.backward()` flows through them, as `examples/learn-conv.gva` shows end to end. They run in the interpreter today; native compilation of convolutions lands with the M5 compiler work.
+
+## Joining tensors with `concat`
+
+**Available** — `concat(x, y, over: tokens)` joins two tensors along a named axis. The inputs must carry the same axes in the same order; the concatenated axis may differ in size, and the output axis size is the sum. The gradient slices back along the same axis, so joins inside a model train:
+
+```galva
+first  = tensor([1, 2, 3], axes: [tokens])
+second = tensor([4, 5], axes: [tokens])
+joined = concat(first, second, over: tokens)   // [tokens: 5] — 1, 2, 3, 4, 5
+```
+
+`concat` runs in the interpreter today; native compilation lands with the M5 compiler work.
+
+## Rotary position embedding with `rope`
+
+**Available** — `galva.nn` provides `rope(x, tokens, headDim, theta = 10000)`, the rotary position embedding of modern transformers, written in plain Galva — you can read every line in `std/nn.gva`. It rotates the pairs of the feature axis by position-dependent angles, so attention scores depend on the *distance* between tokens rather than their absolute positions:
+
+```galva
+use galva.nn
+tokens = 128
+headDim = 64
+qRot = rope(q, tokens, headDim)
+```
+
+Position 0 is the identity rotation; position `p` rotates pair `i` by the angle `p · theta^(−2i/headDim)`. The implementation is ordinary arithmetic — `iota`, broadcasting, `sin`/`cos`, `narrow`, `concat` — because progressive power is the rule: no hidden magic. It runs in the interpreter today.

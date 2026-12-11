@@ -204,12 +204,25 @@ pub fn relu(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
     unary(x, Op::Relu, |v| v.max(0.0))
 }
 
+pub fn sin(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    unary(x, Op::Sin, f32::sin)
+}
+
+pub fn cos(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    unary(x, Op::Cos, f32::cos)
+}
+
 pub fn sigmoid(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
     unary(x, Op::Sigmoid, |v| 1.0 / (1.0 + (-v).exp()))
 }
 
 pub fn pow_const(x: &Rc<Tensor>, exponent: f32) -> Result<Rc<Tensor>> {
     unary(x, Op::PowConst(exponent), move |v| v.powf(exponent))
+}
+
+/// Scalar base raised to a tensor exponent — `theta ** x`.
+pub fn pow_base(base: f32, x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    unary(x, Op::PowBase(base), move |v| base.powf(v))
 }
 
 // ---- reductions ----
@@ -964,6 +977,67 @@ pub fn conv(
             pads: pads.to_vec(),
         },
         vec![x.clone(), w.clone()],
+        out_axes,
+        data,
+    ))
+}
+
+// ---- concat: join two tensors along a named axis ----
+
+/// `concat(x, y, over)` — the axis exists in both; every other axis must match
+/// by name and size, and both sides present their axes in the same order
+/// (the error says so in plain words — `arrange` first when they differ).
+pub fn concat(x: &Rc<Tensor>, y: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
+    let xo = x.axis_index(over).ok_or_else(|| {
+        TensorError(format!(
+            "no axis named `{over}` on the left — shape is {}",
+            x.shape_words()
+        ))
+    })?;
+    let yo = y.axis_index(over).ok_or_else(|| {
+        TensorError(format!(
+            "no axis named `{over}` on the right — shape is {}",
+            y.shape_words()
+        ))
+    })?;
+    if xo != yo {
+        return err(format!(
+            "concat needs both sides in the same axis order — `{over}` sits in different positions; arrange one side first"
+        ));
+    }
+    for (xi, axis) in x.axes.iter().enumerate() {
+        if axis.name == over {
+            continue;
+        }
+        if xi >= y.axes.len() || y.axes[xi].name != axis.name || y.axes[xi].size != axis.size {
+            return err(format!(
+                "concat joins along `{over}` — every other axis must match in name, size and order; `{}` does not",
+                axis.name
+            ));
+        }
+    }
+    if x.axes.len() != y.axes.len() {
+        return err("concat needs the same number of axes on both sides");
+    }
+
+    let xs = x.axes[xo].size;
+    let ys = y.axes[yo].size;
+    let inner: usize = x.axes[xo + 1..].iter().map(|a| a.size).product();
+    let outer: usize = x.axes[..xo].iter().map(|a| a.size).product();
+
+    let mut out_axes = x.axes.clone();
+    out_axes[xo] = Axis::new(over, xs + ys);
+    let mut data = Vec::with_capacity(outer * (xs + ys) * inner);
+    for o in 0..outer {
+        data.extend_from_slice(&x.data[o * xs * inner..(o + 1) * xs * inner]);
+        data.extend_from_slice(&y.data[o * ys * inner..(o + 1) * ys * inner]);
+    }
+    Ok(produced(
+        Op::Concat {
+            over: over.to_string(),
+            left: xs,
+        },
+        vec![x.clone(), y.clone()],
         out_axes,
         data,
     ))

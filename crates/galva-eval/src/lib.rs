@@ -495,6 +495,8 @@ impl Interpreter {
             "softmax",
             "crossEntropy",
             "relu",
+            "sin",
+            "cos",
             "exp",
             "log",
             "tanh",
@@ -504,6 +506,7 @@ impl Interpreter {
             "idxLabels",
             "accuracy",
             "gather",
+            "concat",
             "argmax",
             "iota",
             "causalMask",
@@ -1515,6 +1518,7 @@ impl Interpreter {
                     | "mean"
                     | "softmax"
                     | "gather"
+                    | "concat"
                     | "argmax"
                     | "iota"
                     | "causalMask"
@@ -2123,7 +2127,7 @@ impl Interpreter {
                 arity(1)?;
                 Ok(Value::Text(Rc::new(values[0].type_name().to_string())))
             }
-            "relu" | "exp" | "log" | "tanh" | "sigmoid"
+            "relu" | "exp" | "log" | "tanh" | "sigmoid" | "sin" | "cos"
                 if matches!(values.first(), Some(Value::Tensor(_))) =>
             {
                 let Value::Tensor(t) = &values[0] else {
@@ -2135,6 +2139,8 @@ impl Interpreter {
                     "log" => galva_tensor::ops::log(t),
                     "tanh" => galva_tensor::ops::tanh(t),
                     "sqrt" => galva_tensor::ops::sqrt(t),
+                    "sin" => galva_tensor::ops::sin(t),
+                    "cos" => galva_tensor::ops::cos(t),
                     _ => galva_tensor::ops::sigmoid(t),
                 }
                 .map_err(|e| RuntimeError::new(span, e.0))?;

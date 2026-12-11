@@ -173,3 +173,40 @@ fn train_constructs_learns_xor() {
         "train must learn XOR — final loss {loss} is not small enough"
     );
 }
+
+#[test]
+fn rope_rotates_by_position_exactly() {
+    // Position 0 is the identity; position 1 rotates the pairs by the angles
+    // theta^(−2i/d) — hand-computed values, not just plumbing.
+    let program = r#"
+tokens = 2
+headDim = 4
+x = tensor([1, 2, 3, 4, 1, 2, 3, 4], axes: [tokens, headDim])
+pos = iota([tokens])
+pairIndex = iota([headDim: 2])
+theta = 10000
+freq = theta ** (pairIndex * (-2.0 / headDim))
+angles = pos * freq
+cosA = cos(angles)
+sinA = sin(angles)
+x1 = x.narrow("headDim", 0, 2)
+x2 = x.narrow("headDim", 2, 2)
+rot1 = x1 * cosA - x2 * sinA
+rot2 = x1 * sinA + x2 * cosA
+y = concat(rot1, rot2, over: headDim)
+row = y.narrow("tokens", 1, 1)
+print(row)
+"#;
+    let parsed = parse_str(program);
+    assert!(!parsed.diagnostics.has_errors());
+    let mut interp = Interpreter::new();
+    interp
+        .run(&parsed.program)
+        .unwrap_or_else(|e| panic!("rope runs: {}", e.message));
+    // Position 1: rot1 = [1·cos(1) − 3·sin(1), 2·cos(.01) − 4·sin(.01)] = [−1.984, 1.960],
+    // rot2 = [1·sin(1) + 3·cos(1), 2·sin(.01) + 4·cos(.01)] = [2.462, 4.020] — hand-computed.
+    assert_eq!(
+        interp.output,
+        vec!["tensor(tokens 1 × headDim 4) [-1.984, 1.960, 2.462, 4.020]".to_string()]
+    );
+}

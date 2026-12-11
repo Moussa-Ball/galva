@@ -554,3 +554,33 @@ fn check_conv_backward() {
         );
     }
 }
+
+#[test]
+fn check_sin_cos_backward() {
+    let x = randt(&[("dim", 4usize)], 21);
+    check(
+        std::slice::from_ref(&x),
+        move |i| sum(&sin(&i[0]).unwrap(), &["dim".into()]).unwrap(),
+        "sin",
+    );
+    let x = randt(&[("dim", 4usize)], 22);
+    check(
+        std::slice::from_ref(&x),
+        move |i| sum(&cos(&i[0]).unwrap(), &["dim".into()]).unwrap(),
+        "cos",
+    );
+}
+
+#[test]
+fn check_concat_backward() {
+    let x = randt(&[("tokens", 2usize), ("dim", 3)], 31);
+    let y = randt(&[("tokens", 2usize), ("dim", 2)], 32);
+    check(
+        &[x.clone(), y.clone()],
+        move |i| {
+            let c = concat(&i[0], &i[1], "dim").unwrap();
+            sum(&c, &["tokens".into(), "dim".into()]).unwrap()
+        },
+        "concat over dim",
+    );
+}

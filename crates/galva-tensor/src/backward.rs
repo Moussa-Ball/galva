@@ -234,6 +234,28 @@ fn backward_node(
                 },
             )?)])
         }
+        Op::Sin => Ok(vec![Some(fused_unary_backward(
+            &inputs[0],
+            output,
+            grad_out,
+            |x, _, g| g * x.cos(),
+        )?)]),
+        Op::Cos => Ok(vec![Some(fused_unary_backward(
+            &inputs[0],
+            output,
+            grad_out,
+            |x, _, g| -g * x.sin(),
+        )?)]),
+        Op::PowBase(base) => {
+            // d b^x = b^x · ln(b) dx — output-scaled, one multiply by the log.
+            let ln = base.ln();
+            Ok(vec![Some(fused_unary_backward(
+                &inputs[0],
+                output,
+                grad_out,
+                move |_, y, g| g * y * ln,
+            )?)])
+        }
         Op::Relu => {
             let mut data = vec![0.0f32; inputs[0].data.len()];
             for (i, &v) in inputs[0].data.iter().enumerate() {
@@ -468,6 +490,16 @@ fn backward_node(
             let grad_x = Tensor::from_data(x.axes.clone(), gx)?;
             let grad_w = Tensor::from_data(w.axes.clone(), gw)?;
             Ok(vec![Some(grad_x), Some(grad_w)])
+        }
+        Op::Concat { over, left } => {
+            // The gradient of each side is its slice of the output gradient —
+            // narrow already knows how to scatter it back.
+            let right = grad_out.axes[grad_out.axis_index(over).unwrap()].size - left;
+            let grad_x = crate::ops::narrow(grad_out, over, 0, *left)?;
+            let grad_y = crate::ops::narrow(grad_out, over, *left, right)?;
+            let leaf_x = Tensor::from_data(inputs[0].axes.clone(), grad_x.data.clone())?;
+            let leaf_y = Tensor::from_data(inputs[1].axes.clone(), grad_y.data.clone())?;
+            Ok(vec![Some(leaf_x), Some(leaf_y)])
         }
         Op::Scalar => Ok(vec![None]),
     }
