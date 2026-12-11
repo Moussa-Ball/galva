@@ -244,6 +244,42 @@ export!(galva_rt_mean(x: *const Handle, spec: *const c_char) -> *mut Handle = {
     }
 });
 
+// conv1d/conv2d — ADR 0010. `same` pads so each output length is
+// ceil(n / stride): total padding (ceil(n/s) − 1)·s + k − n per axis, split
+// with the extra cell after — asymmetric, as the spec's formula needs. The
+// oracle computes these pads identically; a count pads both sides instead.
+export!(galva_rt_conv(x: *const Handle, w: *const Handle, over: *const c_char, stride: c_longlong, same: c_longlong, count: c_longlong) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let w = unsafe { read(w) };
+    let over = unsafe { CStr::from_ptr(over) }
+        .to_str()
+        .unwrap_or_else(|_| fatal("conv axis name is not valid utf-8"))
+        .to_string();
+    let s = (stride.max(1)) as usize;
+    let mut pads: Vec<(usize, usize)> = Vec::new();
+    for axis in &w.axes {
+        if axis.name == over {
+            continue;
+        }
+        if let Some(xi) = x.axis_index(&axis.name) {
+            if same != 0 {
+                let n = x.axes[xi].size;
+                let k = axis.size;
+                let out_len = n.div_ceil(s);
+                let need = (out_len - 1) * s + k;
+                let total = need.saturating_sub(n);
+                pads.push((total / 2, total - total / 2));
+            } else {
+                pads.push((count.max(0) as usize, count.max(0) as usize));
+            }
+        }
+    }
+    match galva_tensor::ops::conv(x, w, &over, s, &pads) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 // ---------------------------------------------------------------------------
 // autodiff and data — M5 slice 3
 // ---------------------------------------------------------------------------

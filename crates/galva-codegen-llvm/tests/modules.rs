@@ -112,3 +112,33 @@ fn len_on_objects_and_text_matches_the_oracle() {
     );
     assert_eq!(run_compiled("len-object", src), "3\n3\n5\n");
 }
+
+/// conv1d/conv2d compile byte-exact with the oracle — forward, stride,
+/// padding modes — and gradients flow through the compiled convolution
+/// exactly like the interpreter's.
+#[test]
+fn convolutions_match_the_oracle() {
+    let src = concat!(
+        "img = tensor([1, 2, 3, 4], axes: [chan: 1, height: 2, width: 2], flow: true)\n",
+        "k = tensor([1, 0, 0, 1], axes: [out: 1, chan: 1, height: 2, width: 2], flow: true)\n",
+        "y = conv2d(img, k, over: chan)\n",
+        "print(y)\n",
+        "k2 = tensor([1, 1], axes: [out: 1, chan: 1, height: 1, width: 2])\n",
+        "print(conv2d(img, k2, over: chan, padding: same))\n",
+        "x = tensor([1, 2, 3, 4, 5], axes: [chan: 1, width: 5])\n",
+        "k3 = tensor([1, -1], axes: [out: 1, chan: 1, width: 2])\n",
+        "print(conv1d(x, k3, over: chan, stride: 2))\n",
+        "print(conv1d(x, k3, over: chan, padding: 1))\n",
+        "loss = sum(y, over: [out, height, width])\n",
+        "loss.backward()\n",
+        "print(img.grad)\n",
+    );
+    assert_eq!(
+        run_compiled("conv-parity", src),
+        "5.0000\n\
+         tensor(out 1 × height 2 × width 2) [3.000, 2.000, 7.000, 4.000]\n\
+         tensor(out 1 × width 2) [-1.000, -1.000]\n\
+         tensor(out 1 × width 6) [-1.000, -1.000, -1.000, -1.000]\n\
+         tensor(chan 1 × height 2 × width 2) [1.000, 0.000, 0.000, 1.000]\n",
+    );
+}

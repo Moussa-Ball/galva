@@ -525,6 +525,21 @@ impl<'ctx> Compiler<'ctx> {
         self.module.add_function("galva_rt_sum", red_type, None);
         self.module.add_function("galva_rt_mean", red_type, None);
         self.module.add_function(
+            "galva_rt_conv",
+            ptr.fn_type(
+                &[
+                    ptr.into(),
+                    ptr.into(),
+                    i8_ptr.into(),
+                    i64t.into(),
+                    i64t.into(),
+                    i64t.into(),
+                ],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function(
             "galva_rt_backward",
             i64t.fn_type(&[ptr.into()], false),
             None,
@@ -2364,6 +2379,8 @@ impl<'ctx> Compiler<'ctx> {
                                 | "crossEntropy"
                                 | "iota"
                                 | "causalMask"
+                                | "conv1d"
+                                | "conv2d"
                         )
                     {
                         return self.tensor_vocab_call(name, args);
@@ -7361,6 +7378,76 @@ impl<'ctx> Compiler<'ctx> {
             me.as_tensor_handle(v)
         };
         match name {
+            "conv1d" | "conv2d" => {
+                // conv(x, w, over: chan, stride: 1, padding: valid) — ADR 0010.
+                // stride is a literal count; padding is the word `valid` or
+                // `same`, or a literal count of zero positions on both sides.
+                let mut tensors = Vec::new();
+                let mut stride: u64 = 1;
+                let mut same = false;
+                let mut count: u64 = 0;
+                for arg in positional {
+                    match arg.name.as_ref().map(|i| i.name.as_str()) {
+                        None => tensors.push(arg),
+                        Some("stride") => {
+                            let galva_syntax::ast::ExprKind::Int(text) = &arg.value.kind else {
+                                return err("`stride:` is a positive whole-number literal");
+                            };
+                            stride = text.parse::<u64>().map_err(|_| {
+                                CompileError::bare(
+                                    "`stride:` is a positive whole number".to_string(),
+                                )
+                            })?;
+                        }
+                        Some("padding") => {
+                            if let galva_syntax::ast::ExprKind::Int(text) = &arg.value.kind {
+                                count = text.parse::<u64>().map_err(|_| {
+                                    CompileError::bare(
+                                        "padding is a count of positions — a positive whole number"
+                                            .to_string(),
+                                    )
+                                })?;
+                            } else {
+                                match Self::axis_name_of(&arg.value)?.as_str() {
+                                    "valid" => {}
+                                    "same" => same = true,
+                                    other => {
+                                        return err(format!(
+                                            "`padding:` is `valid`, `same` or a count like `padding: 2` — `{other}` is none of those"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Some(other) => {
+                            return err(format!("`{name}` does not take `{other}:`"));
+                        }
+                    }
+                }
+                if tensors.len() != 2 {
+                    return err(format!("`{name}` needs an input and a kernel"));
+                }
+                let x = tensor_arg(self, tensors[0])?;
+                let w = tensor_arg(self, tensors[1])?;
+                let ov = over_ptr(self)?;
+                let s = self.i64().const_int(stride, false);
+                let sm = self.i64().const_int(same as u64, false);
+                let ct = self.i64().const_int(count, false);
+                let result = self.rt_call_tensor(
+                    "galva_rt_conv",
+                    &[
+                        x.into(),
+                        w.into(),
+                        ov.into(),
+                        s.into(),
+                        sm.into(),
+                        ct.into(),
+                    ],
+                );
+                self.emit_drop(x)?;
+                self.emit_drop(w)?;
+                result.map(Val::Tensor)
+            }
             "softmax" | "argmax" => {
                 if positional.len() != 1 {
                     return err(format!("`{name}` takes one tensor"));

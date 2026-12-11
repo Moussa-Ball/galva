@@ -38,6 +38,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cannot yet see — consistently in both engines, and visibly logged here
   rather than forgotten.
 
+### Added — M5: convolutions compile and differentiate natively
+
+- `conv1d`/`conv2d` are in the compiled subset — forward, `stride`, and all
+  three padding modes (`valid`, `same`, counts) byte-exact with the oracle.
+- Gradients flow through compiled convolutions exactly like the
+  interpreter's: an 80-step gradient-descent loop learning a conv kernel
+  produces byte-identical output in both engines — the first M4 training
+  machinery running as native code.
+- The runtime computes `same` padding with the spec's asymmetric split,
+  mirroring the oracle formula for formula.
+
 ### Added — M5 polish: `len` on objects and text in native compilation
 
 - `len(obj)` returns the member count and `len(text)` counts characters,
