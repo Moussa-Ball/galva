@@ -379,3 +379,62 @@ pub enum TypeKind {
     /// `T?` — may be `none`.
     Optional(Box<TypeExpr>),
 }
+
+impl StmtKind {
+    /// The statement's name in plain words — diagnostics quote constructs,
+    /// never debug dumps.
+    pub fn name(&self) -> &'static str {
+        match self {
+            StmtKind::Use(_) => "`use`",
+            StmtKind::Fn(_) => "a function declaration",
+            StmtKind::Kernel(_) => "a kernel declaration",
+            StmtKind::Layer(_) => "a layer declaration",
+            StmtKind::Model(_) => "a model declaration",
+            StmtKind::Neuron(_) => "a neuron declaration",
+            StmtKind::Agent(_) => "an agent declaration",
+            StmtKind::Const { .. } => "a constant",
+            StmtKind::Assign { .. } => "an assignment",
+            StmtKind::If { .. } => "`if`",
+            StmtKind::For { .. } => "`for`",
+            StmtKind::While { .. } => "`while`",
+            StmtKind::Every { .. } => "`every`",
+            StmtKind::When { .. } => "`when`",
+            StmtKind::EachStep { .. } => "`every step`",
+            StmtKind::Parallel { .. } => "`parallel`",
+            StmtKind::RunDef { .. } => "a `run` block",
+            StmtKind::Interface { .. } => "`interface`",
+            StmtKind::Return(_) => "`return`",
+            StmtKind::Break => "`break`",
+            StmtKind::Continue => "`continue`",
+            StmtKind::Expr(_) => "an expression",
+        }
+    }
+}
+
+impl ExprKind {
+    /// The expression's name in plain words — diagnostics quote constructs,
+    /// never debug dumps.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ExprKind::Int(_) => "an integer",
+            ExprKind::Float(_) => "a float",
+            ExprKind::Unit { .. } => "a value with units",
+            ExprKind::Percent(_) => "a percentage",
+            ExprKind::Text(_) => "text",
+            ExprKind::TextInterp(_) => "interpolated text",
+            ExprKind::Bool(_) => "a boolean",
+            ExprKind::NoneLit => "`none`",
+            ExprKind::Ident(_) => "a name",
+            ExprKind::List(_) => "a list",
+            ExprKind::Object(_) => "an object",
+            ExprKind::Range { .. } => "a range",
+            ExprKind::Unary { .. } => "a unary operation",
+            ExprKind::Binary { .. } => "a binary operation",
+            ExprKind::Call { .. } => "a call",
+            ExprKind::Member { .. } => "member access",
+            ExprKind::Index { .. } => "indexing",
+            ExprKind::Lambda { .. } => "a lambda",
+            ExprKind::Repeat { .. } => "`repeat`",
+        }
+    }
+}

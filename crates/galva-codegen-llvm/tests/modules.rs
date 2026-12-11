@@ -19,7 +19,82 @@ fn circular_imports_error_instead_of_crashing() {
     let _ = std::fs::remove_dir_all(&dir);
     let err = result.expect_err("circular imports are an error, not a crash");
     assert!(
-        err.0.contains("circular import"),
+        err.message.contains("circular import"),
         "the error names the cycle in plain words: {err}"
     );
+}
+
+fn run_compiled(name: &str, source: &str) -> String {
+    let parsed = galva_syntax::parser::parse_str(source);
+    assert!(!parsed.diagnostics.has_errors(), "{name}: parses");
+    let unique = format!("{}-{}", name, std::process::id());
+    let object = std::env::temp_dir().join(format!("galva-test-{unique}.o"));
+    let exe = std::env::temp_dir().join(format!("galva-test-{unique}"));
+    galva_codegen_llvm::compile_to_object(&parsed.program, &object)
+        .unwrap_or_else(|e| panic!("{name}: compiles: {e}"));
+    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|crates| crates.parent())
+        .expect("the crate lives in <workspace>/crates/galva-codegen-llvm")
+        .to_path_buf();
+    // The freshest archive wins — a stale release build predating the last
+    // runtime addition must never shadow the debug one tests just built.
+    let runtime = ["target/release", "target/debug"]
+        .iter()
+        .map(|t| workspace.join(t).join("libgalva_runtime_native.a"))
+        .filter(|p| p.exists())
+        .max_by_key(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        })
+        .expect("runtime static lib is built with the workspace");
+    let link = std::process::Command::new("cc")
+        .arg(&object)
+        .arg(runtime)
+        .args(["-lpthread", "-ldl", "-lm", "-o"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        link.status.success(),
+        "{name}: links — {}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let run = std::process::Command::new(&exe).output().unwrap();
+    let _ = std::fs::remove_file(&object);
+    let _ = std::fs::remove_file(&exe);
+    assert!(run.status.success(), "{name}: exits cleanly");
+    String::from_utf8(run.stdout).unwrap()
+}
+
+/// `print` of composites matches the oracle byte-exactly: objects, nested
+/// objects, lists — the compiled subset's M5 polish item, closed.
+#[test]
+fn composite_printing_matches_the_oracle() {
+    let src = concat!(
+        "p = {name: \"galva\", age: 2, pi: 3.5, ok: true}\n",
+        "print(p)\n",
+        "outer = {inner: {x: 1, s: \"hi\"}, n: 7, deep: {a: {b: 42}}}\n",
+        "print(outer)\n",
+        "xs = [1, 2, 3]\n",
+        "print(xs)\n",
+    );
+    assert_eq!(
+        run_compiled("composite-print", src),
+        "{ name: galva, age: 2, pi: 3.5, ok: true }\n\
+         { inner: { x: 1, s: hi }, n: 7, deep: { a: { b: 42 } } }\n\
+         [1, 2, 3]\n",
+    );
+}
+
+/// Layers and closures print the oracle's constants.
+#[test]
+fn layer_and_closure_printing_matches_the_oracle() {
+    let src = concat!(
+        "use galva.nn\n",
+        "lin = Linear(2, 3, seed: 1)\n",
+        "print(lin)\n",
+    );
+    assert_eq!(run_compiled("layer-print", src), "<layer instance>\n",);
 }

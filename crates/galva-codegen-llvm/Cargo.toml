@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 either = "1"
+galva-diagnostics = { version = "0.1.0", path = "../galva-diagnostics" }
 galva-syntax = { version = "0.1.0", path = "../galva-syntax" }
 inkwell = { version = "0.5", features = ["llvm18-0"] }
 llvm-sys = { version = "180", features = ["prefer-dynamic"] }

@@ -385,6 +385,87 @@ export!(galva_rt_print_list(handle: *const ListHandle, kind: c_longlong) -> i32 
     0
 });
 
+// Objects print in the oracle's `{ k: v, k: v }` format. The kinds descriptor
+// is compile-time knowledge the runtime cannot recover: one block per object
+// shape — [count, kind_0, …] — kind codes are the list protocol extended:
+// negative -n is a nested object whose descriptor block starts at kinds[n],
+// 30 a function (`<function>`), 31 a layer instance (`<layer instance>`),
+// 32 a chain placeholder, 33 none, and 1000 + n a chain of n blocks.
+fn format_obj_elems(obj: &ObjHandle, kinds: &[c_longlong], base: usize, depth: usize) -> String {
+    let borrowed = obj.borrow();
+    let count = kinds.get(base).copied().unwrap_or(0) as usize;
+    let mut parts = Vec::with_capacity(borrowed.len());
+    for (i, (key, word, tag, aux)) in borrowed.iter().enumerate() {
+        // Members beyond the declared shape cannot happen — compiled objects have
+        // fixed keys — but a garbage index must degrade to the tag fallback,
+        // never to a bogus descriptor offset.
+        let kind = kinds.get(base + 1 + i).copied().unwrap_or(-i64::MAX);
+        let part = if kind < 0 && kind > -i64::MAX && depth < 8 {
+            let nested = (-kind) as usize;
+            format!(
+                "{{ {} }}",
+                format_obj_elems(
+                    unsafe { read_obj(*word as *const ObjHandle) },
+                    kinds,
+                    nested,
+                    depth + 1,
+                )
+            )
+        } else if kind < 0 && kind > -i64::MAX {
+            "<object>".to_string()
+        } else {
+            match kind {
+                0 => format!("{word}"),
+                1 => {
+                    let mut text = format!("{}", f64::from_bits(*word as u64));
+                    if text == "-0" {
+                        text = "0".to_string();
+                    }
+                    text
+                }
+                2 => format!("{}", *word != 0),
+                3 => format_tensor_inline(unsafe { read(*word as *const Handle) }),
+                4 => unsafe { read_str(*word as *const StrHandle) }.to_string(),
+                30 => "<function>".to_string(),
+                31 => "<layer instance>".to_string(),
+                32 => "<chain>".to_string(),
+                33 => "none".to_string(),
+                1000..=i64::MAX => format!("<chain of {} block(s)>", kind - 1000),
+                10..=29 => {
+                    let inner = unsafe { read_list(*word as *const ListHandle) };
+                    format!("[{}]", format_list_elems(inner, kind - 10))
+                }
+                _ => {
+                    // A member whose compile-time kind never reached the
+                    // descriptor: fall back on the runtime tag, which still
+                    // distinguishes handles from plain words.
+                    match *tag {
+                        1 => format_tensor_inline(unsafe { read(*word as *const Handle) }),
+                        2 => {
+                            let inner = unsafe { read_list(*word as *const ListHandle) };
+                            format!("[{}]", format_list_elems(inner, *aux))
+                        }
+                        3 => unsafe { read_str(*word as *const StrHandle) }.to_string(),
+                        4 => "<object>".to_string(),
+                        _ => format!("{word}"),
+                    }
+                }
+            }
+        };
+        parts.push(format!("{key}: {part}"));
+    }
+    let _ = count;
+    parts.join(", ")
+}
+
+export!(galva_rt_print_object(handle: *const ObjHandle, kinds: *const c_longlong) -> i32 = {
+    let obj = unsafe { read_obj(handle) };
+    let len = unsafe { *kinds } as usize;
+    let kinds = unsafe { std::slice::from_raw_parts(kinds, len + 1 + 64) };
+    println!("{{ {} }}", format_obj_elems(obj, kinds, 0, 0));
+    0
+});
+
 export!(galva_rt_print_f64(v: c_double) -> i32 = {
     let mut text = format!("{v}");
     if text == "-0" {

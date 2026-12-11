@@ -20,10 +20,17 @@ fn assert_output(name: &str, source: &str, expected: &str) {
         .and_then(|crates| crates.parent())
         .expect("the crate lives in <workspace>/crates/galva-codegen-llvm")
         .to_path_buf();
+    // The freshest archive wins — a stale release build predating the last
+    // runtime addition must never shadow the debug one tests just built.
     let runtime = ["target/release", "target/debug"]
         .iter()
         .map(|t| workspace.join(t).join("libgalva_runtime_native.a"))
-        .find(|p| p.exists());
+        .filter(|p| p.exists())
+        .max_by_key(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        });
     if let Some(runtime) = runtime {
         link_cmd
             .arg(runtime)

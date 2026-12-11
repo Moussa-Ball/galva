@@ -246,18 +246,42 @@ struct ClosureTypeInfo {
 
 /// A construct outside the compiled subset — reported with what is missing.
 #[derive(Debug)]
-pub struct CompileError(pub String);
+pub struct CompileError {
+    pub message: String,
+    /// Where it happened, when the site knows — deep runtime-shaping errors
+    /// stay spanless but honest; the CLI renders the location when it exists.
+    pub span: Option<galva_diagnostics::Span>,
+}
+
+impl CompileError {
+    /// An error without location information — the backstop, not the goal.
+    pub fn bare(message: String) -> Self {
+        CompileError {
+            message,
+            span: None,
+        }
+    }
+}
 
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}", self.message)
     }
 }
 
 impl std::error::Error for CompileError {}
 
+/// An error that knows where it happened — the user-facing sites use this;
+/// deep internals fall back to `err` and the CLI renders what it can.
+fn err_at<T>(span: galva_diagnostics::Span, message: impl Into<String>) -> Result<T, CompileError> {
+    Err(CompileError {
+        message: message.into(),
+        span: Some(span),
+    })
+}
+
 fn err<T>(message: impl Into<String>) -> Result<T, CompileError> {
-    Err(CompileError(message.into()))
+    Err(CompileError::bare(message.into()))
 }
 
 /// Compile a program in the static integer subset into LLVM IR text.
@@ -307,10 +331,10 @@ pub fn compile_to_object_in(
     compiler.verify()?;
 
     Target::initialize_native(&InitializationConfig::default())
-        .map_err(|e| CompileError(format!("cannot initialize the native target: {e}")))?;
+        .map_err(|e| CompileError::bare(format!("cannot initialize the native target: {e}")))?;
     let triple = TargetMachine::get_default_triple();
     let target = Target::from_triple(&triple)
-        .map_err(|e| CompileError(format!("no target for this machine: {e}")))?;
+        .map_err(|e| CompileError::bare(format!("no target for this machine: {e}")))?;
     let machine = target
         .create_target_machine(
             &triple,
@@ -320,10 +344,10 @@ pub fn compile_to_object_in(
             RelocMode::PIC,
             CodeModel::Default,
         )
-        .ok_or_else(|| CompileError("cannot create the target machine".to_string()))?;
+        .ok_or_else(|| CompileError::bare("cannot create the target machine".to_string()))?;
     machine
         .write_to_file(&compiler.module, FileType::Object, path)
-        .map_err(|e| CompileError(format!("cannot write the object file: {e}")))
+        .map_err(|e| CompileError::bare(format!("cannot write the object file: {e}")))
 }
 
 struct Compiler<'ctx> {
@@ -640,6 +664,11 @@ impl<'ctx> Compiler<'ctx> {
             i64t.fn_type(&[ptr.into(), i64t.into()], false),
             None,
         );
+        self.module.add_function(
+            "galva_rt_print_object",
+            i64t.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
 
         // Lists — reference types, words cross as i64 (M5 slice 5).
         self.module
@@ -800,7 +829,7 @@ impl<'ctx> Compiler<'ctx> {
             let handle = self
                 .builder
                 .build_load(ptr_ty, slot, "scope_drop")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                 .into_pointer_value();
             if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
                 self.emit_drop(handle)?;
@@ -827,7 +856,7 @@ impl<'ctx> Compiler<'ctx> {
             .expect("declared in the runtime");
         self.builder
             .build_call(function, &[handle.into(), is_tensor.into()], "listdrop")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         Ok(())
     }
 
@@ -840,11 +869,11 @@ impl<'ctx> Compiler<'ctx> {
         let function = self
             .module
             .get_function(name)
-            .ok_or_else(|| CompileError(format!("runtime function `{name}` is missing")))?;
+            .ok_or_else(|| CompileError::bare(format!("runtime function `{name}` is missing")))?;
         let call = self
             .builder
             .build_call(function, args, name)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => Ok(p),
             _ => err(format!("runtime `{name}` did not return a handle")),
@@ -859,7 +888,7 @@ impl<'ctx> Compiler<'ctx> {
             .expect("declared in the runtime");
         self.builder
             .build_call(function, &[handle.into()], "drop")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         Ok(())
     }
 
@@ -898,12 +927,12 @@ impl<'ctx> Compiler<'ctx> {
         let names_ptr = self
             .builder
             .build_global_string_ptr(&joined, "axnames")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let array_type = self.i64().array_type(sizes.len() as u32);
         let arr = self
             .builder
             .build_alloca(array_type, "axsizes")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         for (i, size) in sizes.iter().enumerate() {
             let idx = self.i64().const_int(i as u64, false);
             let ptr = unsafe {
@@ -914,11 +943,11 @@ impl<'ctx> Compiler<'ctx> {
                         &[self.i64().const_int(0, false), idx],
                         "axp",
                     )
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             };
             self.builder
                 .build_store(ptr, *size)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         let mut args: Vec<inkwell::values::BasicMetadataValueEnum> = vec![
             names_ptr.as_pointer_value().into(),
@@ -981,7 +1010,7 @@ impl<'ctx> Compiler<'ctx> {
             let zero = self.i64().const_int(0, false);
             self.builder
                 .build_return(Some(&zero))
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         Ok(())
     }
@@ -990,7 +1019,7 @@ impl<'ctx> Compiler<'ctx> {
     /// never a crash of the compiled program.
     fn verify(&self) -> Result<(), CompileError> {
         self.module.verify().map_err(|e| {
-            CompileError(format!(
+            CompileError::bare(format!(
                 "internal compiler error — invalid IR: {}",
                 e.to_string()
             ))
@@ -1025,7 +1054,7 @@ impl<'ctx> Compiler<'ctx> {
                         slot,
                         "scope_exit",
                     )
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                     .into_pointer_value();
                 if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
                     // NoneTy slots at scope end are virtually always null
@@ -1353,7 +1382,7 @@ impl<'ctx> Compiler<'ctx> {
                             slot,
                             "old",
                         )
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                         .into_pointer_value();
                     if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
                         // NoneTy here is always none-over-pending: the handle
@@ -1371,7 +1400,7 @@ impl<'ctx> Compiler<'ctx> {
                 }
                 self.builder
                     .build_store(slot, raw)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 Ok(())
             }
             StmtKind::Const { name, value, .. } => {
@@ -1420,7 +1449,7 @@ impl<'ctx> Compiler<'ctx> {
                     };
                     self.builder
                         .build_store(gslot, raw)
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 } else {
                     if let Some(scope) = self.scopes.last_mut() {
                         scope.push(name.name.clone());
@@ -1449,7 +1478,7 @@ impl<'ctx> Compiler<'ctx> {
                     };
                     self.builder
                         .build_store(slot, raw)
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 }
                 Ok(())
             }
@@ -1494,7 +1523,7 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop_all_slots()?;
                 self.builder
                     .build_return(Some(&v))
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 Ok(())
             }
             StmtKind::If {
@@ -1533,7 +1562,7 @@ impl<'ctx> Compiler<'ctx> {
                     };
                     self.builder
                         .build_conditional_branch(truthy, then_block, else_target)
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                     self.builder.position_at_end(then_block);
                     self.begin_scope();
                     self.block(body)?;
@@ -1583,10 +1612,10 @@ impl<'ctx> Compiler<'ctx> {
                 let counter_slot = self.temp_alloca("every_counter", ScalarTy::Int);
                 self.builder
                     .build_store(counter_slot, self.i64().const_int(0, false))
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.builder
                     .build_unconditional_branch(cond_block)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
                 self.builder.position_at_end(cond_block);
                 let cond_v = self.expr(cond)?;
@@ -1594,7 +1623,7 @@ impl<'ctx> Compiler<'ctx> {
                 let bit = self.bool_bit(cond_b);
                 self.builder
                     .build_conditional_branch(bit, body_block, after_block)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
                 let inc_block = self.context.append_basic_block(function, "while_inc");
                 self.builder.position_at_end(body_block);
@@ -1611,18 +1640,18 @@ impl<'ctx> Compiler<'ctx> {
                 let count_loaded = self
                     .builder
                     .build_load(self.i64(), counter_slot, "everycount")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                     .into_int_value();
                 let count_next = self
                     .builder
                     .build_int_add(count_loaded, self.i64().const_int(1, false), "everynext")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.builder
                     .build_store(counter_slot, count_next)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.builder
                     .build_unconditional_branch(cond_block)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.builder.position_at_end(after_block);
                 Ok(())
             }
@@ -1638,12 +1667,12 @@ impl<'ctx> Compiler<'ctx> {
                 let count = self
                     .builder
                     .build_load(self.i64(), counter_slot, "everycount")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                     .into_int_value();
                 let rem = self
                     .builder
                     .build_int_signed_rem(count, n, "everyrem")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let fires = self
                     .builder
                     .build_int_compare(
@@ -1652,7 +1681,7 @@ impl<'ctx> Compiler<'ctx> {
                         self.i64().const_int(0, false),
                         "everyfires",
                     )
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let function = self
                     .builder
                     .get_insert_block()
@@ -1662,7 +1691,7 @@ impl<'ctx> Compiler<'ctx> {
                 let merge = self.context.append_basic_block(function, "every_merge");
                 self.builder
                     .build_conditional_branch(fires, then_block, merge)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.builder.position_at_end(then_block);
                 self.begin_scope();
                 self.block(body)?;
@@ -1671,9 +1700,10 @@ impl<'ctx> Compiler<'ctx> {
                 self.builder.position_at_end(merge);
                 Ok(())
             }
-            other => err(format!(
-                "this statement is not in the compiled subset yet: {other:?}"
-            )),
+            other => err_at(
+                stmt.span,
+                format!("{} is not in the compiled subset yet", other.name()),
+            ),
         }
     }
 
@@ -1702,7 +1732,7 @@ impl<'ctx> Compiler<'ctx> {
             let handle = self
                 .builder
                 .build_load(ptr_ty, slot, "loop_exit_drop")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                 .into_pointer_value();
             if ty == ScalarTy::Tensor || ty == ScalarTy::NoneTy {
                 self.emit_drop(handle)?;
@@ -1718,7 +1748,7 @@ impl<'ctx> Compiler<'ctx> {
         }
         self.builder
             .build_unconditional_branch(target)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         Ok(())
     }
 
@@ -1734,7 +1764,7 @@ impl<'ctx> Compiler<'ctx> {
         if !terminated {
             self.builder
                 .build_unconditional_branch(target)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         Ok(())
     }
@@ -1845,7 +1875,7 @@ impl<'ctx> Compiler<'ctx> {
         let key_cstr = self
             .builder
             .build_global_string_ptr(key, "lmwrite")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let word = self.marshal_out(v)?;
         let set_fn = self
             .module
@@ -1863,7 +1893,7 @@ impl<'ctx> Compiler<'ctx> {
                 ],
                 "lmemwrite",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         if let Some((p, kind)) = owned {
             match kind {
                 1 => self.emit_drop(p)?,
@@ -1887,7 +1917,7 @@ impl<'ctx> Compiler<'ctx> {
         let key_bytes = self
             .builder
             .build_global_string_ptr(key, "lmemkey")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let function = self
             .module
             .get_function("galva_rt_obj_get")
@@ -1899,7 +1929,7 @@ impl<'ctx> Compiler<'ctx> {
                 &[instance.into(), key_bytes.as_pointer_value().into()],
                 "lmemget",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
             call.try_as_basic_value()
         else {
@@ -1930,7 +1960,7 @@ impl<'ctx> Compiler<'ctx> {
         let key_bytes = self
             .builder
             .build_global_string_ptr(key, "omemkey")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let function = self
             .module
             .get_function("galva_rt_obj_get")
@@ -1942,7 +1972,7 @@ impl<'ctx> Compiler<'ctx> {
                 &[instance.into(), key_bytes.as_pointer_value().into()],
                 "omemget",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
             call.try_as_basic_value()
         else {
@@ -1952,7 +1982,7 @@ impl<'ctx> Compiler<'ctx> {
         Ok(Val::Object(
             self.builder
                 .build_int_to_ptr(word, ptr_ty, "uo")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
             shape,
         ))
     }
@@ -1969,7 +1999,7 @@ impl<'ctx> Compiler<'ctx> {
             .slots
             .get(name)
             .or(visible_globals)
-            .ok_or_else(|| CompileError(format!("`{name}` is not defined here")))?;
+            .ok_or_else(|| CompileError::bare(format!("`{name}` is not defined here")))?;
         let (slot, ty) = (*slot, *ty);
         let (slot, ty) = (&slot, &ty);
         let loaded = match ty {
@@ -2075,9 +2105,9 @@ impl<'ctx> Compiler<'ctx> {
             (ScalarTy::ClosureType(ct), Ok(Val::Closure(p, _))) => self
                 .rt_call_tensor("galva_rt_obj_clone", &[p.into()])
                 .map(|c| Val::Closure(c, *ct)),
-            (_, other) => other.map_err(|e| CompileError(format!("builder error: {e}"))),
+            (_, other) => other.map_err(|e| CompileError::bare(format!("builder error: {e}"))),
         };
-        loaded.map_err(|e| CompileError(format!("builder error: {e}")))
+        loaded.map_err(|e| CompileError::bare(format!("builder error: {e}")))
     }
 
     /// Int extraction for the integer-only machinery (ranges, function calls).
@@ -2179,12 +2209,12 @@ impl<'ctx> Compiler<'ctx> {
                         .builder
                         .build_int_neg(i, "neg")
                         .map(Val::Int)
-                        .map_err(|e| CompileError(format!("builder error: {e}"))),
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
                     (UnOp::Neg, Val::Float(f)) => self
                         .builder
                         .build_float_neg(f, "neg")
                         .map(Val::Float)
-                        .map_err(|e| CompileError(format!("builder error: {e}"))),
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
                     (UnOp::Neg, Val::NoneLit | Val::Holey(_)) => err("cannot negate none"),
                     (UnOp::Not, Val::NoneLit | Val::Holey(_)) => {
                         err("`not` needs true or false — found none")
@@ -2194,11 +2224,11 @@ impl<'ctx> Compiler<'ctx> {
                         let flipped = self
                             .builder
                             .build_not(truthy, "not")
-                            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                         self.builder
                             .build_int_z_extend(flipped, self.i64(), "not64")
                             .map(Val::Bool)
-                            .map_err(|e| CompileError(format!("builder error: {e}")))
+                            .map_err(|e| CompileError::bare(format!("builder error: {e}")))
                     }
                     (UnOp::Not, _) => {
                         err("`not` expects true or false — Galva does not guess truthiness")
@@ -2496,9 +2526,10 @@ impl<'ctx> Compiler<'ctx> {
             ExprKind::Index { object, indices } => self.list_index(object, indices),
             ExprKind::Repeat { count, var, body } => self.compile_repeat(count, var, body),
             ExprKind::NoneLit => Ok(Val::NoneLit),
-            other => err(format!(
-                "this expression is not in the compiled subset yet: {other:?}"
-            )),
+            other => err_at(
+                expr.span,
+                format!("{} is not in the compiled subset yet", other.name()),
+            ),
         }
     }
 
@@ -2524,7 +2555,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Int(i) => self
                     .builder
                     .build_signed_int_to_float(i, self.context.f64_type(), "powexp")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 Val::Float(f) => f,
                 _ => return err("a tensor exponent must be a number"),
             };
@@ -2567,7 +2598,7 @@ impl<'ctx> Compiler<'ctx> {
                 let f = self
                     .builder
                     .build_signed_int_to_float(i, self.context.f64_type(), "tosc")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.rt_call_tensor("galva_rt_scalar", &[f.into()])
             }
             Val::Float(f) => self.rt_call_tensor("galva_rt_scalar", &[f.into()]),
@@ -2609,14 +2640,14 @@ impl<'ctx> Compiler<'ctx> {
                 let lf = self
                     .builder
                     .build_signed_int_to_float(li, self.context.f64_type(), "coerce")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.float_binary(op, lf, rf)
             }
             (Val::Float(lf), Val::Int(ri)) => {
                 let rf = self
                     .builder
                     .build_signed_int_to_float(ri, self.context.f64_type(), "coerce")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.float_binary(op, lf, rf)
             }
             (Val::Text(a), Val::Text(b)) if matches!(op, BinOp::Add) => {
@@ -2627,7 +2658,7 @@ impl<'ctx> Compiler<'ctx> {
                 let call = self
                     .builder
                     .build_call(function, &[a.into(), b.into()], "strcat")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.emit_drop_str(a)?;
                 self.emit_drop_str(b)?;
                 match call.try_as_basic_value() {
@@ -2655,7 +2686,7 @@ impl<'ctx> Compiler<'ctx> {
             &Builder<'ctx>,
         )
             -> Result<IntValue<'ctx>, inkwell::builder::BuilderError>| {
-            f(&self.builder).map_err(|e| CompileError(format!("builder error: {e}")))
+            f(&self.builder).map_err(|e| CompileError::bare(format!("builder error: {e}")))
         };
         match op {
             BinOp::Add => build(&|b| b.build_int_add(l, r, "add")).map(Val::Int),
@@ -2671,7 +2702,7 @@ impl<'ctx> Compiler<'ctx> {
                 let call = self
                     .builder
                     .build_call(function, &[l.into(), r.into()], "powi")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 match call.try_as_basic_value() {
                     either::Either::Left(inkwell::values::BasicValueEnum::IntValue(v)) => {
                         Ok(Val::Int(v))
@@ -2702,17 +2733,17 @@ impl<'ctx> Compiler<'ctx> {
             &Builder<'ctx>,
         )
             -> Result<FloatValue<'ctx>, inkwell::builder::BuilderError>| {
-            f(&self.builder).map_err(|e| CompileError(format!("builder error: {e}")))
+            f(&self.builder).map_err(|e| CompileError::bare(format!("builder error: {e}")))
         };
         let fcmp = |pred: FloatPredicate| -> Result<Val<'ctx>, CompileError> {
             let cmp = self
                 .builder
                 .build_float_compare(pred, l, r, "fcmp")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             self.builder
                 .build_int_z_extend(cmp, self.i64(), "fcmp64")
                 .map(Val::Bool)
-                .map_err(|e| CompileError(format!("builder error: {e}")))
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))
         };
         match op {
             BinOp::Add => build(&|b| b.build_float_add(l, r, "fadd")).map(Val::Float),
@@ -2733,7 +2764,7 @@ impl<'ctx> Compiler<'ctx> {
                 let call = self
                     .builder
                     .build_call(function, &[l.into(), r.into()], "powf")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 match call.try_as_basic_value() {
                     either::Either::Left(inkwell::values::BasicValueEnum::FloatValue(v)) => {
                         Ok(Val::Float(v))
@@ -2779,19 +2810,19 @@ impl<'ctx> Compiler<'ctx> {
                 let is_null = self
                     .builder
                     .build_is_null(p, "isnone")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let bit = if is_eq {
                     is_null
                 } else {
                     self.builder
                         .build_not(is_null, "notnone")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                 };
                 // Consumption — the compared handle dies here like any operand.
                 self.drop_value(other)?;
                 self.builder
                     .build_int_z_extend(bit, self.i64(), "nonecmp")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))
             }
             (Val::Holey(p), other) | (other, Val::Holey(p)) if ptr_of(&other).is_some() => {
                 // A holey variable against a present object: equal only if both
@@ -2805,26 +2836,26 @@ impl<'ctx> Compiler<'ctx> {
                 let lnull = self
                     .builder
                     .build_is_null(p, "lnull")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let rnull = self
                     .builder
                     .build_is_null(q, "rnull")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let both_null = self
                     .builder
                     .build_and(lnull, rnull, "bothnull")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let bit = if is_eq {
                     both_null
                 } else {
                     self.builder
                         .build_not(both_null, "notboth")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                 };
                 self.drop_value(other)?;
                 self.builder
                     .build_int_z_extend(bit, self.i64(), "holeycmp")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))
             }
             (l, r) => {
                 self.drop_value(l)?;
@@ -2843,10 +2874,10 @@ impl<'ctx> Compiler<'ctx> {
         let cmp = self
             .builder
             .build_int_compare(predicate, l, r, "cmp")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_int_z_extend(cmp, self.i64(), "cmp64")
-            .map_err(|e| CompileError(format!("builder error: {e}")))
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))
     }
 
     /// `x ?? y` — the oracle's exact semantics: the right side is evaluated
@@ -2890,14 +2921,14 @@ impl<'ctx> Compiler<'ctx> {
         // The left is present: it is the result. Store its handle raw.
         self.builder
             .build_store(result, ptr)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let is_null = self
             .builder
             .build_is_null(ptr, "coalesce_is_null")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_conditional_branch(is_null, null_block, merge)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(null_block);
         // The left was null — its handle owns nothing, so evaluating the
@@ -2927,10 +2958,10 @@ impl<'ctx> Compiler<'ctx> {
         };
         self.builder
             .build_store(result, rptr)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(merge)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(merge);
         let merged = self
@@ -2940,7 +2971,7 @@ impl<'ctx> Compiler<'ctx> {
                 result,
                 "coalesce_value",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_pointer_value();
         let out_ty = if ty == ScalarTy::NoneTy { rty } else { ty };
         Ok(match out_ty {
@@ -2965,25 +2996,25 @@ impl<'ctx> Compiler<'ctx> {
         let li = self.as_bool(l)?;
         self.builder
             .build_store(result, li)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let truthy = self.bool_bit(li);
         self.builder
             .build_conditional_branch(truthy, eval_right, merge)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder.position_at_end(eval_right);
         let r = self.expr(right)?;
         let ri = self.as_bool(r)?;
         self.builder
             .build_store(result, ri)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(merge)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder.position_at_end(merge);
         self.builder
             .build_load(self.i64(), result, "and_value")
             .map(|v| v.into_int_value())
-            .map_err(|e| CompileError(format!("builder error: {e}")))
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))
     }
 
     fn lazy_or(&mut self, left: &Expr, right: &Expr) -> Result<IntValue<'ctx>, CompileError> {
@@ -2999,25 +3030,25 @@ impl<'ctx> Compiler<'ctx> {
         let li = self.as_bool(l)?;
         self.builder
             .build_store(result, li)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let truthy = self.bool_bit(li);
         self.builder
             .build_conditional_branch(truthy, merge, eval_right)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder.position_at_end(eval_right);
         let r = self.expr(right)?;
         let ri = self.as_bool(r)?;
         self.builder
             .build_store(result, ri)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(merge)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder.position_at_end(merge);
         self.builder
             .build_load(self.i64(), result, "or_value")
             .map(|v| v.into_int_value())
-            .map_err(|e| CompileError(format!("builder error: {e}")))
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))
     }
 
     /// Encode a value for the uniform i64 function boundary: ints and bools
@@ -3031,36 +3062,36 @@ impl<'ctx> Compiler<'ctx> {
                 let bits = self
                     .builder
                     .build_bit_cast(f, self.i64(), "mf")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 Ok(bits.into_int_value())
             }
             Val::Tensor(p) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "mt")
-                .map_err(|e| CompileError(format!("builder error: {e}"))),
+                .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
             Val::Holey(p) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "mh")
-                .map_err(|e| CompileError(format!("builder error: {e}"))),
+                .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
             Val::NoneLit => Ok(self.i64().const_zero()),
             Val::List(p, _) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ml")
-                .map_err(|e| CompileError(format!("builder error: {e}"))),
+                .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
             Val::Text(p) | Val::LayerInstance(p, _) | Val::Closure(p, _) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ms")
-                .map_err(|e| CompileError(format!("builder error: {e}"))),
+                .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
             Val::Chain(p, _) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "mc")
-                .map_err(|e| CompileError(format!("builder error: {e}"))),
+                .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
             Val::Object(p, _) => {
                 // Handles marshal freely — the shape is compile-time
                 // information only reads need, never the boundary itself.
                 self.builder
                     .build_ptr_to_int(p, self.i64(), "mo")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))
             }
         }
     }
@@ -3078,7 +3109,7 @@ impl<'ctx> Compiler<'ctx> {
                 let bits = self
                     .builder
                     .build_bit_cast(word, self.context.f64_type(), "uf")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 Ok(Val::Float(bits.into_float_value()))
             }
             ScalarTy::Tensor => {
@@ -3086,7 +3117,7 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::Tensor(
                     self.builder
                         .build_int_to_ptr(word, ptr_ty, "ut")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 ))
             }
             ScalarTy::Text => {
@@ -3094,7 +3125,7 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::Text(
                     self.builder
                         .build_int_to_ptr(word, ptr_ty, "us")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 ))
             }
             ScalarTy::LayerType(lt) => {
@@ -3102,7 +3133,7 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::LayerInstance(
                     self.builder
                         .build_int_to_ptr(word, ptr_ty, "uly")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                     lt,
                 ))
             }
@@ -3111,7 +3142,7 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::Chain(
                     self.builder
                         .build_int_to_ptr(word, ptr_ty, "uc")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                     ct,
                 ))
             }
@@ -3120,7 +3151,7 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::Closure(
                     self.builder
                         .build_int_to_ptr(word, ptr_ty, "ucl")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                     ct,
                 ))
             }
@@ -3129,7 +3160,7 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::List(
                     self.builder
                         .build_int_to_ptr(word, ptr_ty, "ul")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                     ty,
                 ))
             }
@@ -3149,7 +3180,7 @@ impl<'ctx> Compiler<'ctx> {
             return Ok(Val::Object(
                 self.builder
                     .build_int_to_ptr(word, ptr_ty, "ulo")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 shape,
             ));
         }
@@ -3158,7 +3189,7 @@ impl<'ctx> Compiler<'ctx> {
             return Ok(Val::LayerInstance(
                 self.builder
                     .build_int_to_ptr(word, ptr_ty, "ull")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 lt,
             ));
         }
@@ -3296,9 +3327,9 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &words, "call")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let ret_ty = self.ret_types.get(&key).copied().ok_or_else(|| {
-            CompileError(format!(
+            CompileError::bare(format!(
                 "`{name}` calls itself before its first `return` — restructure so the base case comes first"
             ))
         })?;
@@ -3424,7 +3455,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &words, "lctor")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
             call.try_as_basic_value()
         else {
@@ -3437,7 +3468,7 @@ impl<'ctx> Compiler<'ctx> {
                 self.context.ptr_type(inkwell::AddressSpace::default()),
                 "linst",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         Ok(Val::LayerInstance(ptr, lt))
     }
 
@@ -3523,7 +3554,7 @@ impl<'ctx> Compiler<'ctx> {
                 Some(ty) => {
                     let word = function
                         .get_nth_param(word_index)
-                        .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                        .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                         .into_int_value();
                     word_index += 1;
                     (ty, self.unmarshal_in(word, ty)?)
@@ -3571,7 +3602,7 @@ impl<'ctx> Compiler<'ctx> {
             };
             self.builder
                 .build_store(slot, stored)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
 
         // The instance — members write into it in declaration order.
@@ -3611,7 +3642,7 @@ impl<'ctx> Compiler<'ctx> {
             let key_cstr = self
                 .builder
                 .build_global_string_ptr(&param.name.name, "lparkey")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let word = self.marshal_out(loaded)?;
             self.builder
                 .build_call(
@@ -3625,7 +3656,7 @@ impl<'ctx> Compiler<'ctx> {
                     ],
                     "lparset",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             if let Some((p, kind)) = loaded_owned {
                 match kind {
                     1 => self.emit_drop(p)?,
@@ -3702,11 +3733,11 @@ impl<'ctx> Compiler<'ctx> {
             let member_slot = self.alloca(member_name, ty);
             self.builder
                 .build_store(member_slot, stored)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let key_cstr = self
                 .builder
                 .build_global_string_ptr(member_name, "lmemkey")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let word = self.marshal_out(v)?;
             self.builder
                 .build_call(
@@ -3720,7 +3751,7 @@ impl<'ctx> Compiler<'ctx> {
                     ],
                     "lmemset",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             if let Some(entry) = member_types.iter_mut().find(|(k, _)| k == member_name) {
                 entry.1 = ty;
             } else {
@@ -3746,11 +3777,11 @@ impl<'ctx> Compiler<'ctx> {
         let word = self
             .builder
             .build_ptr_to_int(instance, self.i64(), "lret")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop_all_slots()?;
         self.builder
             .build_return(Some(&word))
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.slots = saved_slots;
         self.scopes = saved_scopes;
@@ -3849,7 +3880,7 @@ impl<'ctx> Compiler<'ctx> {
         self.begin_scope();
         let instance_word = function
             .get_nth_param(0)
-            .ok_or_else(|| CompileError("missing instance value".to_string()))?
+            .ok_or_else(|| CompileError::bare("missing instance value".to_string()))?
             .into_int_value();
         let instance = self
             .builder
@@ -3858,7 +3889,7 @@ impl<'ctx> Compiler<'ctx> {
                 self.context.ptr_type(inkwell::AddressSpace::default()),
                 "runinst",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.layer_ctx = Some((instance, lt));
 
         // Run parameters bind exactly like function parameters — supplied
@@ -3869,7 +3900,7 @@ impl<'ctx> Compiler<'ctx> {
                 Some(ty) => {
                     let word = function
                         .get_nth_param(word_index)
-                        .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                        .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                         .into_int_value();
                     word_index += 1;
                     (ty, self.unmarshal_in(word, ty)?)
@@ -3917,7 +3948,7 @@ impl<'ctx> Compiler<'ctx> {
             };
             self.builder
                 .build_store(slot, stored)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
 
         self.block(&run_body)?;
@@ -3932,7 +3963,7 @@ impl<'ctx> Compiler<'ctx> {
             let zero = self.i64().const_int(0, false);
             self.builder
                 .build_return(Some(&zero))
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
 
         self.slots = saved_slots;
@@ -3988,7 +4019,7 @@ impl<'ctx> Compiler<'ctx> {
         let initial = self.marshal_out(input)?;
         self.builder
             .build_store(flow_slot, initial)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         // nblocks = len / lines — exact by construction.
         let len_fn = self
@@ -3998,7 +4029,7 @@ impl<'ctx> Compiler<'ctx> {
         let len_call = self
             .builder
             .build_call(len_fn, &[chain.into()], "chainlen")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(total_len)) =
             len_call.try_as_basic_value()
         else {
@@ -4011,7 +4042,7 @@ impl<'ctx> Compiler<'ctx> {
                 self.i64().const_int(lines_len, false),
                 "chainblocks",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         let function = self
             .builder
@@ -4021,28 +4052,28 @@ impl<'ctx> Compiler<'ctx> {
         let blk_slot = self.temp_alloca("chain_blk", ScalarTy::Int);
         self.builder
             .build_store(blk_slot, self.i64().const_zero())
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let cond_block = self.context.append_basic_block(function, "chainrun_cond");
         let body_block = self.context.append_basic_block(function, "chainrun_body");
         let inc_block = self.context.append_basic_block(function, "chainrun_inc");
         let after_block = self.context.append_basic_block(function, "chainrun_after");
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(cond_block);
         let blk = self
             .builder
             .build_load(self.i64(), blk_slot, "chainrun_blk")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let cont = self
             .builder
             .build_int_compare(inkwell::IntPredicate::SLT, blk, nblocks, "chainrun_cont")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_conditional_branch(cont, body_block, after_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(body_block);
         let flow_ty = input_ty;
@@ -4053,12 +4084,12 @@ impl<'ctx> Compiler<'ctx> {
                 .build_int_mul(
                     self.builder
                         .build_load(self.i64(), blk_slot, "chainrun_blk2")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                         .into_int_value(),
                     self.i64().const_int(lines_len, false),
                     "chainbase",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let index = self
                 .builder
                 .build_int_add(
@@ -4066,7 +4097,7 @@ impl<'ctx> Compiler<'ctx> {
                     self.i64().const_int(line_no as u64, false),
                     "chainidx",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let get_fn = self
                 .module
                 .get_function("galva_rt_list_get")
@@ -4079,7 +4110,7 @@ impl<'ctx> Compiler<'ctx> {
                     &[chain.into(), index.into(), tag4.into()],
                     "chainelem",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(elem_word)) =
                 get_call.try_as_basic_value()
             else {
@@ -4089,13 +4120,13 @@ impl<'ctx> Compiler<'ctx> {
             let elem = self
                 .builder
                 .build_int_to_ptr(elem_word, ptr_ty, "chainelemp")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             // The flowing word becomes the call's argument — ownership moves
             // into the callee exactly once.
             let flow_word = self
                 .builder
                 .build_load(self.i64(), flow_slot, "chainflow")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                 .into_int_value();
             let flow_val = self.unmarshal_in(flow_word, flow_ty)?;
             let result = self.call_layer_run(elem, *lt, vec![(None, flow_val)])?;
@@ -4122,35 +4153,35 @@ impl<'ctx> Compiler<'ctx> {
             let word = self.marshal_out(result)?;
             self.builder
                 .build_store(flow_slot, word)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         self.builder
             .build_unconditional_branch(inc_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(inc_block);
         let cur = self
             .builder
             .build_load(self.i64(), blk_slot, "chainrun_cur")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let next = self
             .builder
             .build_int_add(cur, self.i64().const_int(1, false), "chainrun_next")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_store(blk_slot, next)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(after_block);
         self.emit_drop_list(chain, ScalarTy::ChainType(ct))?;
         let final_word = self
             .builder
             .build_load(self.i64(), flow_slot, "chainfinal")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         self.unmarshal_in(final_word, flow_ty)
     }
@@ -4251,7 +4282,7 @@ impl<'ctx> Compiler<'ctx> {
         let inst_word = self
             .builder
             .build_ptr_to_int(instance, self.i64(), "instword")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         words.push(inst_word.into());
         for v in supplied {
             let v = match v {
@@ -4277,12 +4308,12 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &words, "runcall")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         // The caller's own instance handle drops after the call — the callee
         // only ever borrowed it.
         self.emit_drop_obj(instance)?;
         let ret_ty = self.ret_types.get(&key).copied().ok_or_else(|| {
-            CompileError(format!(
+            CompileError::bare(format!(
                 "`{layer_name}`s run has no `return` — a layer call must produce a value in the compiled subset"
             ))
         })?;
@@ -4326,7 +4357,7 @@ impl<'ctx> Compiler<'ctx> {
                 );
             };
             let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&std_dir)
-                .map_err(|e| CompileError(format!("cannot read {}: {e}", std_dir.display())))?
+                .map_err(|e| CompileError::bare(format!("cannot read {}: {e}", std_dir.display())))?
                 .filter_map(|entry| entry.ok().map(|e| e.path()))
                 .filter(|p| p.extension().is_some_and(|ext| ext == "gva"))
                 .collect();
@@ -4399,7 +4430,7 @@ impl<'ctx> Compiler<'ctx> {
             ));
         }
         let source = std::fs::read_to_string(resolved)
-            .map_err(|e| CompileError(format!("cannot read {}: {e}", resolved.display())))?;
+            .map_err(|e| CompileError::bare(format!("cannot read {}: {e}", resolved.display())))?;
         let parsed = galva_syntax::parser::parse_str(&source);
         if parsed.diagnostics.has_errors() {
             return err(format!("the module {} does not parse", resolved.display()));
@@ -4428,9 +4459,13 @@ impl<'ctx> Compiler<'ctx> {
                     // Private to its file — invisible, exactly the rule.
                 }
                 other => {
-                    return err(format!(
-                        "this module statement is not in the compiled subset yet: {other:?}"
-                    ));
+                    return err_at(
+                        stmt.span,
+                        format!(
+                            "{} is not in the compiled subset yet (inside a module)",
+                            other.name()
+                        ),
+                    );
                 }
             }
         }
@@ -4567,7 +4602,7 @@ impl<'ctx> Compiler<'ctx> {
                 Some(ty) => {
                     let word = function
                         .get_nth_param(word_index)
-                        .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                        .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                         .into_int_value();
                     word_index += 1;
                     (ty, self.unmarshal_in(word, ty)?)
@@ -4615,17 +4650,17 @@ impl<'ctx> Compiler<'ctx> {
             };
             self.builder
                 .build_store(slot, stored)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         match &decl.body {
             FnBody::Block(block) => self
                 .block(block)
-                .map_err(|e| CompileError(format!("in `{name}`: {}", e.0)))?,
+                .map_err(|e| CompileError::bare(format!("in `{name}`: {}", e.message)))?,
             FnBody::Expr(e) => {
                 // `fn f(x) = expr` is exactly `fn f(x) { return expr }`.
                 let v = self
                     .expr(e)
-                    .map_err(|e| CompileError(format!("in `{name}`: {}", e.0)))?;
+                    .map_err(|e| CompileError::bare(format!("in `{name}`: {}", e.message)))?;
                 let ty = match v {
                     Val::Int(_) => ScalarTy::Int,
                     Val::Float(_) => ScalarTy::Float,
@@ -4649,7 +4684,7 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop_all_slots()?;
                 self.builder
                     .build_return(Some(&word))
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             }
         }
         let terminated = self
@@ -4664,7 +4699,7 @@ impl<'ctx> Compiler<'ctx> {
             let zero = self.i64().const_int(0, false);
             self.builder
                 .build_return(Some(&zero))
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
 
         self.compiling.pop();
@@ -4695,7 +4730,7 @@ impl<'ctx> Compiler<'ctx> {
                     .expect("declared in the runtime");
                 self.builder
                     .build_call(function, &[handle.into()], "backward")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.emit_drop(handle)?;
                 return Ok(Val::Int(self.i64().const_int(0, false)));
             }
@@ -4707,7 +4742,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Int(i) => self
                         .builder
                         .build_signed_int_to_float(i, self.context.f64_type(), "lrf")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                     _ => {
                         self.emit_drop(handle)?;
                         return err("`descend` needs a numeric learning rate");
@@ -4720,7 +4755,7 @@ impl<'ctx> Compiler<'ctx> {
                 let call = self
                     .builder
                     .build_call(function, &[handle.into(), lr.into()], "descend")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 // No drop here — the shared epilogue consumes the handle.
                 match call.try_as_basic_value() {
                     either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => Ok(p),
@@ -4736,7 +4771,7 @@ impl<'ctx> Compiler<'ctx> {
                 let call = self
                     .builder
                     .build_call(function, &[handle.into()], "item")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.emit_drop(handle)?;
                 return match call.try_as_basic_value() {
                     either::Either::Left(inkwell::values::BasicValueEnum::FloatValue(f)) => {
@@ -4801,7 +4836,7 @@ impl<'ctx> Compiler<'ctx> {
                 let ov = self
                     .builder
                     .build_global_string_ptr(&over, "overnames")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let v = self.expr(&other.value)?;
                 let b = self.as_tensor_handle(v)?;
                 let result = self.rt_call_tensor(
@@ -4857,7 +4892,7 @@ impl<'ctx> Compiler<'ctx> {
                 let ov = self
                     .builder
                     .build_global_string_ptr(&over, "overnames")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let rt = if name == "sum" {
                     "galva_rt_sum"
                 } else {
@@ -4881,7 +4916,7 @@ impl<'ctx> Compiler<'ctx> {
                 let sp = self
                     .builder
                     .build_global_string_ptr(&spec, "renamespec")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let result = self.rt_call_tensor(
                     "galva_rt_rename",
                     &[handle.into(), sp.as_pointer_value().into()],
@@ -4915,7 +4950,7 @@ impl<'ctx> Compiler<'ctx> {
                 let ax = self
                     .builder
                     .build_global_string_ptr(&axis, "splitax")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let (names, sizes, count) = self.compile_axis_specs(entries)?;
                 let result = self.rt_call_tensor(
                     "galva_rt_split",
@@ -4976,7 +5011,7 @@ impl<'ctx> Compiler<'ctx> {
                 let ov = self
                     .builder
                     .build_global_string_ptr(&over, "narrowax")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let result = self.rt_call_tensor(
                     "galva_rt_narrow",
                     &[
@@ -5064,13 +5099,13 @@ impl<'ctx> Compiler<'ctx> {
         let names_ptr = self
             .builder
             .build_global_string_ptr(&names, "fdnames")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let count = axes_spec.len();
         let i64arr = self.i64().array_type(count as u32);
         let sizes_arr = self
             .builder
             .build_alloca(i64arr, "fdsizes")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         for (i, (_, size_expr)) in axes_spec.iter().enumerate() {
             let v = self.expr(size_expr)?;
             let size = self.as_int(v)?;
@@ -5083,11 +5118,11 @@ impl<'ctx> Compiler<'ctx> {
                         &[self.i64().const_int(0, false), idx],
                         "fdsp",
                     )
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             };
             self.builder
                 .build_store(ptr, size)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
 
         // `tensor(window, axes:)` — data from a list variable: the runtime
@@ -5128,14 +5163,14 @@ impl<'ctx> Compiler<'ctx> {
         let data_arr = self
             .builder
             .build_alloca(f64arr, "fddata")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         for (i, scalar) in scalars.iter().enumerate() {
             let v = self.expr(scalar)?;
             let f = match v {
                 Val::Int(iv) => self
                     .builder
                     .build_signed_int_to_float(iv, self.context.f64_type(), "fdv")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 Val::Float(fv) => fv,
                 _ => return err("tensor data entries must be numbers"),
             };
@@ -5148,11 +5183,11 @@ impl<'ctx> Compiler<'ctx> {
                         &[self.i64().const_int(0, false), idx],
                         "fddp",
                     )
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             };
             self.builder
                 .build_store(ptr, f)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
 
         self.rt_call_tensor(
@@ -5204,7 +5239,7 @@ impl<'ctx> Compiler<'ctx> {
                     &[handle.into(), idx.into(), is_tensor.into()],
                     "ldget",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
                 call.try_as_basic_value()
             else {
@@ -5258,7 +5293,7 @@ impl<'ctx> Compiler<'ctx> {
                             slot,
                             "dest_old",
                         )
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                         .into_pointer_value();
                     if existing_ty == ScalarTy::Tensor {
                         self.emit_drop(old)?;
@@ -5277,7 +5312,7 @@ impl<'ctx> Compiler<'ctx> {
                 }
                 self.builder
                     .build_store(slot, stored)
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 continue;
             }
             if let Some(scope) = self.scopes.last_mut() {
@@ -5307,7 +5342,7 @@ impl<'ctx> Compiler<'ctx> {
             };
             self.builder
                 .build_store(slot, stored)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         self.emit_drop_list(handle, lty)?;
         Ok(())
@@ -5496,7 +5531,7 @@ impl<'ctx> Compiler<'ctx> {
         let store_word = self
             .builder
             .build_ptr_to_int(store, self.i64(), "clstore")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let mut words = vec![store_word.into()];
         for v in supplied {
             words.push(self.marshal_out(v)?.into());
@@ -5504,7 +5539,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &words, "closurecall")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop_obj(store)?;
         let either::Either::Left(word) = call.try_as_basic_value() else {
             return err("a closure body did not return a word — internal error");
@@ -5569,7 +5604,7 @@ impl<'ctx> Compiler<'ctx> {
         let store = self
             .builder
             .build_int_to_ptr(store_word, ptr_ty, "clcapture")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         for (name, ty) in &info.captures {
             self.store_backed.insert(name.clone(), (store, *ty));
         }
@@ -5579,7 +5614,7 @@ impl<'ctx> Compiler<'ctx> {
             let ty = types[i].expect("lambdas supply every parameter");
             let word = function
                 .get_nth_param(word_index)
-                .ok_or_else(|| CompileError("missing parameter value".to_string()))?
+                .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                 .into_int_value();
             let v = self.unmarshal_in(word, ty)?;
             let slot = self.alloca(&param.name.name, ty);
@@ -5602,7 +5637,7 @@ impl<'ctx> Compiler<'ctx> {
             };
             self.builder
                 .build_store(slot, raw)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             if let Some(scope) = self.scopes.last_mut() {
                 scope.push(param.name.name.clone());
             }
@@ -5628,7 +5663,7 @@ impl<'ctx> Compiler<'ctx> {
         self.emit_drop_all_slots()?;
         self.builder
             .build_return(Some(&word))
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.slots = saved_slots;
         self.scopes = saved_scopes;
@@ -5698,7 +5733,7 @@ impl<'ctx> Compiler<'ctx> {
         );
         self.builder
             .build_store(anchor_slot, anchor)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(format!("closure_anchor_{}", self.closure_types.len()));
         }
@@ -5749,7 +5784,7 @@ impl<'ctx> Compiler<'ctx> {
         let idx_slot = self.temp_alloca("chain_idx", ScalarTy::Int);
         self.builder
             .build_store(idx_slot, self.i64().const_zero())
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         if let Some(var) = var {
             let slot = self.alloca(&var.name, ScalarTy::Int);
             self.slots.insert(var.name.clone(), (slot, ScalarTy::Int));
@@ -5764,21 +5799,21 @@ impl<'ctx> Compiler<'ctx> {
         let after_block = self.context.append_basic_block(function, "chain_after");
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(cond_block);
         let cur = self
             .builder
             .build_load(self.i64(), idx_slot, "chain_cur")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let cont = self
             .builder
             .build_int_compare(inkwell::IntPredicate::SLT, cur, count_v, "chain_cont")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_conditional_branch(cont, body_block, after_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(body_block);
         // Bind the iteration variable for the line expressions.
@@ -5786,7 +5821,7 @@ impl<'ctx> Compiler<'ctx> {
             let (slot, _) = self.slots[&var.name.clone()];
             self.builder
                 .build_store(slot, cur)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         let mut line_types: Vec<usize> = Vec::new();
         for inner in &body.stmts {
@@ -5806,7 +5841,7 @@ impl<'ctx> Compiler<'ctx> {
             let word = self
                 .builder
                 .build_ptr_to_int(handle, self.i64(), "chainword")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let push_fn = self
                 .module
                 .get_function("galva_rt_list_push")
@@ -5817,29 +5852,29 @@ impl<'ctx> Compiler<'ctx> {
                     &[chain.into(), word.into(), tag4.into()],
                     "chainpush",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             self.emit_drop_obj(handle)?;
         }
         self.builder
             .build_unconditional_branch(inc_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(inc_block);
         let cur2 = self
             .builder
             .build_load(self.i64(), idx_slot, "chain_cur2")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let next = self
             .builder
             .build_int_add(cur2, self.i64().const_int(1, false), "chain_next")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_store(idx_slot, next)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(after_block);
         self.end_scope()?;
@@ -5871,7 +5906,7 @@ impl<'ctx> Compiler<'ctx> {
         }
         self.builder
             .build_store(idx_slot, self.i64().const_zero())
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let var_slot = var.as_ref().map(|v| {
             let slot = self.alloca(&v.name, ScalarTy::Int);
             if let Some(scope) = self.scopes.last_mut() {
@@ -5886,31 +5921,31 @@ impl<'ctx> Compiler<'ctx> {
         let after_block = self.context.append_basic_block(function, "rep_after");
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(cond_block);
         let cur = self
             .builder
             .build_load(self.i64(), idx_slot, "rep_cur")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let keep_going = self
             .builder
             .build_int_compare(IntPredicate::SLT, cur, count_v, "rep_cond")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_conditional_branch(keep_going, body_block, after_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(body_block);
         if let Some(slot) = var_slot {
             let cur2 = self
                 .builder
                 .build_load(self.i64(), idx_slot, "rep_cur2")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             self.builder
                 .build_store(slot, cur2)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         let depth = self.scopes.len();
         self.loop_stack.push((after_block, inc_block, depth));
@@ -5924,18 +5959,18 @@ impl<'ctx> Compiler<'ctx> {
         let cur3 = self
             .builder
             .build_load(self.i64(), idx_slot, "rep_cur3")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let next = self
             .builder
             .build_int_add(cur3, self.i64().const_int(1, false), "rep_next")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_store(idx_slot, next)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder.position_at_end(after_block);
         self.end_scope()?;
         Ok(Val::Int(self.i64().const_zero()))
@@ -5970,21 +6005,21 @@ impl<'ctx> Compiler<'ctx> {
         }
         self.builder
             .build_store(slot, start_v)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         // The hidden iteration counter of ADR 0006 — a plain integer slot
         // invisible to user code, incremented on the back-edge like the
         // oracle's counter.
         let counter_slot = self.temp_alloca("every_counter", ScalarTy::Int);
         self.builder
             .build_store(counter_slot, self.i64().const_int(0, false))
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         let cond_block = self.context.append_basic_block(function, "for_cond");
         let body_block = self.context.append_basic_block(function, "for_body");
         let after_block = self.context.append_basic_block(function, "for_after");
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(cond_block);
         let loaded = self.load(var)?;
@@ -5994,15 +6029,15 @@ impl<'ctx> Compiler<'ctx> {
         } else {
             self.builder
                 .build_int_sub(end_v, self.i64().const_int(1, false), "limit")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
         };
         let keep_going = self
             .builder
             .build_int_compare(IntPredicate::SLE, current, limit, "cond")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_conditional_branch(keep_going, body_block, after_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         let inc_block = self.context.append_basic_block(function, "for_inc");
         self.builder.position_at_end(body_block);
@@ -6021,27 +6056,27 @@ impl<'ctx> Compiler<'ctx> {
         let count_loaded = self
             .builder
             .build_load(self.i64(), counter_slot, "everycount")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let count_next = self
             .builder
             .build_int_add(count_loaded, self.i64().const_int(1, false), "everynext")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_store(counter_slot, count_next)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let loaded = self.load(var)?;
         let current = self.as_int(loaded)?;
         let next = self
             .builder
             .build_int_add(current, self.i64().const_int(1, false), "next")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_store(slot, next)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder.position_at_end(after_block);
         Ok(())
     }
@@ -6078,7 +6113,7 @@ impl<'ctx> Compiler<'ctx> {
         let len_call = self
             .builder
             .build_call(len_fn, &[list.into()], "forlen")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(len)) =
             len_call.try_as_basic_value()
         else {
@@ -6097,7 +6132,7 @@ impl<'ctx> Compiler<'ctx> {
         }
         self.builder
             .build_store(idx_slot, self.i64().const_zero())
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let slot = self.alloca(var, elem);
         // Null/zero initial content — the unconditional drop inside the loop
         // is safe on null (the runtime guards it).
@@ -6111,7 +6146,7 @@ impl<'ctx> Compiler<'ctx> {
         };
         self.builder
             .build_store(slot, zero)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         // Register so the final element drops at scope end.
         if let Some(scope) = self.scopes.last_mut() {
             scope.push(var.to_string());
@@ -6122,21 +6157,21 @@ impl<'ctx> Compiler<'ctx> {
         let after_block = self.context.append_basic_block(function, "forl_after");
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(cond_block);
         let cur = self
             .builder
             .build_load(self.i64(), idx_slot, "forl_cur")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let keep_going = self
             .builder
             .build_int_compare(IntPredicate::SLT, cur, len, "forl_cond")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_conditional_branch(keep_going, body_block, after_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.builder.position_at_end(body_block);
         // Extract this iteration's element — owned by the loop variable.
@@ -6159,7 +6194,7 @@ impl<'ctx> Compiler<'ctx> {
                 &[list.into(), cur.into(), is_tensor.into()],
                 "forl_get",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
             call.try_as_basic_value()
         else {
@@ -6179,7 +6214,7 @@ impl<'ctx> Compiler<'ctx> {
                     slot,
                     "forl_old",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                 .into_pointer_value();
             if elem == ScalarTy::Tensor {
                 self.emit_drop(old)?;
@@ -6211,7 +6246,7 @@ impl<'ctx> Compiler<'ctx> {
         };
         self.builder
             .build_store(slot, stored)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         let inc_block = self.context.append_basic_block(function, "forl_inc");
         let depth = self.scopes.len();
@@ -6231,18 +6266,18 @@ impl<'ctx> Compiler<'ctx> {
         let cur = self
             .builder
             .build_load(self.i64(), idx_slot, "forl_cur2")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_int_value();
         let next = self
             .builder
             .build_int_add(cur, self.i64().const_int(1, false), "forl_next")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_store(idx_slot, next)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder
             .build_unconditional_branch(cond_block)
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.builder.position_at_end(after_block);
         self.emit_drop_list(list, lty)?;
         Ok(())
@@ -6351,7 +6386,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &[handle.into()], "llen")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop_list(handle, lty)?;
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::IntValue(n)) => Ok(Val::Int(n)),
@@ -6367,7 +6402,7 @@ impl<'ctx> Compiler<'ctx> {
             .expect("declared in the runtime");
         self.builder
             .build_call(function, &[handle.into()], "odrop")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         Ok(())
     }
 
@@ -6379,7 +6414,7 @@ impl<'ctx> Compiler<'ctx> {
             .expect("declared in the runtime");
         self.builder
             .build_call(function, &[handle.into()], "sdrop")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         Ok(())
     }
 
@@ -6388,7 +6423,7 @@ impl<'ctx> Compiler<'ctx> {
         let bytes = self
             .builder
             .build_global_string_ptr(text, "strlit")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let len = self.i64().const_int(text.len() as u64, false);
         let function = self
             .module
@@ -6401,7 +6436,7 @@ impl<'ctx> Compiler<'ctx> {
                 &[bytes.as_pointer_value().into(), len.into()],
                 "snew",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
                 Ok(Val::Text(p))
@@ -6447,7 +6482,7 @@ impl<'ctx> Compiler<'ctx> {
                 let call = self
                     .builder
                     .build_call(function, &[p.into()], "sft")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.emit_drop(p)?;
                 return match call.try_as_basic_value() {
                     either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(h)) => Ok(h),
@@ -6472,7 +6507,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &[arg.into()], "sfrom")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => Ok(p),
             _ => err("string conversion did not return a handle — internal error"),
@@ -6509,7 +6544,7 @@ impl<'ctx> Compiler<'ctx> {
                     let call = self
                         .builder
                         .build_call(concat, &[prev.into(), piece.into()], "scat")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                     self.emit_drop_str(prev)?;
                     self.emit_drop_str(piece)?;
                     match call.try_as_basic_value() {
@@ -6545,7 +6580,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &[logits.into(), targets.into()], "acc")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop(logits)?;
         self.emit_drop(targets)?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
@@ -6556,7 +6591,7 @@ impl<'ctx> Compiler<'ctx> {
         let f = self
             .builder
             .build_bit_cast(word, self.context.f64_type(), "accf")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_float_value();
         Ok(Val::Float(f))
     }
@@ -6588,7 +6623,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &[path.into()], "idx")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop_str(path)?;
         let either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(handle)) =
             call.try_as_basic_value()
@@ -6618,7 +6653,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &[path.into()], "chartok")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop_str(path)?;
         let either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(handle)) =
             call.try_as_basic_value()
@@ -6671,7 +6706,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &[ids.into(), path.into()], "detok")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop(ids)?;
         self.emit_drop_str(path)?;
         match call.try_as_basic_value() {
@@ -6760,7 +6795,7 @@ impl<'ctx> Compiler<'ctx> {
             let key_bytes = self
                 .builder
                 .build_global_string_ptr(key, "nmemkey")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let function = self
                 .module
                 .get_function("galva_rt_obj_get")
@@ -6772,7 +6807,7 @@ impl<'ctx> Compiler<'ctx> {
                     &[handle.into(), key_bytes.as_pointer_value().into()],
                     "nmemget",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
                 call.try_as_basic_value()
             else {
@@ -6783,14 +6818,14 @@ impl<'ctx> Compiler<'ctx> {
             return Ok(Val::Object(
                 self.builder
                     .build_int_to_ptr(word, ptr_ty, "un")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 nested,
             ));
         }
         let key_bytes = self
             .builder
             .build_global_string_ptr(key, "objkey")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let function = self
             .module
             .get_function("galva_rt_obj_get")
@@ -6802,7 +6837,7 @@ impl<'ctx> Compiler<'ctx> {
                 &[handle.into(), key_bytes.as_pointer_value().into()],
                 "oget",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop_obj(handle)?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
             call.try_as_basic_value()
@@ -6905,7 +6940,7 @@ impl<'ctx> Compiler<'ctx> {
             let key_ptr = self
                 .builder
                 .build_global_string_ptr(&key, "objkey")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             self.builder
                 .build_call(
                     set_fn,
@@ -6918,7 +6953,7 @@ impl<'ctx> Compiler<'ctx> {
                     ],
                     "oset",
                 )
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             // The object owns its clone — the value evaluated here still
             // belongs to this frame and is dropped exactly once.
             if let Some((p, kind)) = owned_handle {
@@ -7063,7 +7098,7 @@ impl<'ctx> Compiler<'ctx> {
                 &[list.into(), word.into(), is_tensor.into()],
                 "lpush",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         if let Some((p, kind)) = owned {
             match kind {
                 1 => self.emit_drop(p)?,
@@ -7125,7 +7160,7 @@ impl<'ctx> Compiler<'ctx> {
                 &[handle.into(), idx.into(), is_tensor.into()],
                 "lget",
             )
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         self.emit_drop_list(handle, lty)?;
         let either::Either::Left(inkwell::values::BasicValueEnum::IntValue(word)) =
             call.try_as_basic_value()
@@ -7168,12 +7203,12 @@ impl<'ctx> Compiler<'ctx> {
         let names_ptr = self
             .builder
             .build_global_string_ptr(&joined, "axspec")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         let array_type = self.i64().array_type(sizes.len() as u32);
         let arr = self
             .builder
             .build_alloca(array_type, "axspecsizes")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         for (i, size) in sizes.iter().enumerate() {
             let idx = self.i64().const_int(i as u64, false);
             let ptr = unsafe {
@@ -7184,11 +7219,11 @@ impl<'ctx> Compiler<'ctx> {
                         &[self.i64().const_int(0, false), idx],
                         "axspecp",
                     )
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             };
             self.builder
                 .build_store(ptr, *size)
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         Ok((names_ptr.as_pointer_value(), arr, sizes.len() as u64))
     }
@@ -7235,7 +7270,7 @@ impl<'ctx> Compiler<'ctx> {
                 let f = self
                     .builder
                     .build_signed_int_to_float(i, self.context.f64_type(), "tof")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.scalar_math(name, f)
             }
             Val::Float(f) => {
@@ -7262,7 +7297,7 @@ impl<'ctx> Compiler<'ctx> {
         let call = self
             .builder
             .build_call(function, &[f.into()], "scalarmath")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::FloatValue(v)) => {
                 Ok(Val::Float(v))
@@ -7296,7 +7331,7 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(me
                     .builder
                     .build_global_string_ptr(over, "axis1")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
                     .as_pointer_value())
             };
         let tensor_arg = |me: &mut Self,
@@ -7418,7 +7453,7 @@ impl<'ctx> Compiler<'ctx> {
         let over_ptr = self
             .builder
             .build_global_string_ptr(&over, "overnames")
-            .map_err(|e| CompileError(format!("builder error: {e}")))?;
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         let consume = |me: &mut Self,
                        arg: &galva_syntax::ast::Arg|
@@ -7511,7 +7546,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Int(i) => self
                         .builder
                         .build_signed_int_to_float(i, self.context.f64_type(), "fval")
-                        .map_err(|e| CompileError(format!("builder error: {e}")))?,
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                     Val::Float(f) => f,
                     _ => return err("`full`'s value must be a number"),
                 };
@@ -7519,6 +7554,92 @@ impl<'ctx> Compiler<'ctx> {
             }
             _ => unreachable!("filtered by the caller"),
         }
+    }
+
+    /// Print a constant string through the runtime — one stdout for
+    /// everything, so the order of mixed prints stays exact.
+    fn emit_print_literal(&mut self, text: &str) -> Result<(), CompileError> {
+        let s = self
+            .builder
+            .build_global_string_ptr(text, "plstr")
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        let function = self
+            .module
+            .get_function("galva_rt_print_cstr")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(function, &[s.as_pointer_value().into()], "printlit")
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        Ok(())
+    }
+
+    /// Emit the kind descriptor for one object shape: `[count, kind…]` at the
+    /// returned offset inside `out`. Kind codes are the list protocol extended
+    /// — negative values point at nested descriptors by absolute offset,
+    /// 30 `<function>`, 31 `<layer instance>`, 33 `none`, `1000+n` a chain.
+    fn object_descriptor(
+        &mut self,
+        shape: usize,
+        out: &mut Vec<i64>,
+        offsets: &mut std::collections::HashMap<usize, i64>,
+        depth: usize,
+    ) -> Result<i64, CompileError> {
+        if let Some(offset) = offsets.get(&shape) {
+            if *offset == 0 && depth > 0 {
+                return err("printing recursive object shapes is not in the compiled subset yet");
+            }
+            return Ok(*offset);
+        }
+        if depth > 8 {
+            return err("printing objects nested deeper than 8 is not in the compiled subset yet");
+        }
+        let offset = out.len() as i64;
+        offsets.insert(shape, offset);
+        out.push(0); // count, patched at the end
+        let Some(members) = self.obj_shapes.get(shape).cloned() else {
+            return err("an object shape the descriptor does not know");
+        };
+        // Member kinds are reserved BEFORE recursing — nested descriptors
+        // must land after this block, never interleaved inside it.
+        let base = out.len();
+        out.resize(base + members.len(), 0);
+        for (i, (member_name, ty)) in members.iter().enumerate() {
+            let kind: i64 = match ty {
+                ScalarTy::Int => 0,
+                ScalarTy::Float => 1,
+                ScalarTy::Bool => 2,
+                ScalarTy::Tensor => 3,
+                ScalarTy::Text => 4,
+                ScalarTy::NoneTy => 33,
+                ScalarTy::ClosureType(_) => 30,
+                ScalarTy::LayerType(_) => 31,
+                ScalarTy::ChainType(ct) => {
+                    1000 + self.chain_types.get(*ct).map(|c| c.len()).unwrap_or(0) as i64
+                }
+                ScalarTy::Object => {
+                    // The member's nested shape lives in the dedicated
+                    // registry — the same lookup member access performs.
+                    let Some(nested) = self
+                        .obj_nested_shapes
+                        .get(&(shape, member_name.clone()))
+                        .copied()
+                    else {
+                        return err(format!(
+                            "internal: nested object member `{member_name}` has no registered shape"
+                        ));
+                    };
+                    -self.object_descriptor(nested, out, offsets, depth + 1)?
+                }
+                ScalarTy::ListObject(_) | ScalarTy::ListLayer(_) => {
+                    return err("printing lists of objects is not in the compiled subset yet");
+                }
+                other if other.is_list() => 10 + other.print_kind() as i64,
+                _ => 0,
+            };
+            out[base + i] = kind;
+        }
+        out[offset as usize] = members.len() as i64;
+        Ok(offset)
     }
 
     fn emit_print(
@@ -7536,7 +7657,7 @@ impl<'ctx> Compiler<'ctx> {
                 .expect("declared in the runtime");
             self.builder
                 .build_call(function, &[p.into()], "printt")
-                .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             self.emit_drop(p)?;
             return Ok(self.i64().const_int(0, false));
         }
@@ -7549,7 +7670,7 @@ impl<'ctx> Compiler<'ctx> {
                     .expect("declared in the runtime");
                 self.builder
                     .build_call(function, &[handle.into()], "printn")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.emit_drop_str(handle)?;
             }
             Val::Holey(_) => {
@@ -7558,22 +7679,53 @@ impl<'ctx> Compiler<'ctx> {
                 );
             }
             Val::LayerInstance(p, _) => {
+                // The oracle prints a constant — so does the compiler.
+                self.emit_print_literal("<layer instance>")?;
                 self.emit_drop_obj(p)?;
-                return err("printing a layer instance is not in the compiled subset yet");
             }
             Val::Chain(p, ct) => {
+                // `<chain of N block(s)>` — N is compile-time knowledge.
+                let blocks = self.chain_types.get(ct).map(|c| c.len()).unwrap_or(0);
+                self.emit_print_literal(&format!("<chain of {blocks} block(s)>"))?;
                 self.emit_drop_list(p, ScalarTy::ChainType(ct))?;
-                return err("printing a chain is not in the compiled subset yet");
             }
             Val::Closure(p, _) => {
+                self.emit_print_literal("<function>")?;
                 self.emit_drop_obj(p)?;
-                return err("printing a closure is not in the compiled subset yet");
             }
-            Val::Object(p, _) => {
-                self.emit_drop_obj(p)?;
-                return err(
-                    "printing an object is not in the compiled subset yet — print its keys",
+            Val::Object(p, shape) => {
+                // `{ k: v, k: v }` — the runtime walks the members, the
+                // compiler hands it the kind descriptor it cannot recover.
+                let mut kinds = Vec::new();
+                let mut offsets = std::collections::HashMap::new();
+                self.object_descriptor(shape, &mut kinds, &mut offsets, 0)?;
+                let n = kinds.len() as u64;
+                let i64t = self.i64();
+                let arr_ty = i64t.array_type(n as u32);
+                let words: Vec<inkwell::values::IntValue> = kinds
+                    .iter()
+                    .map(|k| i64t.const_int(*k as u64, true))
+                    .collect();
+                let array = i64t.const_array(&words);
+                let global = self.module.add_global(
+                    arr_ty,
+                    Some(inkwell::AddressSpace::default()),
+                    "objkinds",
                 );
+                global.set_initializer(&array);
+                global.set_constant(true);
+                let function = self
+                    .module
+                    .get_function("galva_rt_print_object")
+                    .expect("declared in the runtime");
+                self.builder
+                    .build_call(
+                        function,
+                        &[p.into(), global.as_pointer_value().into()],
+                        "oprint",
+                    )
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                self.emit_drop_obj(p)?;
             }
             Val::Text(p) => {
                 let function = self
@@ -7582,7 +7734,7 @@ impl<'ctx> Compiler<'ctx> {
                     .expect("declared in the runtime");
                 self.builder
                     .build_call(function, &[p.into()], "sprint")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.emit_drop_str(p)?;
             }
             Val::Int(v) => {
@@ -7594,7 +7746,7 @@ impl<'ctx> Compiler<'ctx> {
                     .expect("declared in the runtime");
                 self.builder
                     .build_call(function, &[v.into()], "printi")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             }
             Val::Float(v) => {
                 // Through the runtime: Rust's Display, shortest round-trip —
@@ -7605,7 +7757,7 @@ impl<'ctx> Compiler<'ctx> {
                     .expect("declared in the runtime");
                 self.builder
                     .build_call(function, &[v.into()], "printf64")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             }
             Val::List(p, lty) => {
                 let kind = self.i64().const_int(lty.print_kind(), false);
@@ -7615,7 +7767,7 @@ impl<'ctx> Compiler<'ctx> {
                     .expect("declared in the runtime");
                 self.builder
                     .build_call(function, &[p.into(), kind.into()], "lprint")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 self.emit_drop_list(p, lty)?;
             }
             Val::Tensor(_) => unreachable!("tensors are handled before this match"),
@@ -7623,11 +7775,11 @@ impl<'ctx> Compiler<'ctx> {
                 let true_str = self
                     .builder
                     .build_global_string_ptr("true", "boolt")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let false_str = self
                     .builder
                     .build_global_string_ptr("false", "boolf")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 let bit = self.bool_bit(v);
                 let chosen = self
                     .builder
@@ -7637,7 +7789,7 @@ impl<'ctx> Compiler<'ctx> {
                         false_str.as_pointer_value(),
                         "boolstr",
                     )
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
                 // Through the runtime — one stdout for everything.
                 let function = self
                     .module
@@ -7645,7 +7797,7 @@ impl<'ctx> Compiler<'ctx> {
                     .expect("declared in the runtime");
                 self.builder
                     .build_call(function, &[chosen.into()], "printb")
-                    .map_err(|e| CompileError(format!("builder error: {e}")))?;
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
             }
         }
         Ok(self.i64().const_int(0, false))

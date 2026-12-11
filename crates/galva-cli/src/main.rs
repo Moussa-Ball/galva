@@ -100,7 +100,10 @@ fn build(args: &[String]) -> ExitCode {
     if let Err(err) =
         galva_codegen_llvm::compile_to_object_in(&parsed.program, &object_path, &base_dir)
     {
-        let diag = galva_diagnostics::Diagnostic::error(err.to_string()).with_code("E0301");
+        let mut diag = galva_diagnostics::Diagnostic::error(err.to_string()).with_code("E0301");
+        if let Some(span) = err.span {
+            diag = diag.with_label(galva_diagnostics::Label::primary(span, "here"));
+        }
         let out = render::render(&diag, &source, &path, color);
         eprintln!("{}", out.text);
         return ExitCode::FAILURE;

@@ -38,6 +38,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cannot yet see — consistently in both engines, and visibly logged here
   rather than forgotten.
 
+### Added — M5 polish, first slice: printing and locations in native compilation
+
+- `print` of composite values compiles byte-exact with the oracle: objects
+  (nested included — the compiler hands the runtime a kind descriptor it
+  cannot recover), layer instances (`<layer instance>`), closures
+  (`<function>`), chains — plus the lists that already printed.
+- Native compile errors now carry source locations: the subset-boundary
+  dispatches (statements, expressions, module statements) point at the exact
+  code instead of printing bare strings — and name the construct in plain
+  words instead of dumping raw AST internals. Honestly remaining: deep
+  runtime-shaping errors still surface spanless; they are the backstop, not
+  the goal.
+- Test harnesses pick the freshest runtime archive — a stale release build
+  used to shadow the one tests just built.
+
 ### Milestone — M4 (standard library for networks and training) is done
 
 Every word of the scope line exists, tested and documented: `Linear` and
