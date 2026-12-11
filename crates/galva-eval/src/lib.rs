@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 mod prof;
 mod tensors;
+mod tokenizer;
 
 use galva_diagnostics::{Diagnostic, Label, Span};
 use galva_syntax::ast::*;
@@ -37,6 +38,10 @@ pub enum Value {
     },
     Function(Rc<Closure>),
     Builtin(&'static str),
+    /// A trained BPE tokenizer (ADR 0013) — pieces and merge table live in
+    /// Rust because Galva text has no character arithmetic; the value itself
+    /// is first-class in the language.
+    Tokenizer(Rc<tokenizer::Tokenizer>),
     Tensor(Rc<Tensor>),
     LayerDef(Rc<LayerDef>),
     LayerInstance(Rc<LayerInstance>),
@@ -93,6 +98,7 @@ impl Value {
             Value::LayerDef(_) => "layer",
             Value::LayerInstance(_) => "layer",
             Value::Chain(_) => "chain",
+            Value::Tokenizer(_) => "tokenizer",
         }
     }
 
@@ -156,6 +162,7 @@ impl Value {
             Value::LayerDef(def) => format!("<layer {}>", def.name),
             Value::LayerInstance(_) => "<layer instance>".to_string(),
             Value::Chain(blocks) => format!("<chain of {} block(s)>", blocks.len()),
+            Value::Tokenizer(tok) => format!("<tokenizer of {} pieces>", tok.pieces.len()),
             Value::Tensor(t) => {
                 // A scalar prints as the number itself — `loss` reads like a loss.
                 if t.data.len() == 1 {
@@ -513,6 +520,7 @@ impl Interpreter {
             "conv1d",
             "conv2d",
             "charTokens",
+            "trainTokenizer",
             "text",
             "detokenize",
         ] {
@@ -2127,6 +2135,32 @@ impl Interpreter {
                 arity(1)?;
                 Ok(Value::Text(Rc::new(values[0].type_name().to_string())))
             }
+            "trainTokenizer" => {
+                // trainTokenizer(path, vocab: n) — byte-pair encoding trained
+                // on the corpus itself (ADR 0013): the tokenizer is a model
+                // the user trains, deterministic, first-class.
+                arity(2)?;
+                let Value::Text(path) = &values[0] else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`trainTokenizer` needs a file path or glob",
+                    ));
+                };
+                let Some(vocab) = as_float(&values[1]).map(|v| v as usize) else {
+                    return Err(RuntimeError::new(span, "`vocab` is a whole number"));
+                };
+                let paths = tensors::expand_glob_pub(path, span)?;
+                let mut corpus = String::new();
+                for one in &paths {
+                    let part = std::fs::read_to_string(one)
+                        .map_err(|_| RuntimeError::new(span, format!("cannot read `{one}`")))?;
+                    corpus.push_str(&part);
+                    corpus.push('\n');
+                }
+                let tok = tokenizer::Tokenizer::train(&corpus, vocab)
+                    .map_err(|e| RuntimeError::new(span, e))?;
+                Ok(Value::Tokenizer(Rc::new(tok)))
+            }
             "relu" | "exp" | "log" | "tanh" | "sigmoid" | "sin" | "cos"
                 if matches!(values.first(), Some(Value::Tensor(_))) =>
             {
@@ -2263,6 +2297,56 @@ impl Interpreter {
             (Value::List(_) | Value::Text(_), "len") => {
                 let n = items_as_len(target).unwrap_or(0);
                 Ok(Some(Value::Int(n)))
+            }
+            (Value::Tokenizer(tok), "encode") => {
+                // tok.encode(text) — piece ids on the dynamic tokens axis.
+                let values = self.eval_args(args, env)?;
+                let Some(Value::Text(text)) = values.first() else {
+                    return Err(RuntimeError::new(span, "`encode` needs the text to encode"));
+                };
+                let ids = tok.encode(text).map_err(|e| RuntimeError::new(span, e))?;
+                let data: Vec<f32> = ids.iter().map(|i| *i as f32).collect();
+                let tensor = galva_tensor::Tensor::from_data(
+                    vec![galva_tensor::Axis::new("tokens", data.len())],
+                    data,
+                )
+                .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(tensor)))
+            }
+            (Value::Tokenizer(tok), "encodeFile") => {
+                // tok.encodeFile(path) — a whole corpus file (or glob) as one
+                // id stream: the training pipeline encodes once, then batches.
+                let values = self.eval_args(args, env)?;
+                let Some(Value::Text(path)) = values.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`encodeFile` needs a file path or glob",
+                    ));
+                };
+                let paths = tensors::expand_glob_pub(path, span)?;
+                let mut data: Vec<f32> = Vec::new();
+                for one in &paths {
+                    let text = std::fs::read_to_string(one)
+                        .map_err(|_| RuntimeError::new(span, format!("cannot read `{one}`")))?;
+                    let ids = tok.encode(&text).map_err(|e| RuntimeError::new(span, e))?;
+                    data.extend(ids.iter().map(|i| *i as f32));
+                }
+                let tensor = galva_tensor::Tensor::from_data(
+                    vec![galva_tensor::Axis::new("tokens", data.len())],
+                    data,
+                )
+                .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(tensor)))
+            }
+            (Value::Tokenizer(tok), "decode") => {
+                // tok.decode(ids) — the text back, byte for byte (SPEC §6.6).
+                let values = self.eval_args(args, env)?;
+                let Some(Value::Tensor(ids)) = values.first() else {
+                    return Err(RuntimeError::new(span, "`decode` needs an id tensor"));
+                };
+                let raw: Vec<u32> = ids.data.iter().map(|v| *v as u32).collect();
+                let text = tok.decode(&raw).map_err(|e| RuntimeError::new(span, e))?;
+                Ok(Some(Value::Text(Rc::new(text))))
             }
             (Value::Object(entries), "keys") => {
                 let keys: Vec<Value> = entries

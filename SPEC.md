@@ -260,6 +260,38 @@ imgs   = images("mnist/train/")           // [batch, height, width, channels]
   error in plain words naming the path and the reason — never `none`, never an
   empty tensor pretending to be data.
 
+### 6.6 Tokenizers: a model you train, like any other
+
+A tokenizer is not a fixed table handed down from outside — it is a small model
+trained on a corpus, and Galva treats it exactly that way (ADR 0013):
+
+```galva
+tok    = trainTokenizer("corpus/*.txt", vocab: 2000)
+ids    = tok.encode("to be or not to be")   // [tokens] — the dynamic axis of data
+stream = tok.encodeFile("corpus/*.txt")     // a whole corpus as one id stream
+text   = tok.decode(ids)                     // the input back, byte for byte
+```
+
+- `trainTokenizer` starts from the character vocabulary and repeatedly merges
+  the most frequent adjacent pair of pieces until the vocabulary reaches
+  `vocab` — byte-pair encoding, because its training loop is honest arithmetic
+  a user can read: counting pairs and merging. Fully deterministic — no seed,
+  because there is no randomness: same corpus, same merges, every time.
+- The result is a value — an object carrying its merge table, with `encode`
+  and `decode` methods. Two tokenizers trained on two corpora coexist; a model
+  carries its tokenizer the way it carries its weights.
+- `encode` applies the merges in training order (the deterministic rule every
+  BPE implementation shares) and yields a `[tokens]` tensor of ids.
+  `encodeFile` encodes a whole file (or glob) as one stream — the training
+  pipeline encodes the corpus once, then batches. `decode` inverts exactly —
+  concatenating the pieces reproduces the input byte for byte. An unseen
+  character is a runtime error naming it, never a silent substitution.
+- `charTokens` stays: the character floor the trained vocabularies start
+  from, and the right answer when sequences are short. The trade-off is the
+  user's to make — finer tokens are exact but long, learned subwords are
+  shorter but frozen at training time — and the docs state it rather than
+  hiding it.
+
 ## 7. Functions
 
 ```galva

@@ -210,3 +210,43 @@ print(row)
         vec!["tensor(tokens 1 × headDim 4) [-1.984, 1.960, 2.462, 4.020]".to_string()]
     );
 }
+
+#[test]
+fn the_trainable_tokenizer_roundtrips_a_corpus() {
+    // ADR 0013 end to end in the language: train on a corpus, encode text,
+    // decode byte-for-byte — and merging actually compresses.
+    let dir = std::env::temp_dir().join("galva-tok-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let corpus = dir.join("corpus.txt");
+    std::fs::write(&corpus, "to be or not to be that is the question").unwrap();
+    let program = format!(
+        r#"
+tok = trainTokenizer("{path}", vocab: 60)
+ids = tok.encode("to be or not")
+print(ids.shape)
+back = tok.decode(ids)
+print(back)
+stream = tok.encodeFile("{path}")
+print(stream.shape)
+"#,
+        path = corpus.display()
+    );
+    let parsed = parse_str(&program);
+    assert!(!parsed.diagnostics.has_errors());
+    let mut interp = Interpreter::new();
+    interp
+        .run(&parsed.program)
+        .unwrap_or_else(|e| panic!("the tokenizer pipeline runs: {}", e.message));
+    // "to be or not" is 12 characters; trained merges compress it below that.
+    let shape = &interp.output[0];
+    let tokens: usize = shape
+        .strip_prefix("tokens ")
+        .and_then(|rest| rest.parse().ok())
+        .expect("the shape line reads as a count");
+    assert!(
+        tokens < 12,
+        "BPE must compress — got {tokens} ids for 12 chars"
+    );
+    assert_eq!(interp.output[1], "to be or not");
+    let _ = std::fs::remove_file(&corpus);
+}

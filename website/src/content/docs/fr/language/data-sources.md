@@ -34,3 +34,18 @@ shuffled = examples.shuffled(seed: 7)
 ## Des erreurs en clair
 
 Un fichier manquant, une image illisible, un glob qui ne correspond à rien — chacun est une erreur qui nomme le chemin et la raison. Jamais `none`, jamais un tenseur vide qui prétend être des données : un corpus absent n’est pas la même sorte de rien qu’une valeur optionnelle absente.
+
+## Des tokenizers que vous entraînez vous-même
+
+**Disponible** — un tokenizer n’est pas une table figée reçue de l’extérieur : c’est un petit modèle entraîné sur votre corpus, et Galva le traite exactement ainsi (ADR 0013, SPEC §6.6) :
+
+```galva
+tok    = trainTokenizer("corpus/*.txt", vocab: 2000)
+ids    = tok.encode("to be or not to be")   // [tokens] — ids de pièces
+stream = tok.encodeFile("corpus/*.txt")     // tout le corpus en un flux
+text   = tok.decode(ids)                     // octet pour octet en retour
+```
+
+`trainTokenizer` part du vocabulaire de caractères et fusionne répétitivement la paire adjacente la plus fréquente — byte-pair encoding, une arithmétique honnête qu’on peut lire : compter des paires et fusionner. Entièrement déterministe, pas de graine, parce qu’il n’y a pas de hasard. Le tokenizer est une valeur de première classe : entraînez-en un par corpus, transportez-le avec le modèle comme ses poids.
+
+Le compromis vous appartient, et la doc le dit au lieu de le cacher : le niveau caractère (`charTokens`) est exact mais allonge les séquences — l’attention coûte quadratiquement en longueur ; les sous-mots appris compressent le flux mais figent le vocabulaire à l’entraînement. Un caractère jamais vu à l’encodage est une erreur qui le nomme — jamais une substitution silencieuse, parce que la corruption silencieuse des jetons est la manière dont les données d’entraînement pourrissent discrètement. L’entraînement s’exécute dans l’interpréteur aujourd’hui ; c’est un prétraitement ponctuel, il n’a donc pas besoin du compilateur de M5 pour être utile.

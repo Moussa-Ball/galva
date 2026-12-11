@@ -39,6 +39,7 @@ const BUILTINS: &[&str] = &[
     "images",
     "idxLabels",
     "charTokens",
+    "trainTokenizer",
     "text",
     "detokenize",
     "train",

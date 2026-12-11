@@ -34,3 +34,18 @@ shuffled = examples.shuffled(seed: 7)
 ## Errors in plain words
 
 A missing file, an unreadable image, a glob that matches nothing — each is an error that names the path and the reason. Never `none`, never an empty tensor pretending to be data: an absent corpus is not the same kind of nothing as an absent optional value.
+
+## Tokenizers you train yourself
+
+**Available** — a tokenizer is not a fixed table handed down from outside: it is a small model trained on your corpus, and Galva treats it exactly that way (ADR 0013, SPEC §6.6):
+
+```galva
+tok    = trainTokenizer("corpus/*.txt", vocab: 2000)
+ids    = tok.encode("to be or not to be")   // [tokens] — piece ids
+stream = tok.encodeFile("corpus/*.txt")     // the whole corpus as one stream
+text   = tok.decode(ids)                     // byte-for-byte back
+```
+
+`trainTokenizer` starts from the character vocabulary and repeatedly merges the most frequent adjacent pair — byte-pair encoding, honest arithmetic you can read: counting pairs and merging. Fully deterministic, no seed, because there is no randomness. The tokenizer is a first-class value: train one per corpus, carry it with the model like its weights.
+
+The trade-off is yours to make, and the docs say it rather than hiding it: character-level (`charTokens`) is exact but makes long sequences — attention costs quadratically in length; learned subwords compress the stream but freeze the vocabulary at training time. An unseen character at encode time is an error naming it — never a silent substitution, because silent token corruption is how training data quietly rots. Training runs in the interpreter today; it is one-shot preprocessing, so it does not need M5's compiler to be useful.

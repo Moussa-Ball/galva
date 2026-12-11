@@ -1155,3 +1155,12 @@ fn char_tokens_of(path: &str, span: Span) -> Result<(Vec<f32>, usize), RuntimeEr
         .collect();
     Ok((ids, chars.len()))
 }
+
+/// `expand_glob` for the crate outside the tensor dispatch — the tokenizer
+/// reads corpora through the same deterministic glob expansion.
+pub(crate) fn expand_glob_pub(
+    path: &str,
+    span: galva_diagnostics::span::Span,
+) -> Result<Vec<String>, crate::RuntimeError> {
+    expand_glob(path, span)
+}

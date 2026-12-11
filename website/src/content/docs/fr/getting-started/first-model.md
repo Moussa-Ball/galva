@@ -4,14 +4,15 @@ description: Une visite guidée d’un premier programme Galva, ligne par ligne.
 ---
 
 :::caution[Aperçu]
-Ce programme précis ne s’exécute pas encore — `GPT`, `tokenize` et `generate` sont encore en construction, bien que `train` s’exécute déjà (voir [entraînement](/fr/language/training/)). Cette page est une visite guidée de ce à quoi le but ressemble : chaque ligne parse dans le compilateur.
+Ce programme précis ne s’exécute pas encore — `GPT` et `generate` sont encore en construction, bien que `train` s’exécute déjà (voir [entraînement](/fr/language/training/)). Cette page est une visite guidée de ce à quoi le but ressemble : chaque ligne parse dans le compilateur.
 :::
 
 ```galva
 use galva
 
+tok   = trainTokenizer("corpus/*.txt", vocab: 32000)
 model = GPT(vocab: 32000, dim: 512, layers: 8)
-data  = text("corpus/*.txt") -> tokenize("bpe") -> batch(64)
+data  = tok.encodeFile("corpus/*.txt") -> batch(64)
 
 train(model, data, epochs: 3, device: auto)
 print(model.generate("Once upon a time"))
@@ -23,7 +24,9 @@ Ligne par ligne :
 
 **`model = GPT(...)`** construit un petit GPT. Pas de `new`, pas de classe, pas de cérémonie de constructeur — appeler le modèle suffit. Remarquez ce qui n’est *pas* là : aucun placement sur appareil, aucun jonglage de types, aucun boilerplate de graine aléatoire.
 
-**`data = text(...) -> tokenize("bpe") -> batch(64)`** se lit comme un schéma : prendre des fichiers texte, les tokeniser, les batcher. La flèche `->` est le pipe de flux de données — `a -> f(b)` veut dire `f(a, b)`.
+**`tok = trainTokenizer(...)`** entraîne le tokenizer sur le corpus lui-même — byte-pair encoding, un petit modèle que vous possédez comme n’importe quel autre. Cette pièce existe aujourd’hui : elle s’exécute dans l’interpréteur.
+
+**`data = tok.encodeFile(...) -> batch(64)`** se lit comme un schéma : encoder le corpus une fois, batcher le flux. La flèche `->` est le pipe de flux de données — `a -> f(b)` veut dire `f(a, b)`.
 
 **`train(model, data, epochs: 3, device: auto)`** entraîne avec des arguments nommés — vous savez toujours ce que chaque valeur signifie. `device: auto` choisit le GPU quand il y en a un, le CPU sinon.
 

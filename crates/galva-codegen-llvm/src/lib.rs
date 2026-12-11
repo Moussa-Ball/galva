@@ -4364,10 +4364,7 @@ impl<'ctx> Compiler<'ctx> {
     /// Register a layer (or model) declaration for later instantiation —
     /// the same split the reference oracle makes: members are assignments,
     /// `run` is the forward pass, at most one.
-    fn register_layer(
-        &mut self,
-        decl: &galva_syntax::ast::LayerDecl,
-    ) -> Result<(), CompileError> {
+    fn register_layer(&mut self, decl: &galva_syntax::ast::LayerDecl) -> Result<(), CompileError> {
         let mut members = Vec::new();
         let mut run = None;
         for inner in &decl.body.stmts {

@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — the trainable tokenizer (ADR 0013, SPEC §6.6)
+
+- `trainTokenizer(path, vocab:)` trains byte-pair encoding on the corpus
+  itself — counting pairs and merging the most frequent, honest arithmetic
+  with no hidden magic, fully deterministic. The tokenizer is a first-class
+  value: `encode` compresses text to piece ids on the `tokens` axis,
+  `encodeFile` encodes a whole corpus as one stream, `decode` inverts byte
+  for byte. An unseen character is an error naming it, never a silent
+  substitution. The M4 scope word "tokenizers" is now satisfied honestly:
+  the character floor plus a trainable subword model the user owns.
+
 ### Added — the library layers Linear and Embedding
 
 - `Linear(dimIn, dim)` and `Embedding(vocab, dim)` join `galva.nn` as

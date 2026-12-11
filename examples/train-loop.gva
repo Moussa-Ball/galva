@@ -2,8 +2,10 @@
 // This file parses today; it runs as the compiler milestones land.
 use galva
 
+// The tokenizer is a model too — trained on the corpus, yours to keep.
+tok   = trainTokenizer("corpus/*.txt", vocab: 32000)
 model = GPT(vocab: 32000, dim: 512, layers: 8)
-data  = text("corpus/*.txt") -> tokenize("bpe") -> batch(64)
+data  = tok.encodeFile("corpus/*.txt") -> batch(64)
 optimizer = AdamW(lr: 3e-4)
 
 step = 0

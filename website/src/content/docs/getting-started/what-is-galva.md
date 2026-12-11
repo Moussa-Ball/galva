@@ -39,8 +39,9 @@ the milestones are converging on — it parses today and runs as they land.
 ```galva
 use galva
 
+tok   = trainTokenizer("corpus/*.txt", vocab: 32000)
 model = GPT(vocab: 32000, dim: 512, layers: 8)
-data  = text("corpus/*.txt") -> tokenize("bpe") -> batch(64)
+data  = tok.encodeFile("corpus/*.txt") -> batch(64)
 
 train(model, data, epochs: 3, device: auto)
 print(model.generate("Once upon a time"))
