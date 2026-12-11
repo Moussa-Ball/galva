@@ -9,7 +9,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | done |
 | M2 | Checking: names, types, named axes, units | done |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
-| M4 | Standard library for networks and training | exit met (small GPT trains and generates); broadening: convolutions, data sources, `train` |
+| M4 | Standard library for networks and training | done |
 | M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); remaining polish: printing composites, `len` on objects, then the IR fusion slice — sequenced after M2 per §13 |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
@@ -113,7 +113,7 @@ in EN and FR. (The GPT-OSS check is an M11 exit item — its library lives there
 
 **Exit:** an MLP learns MNIST to a documented accuracy, reproducibly, from a `.gva` file.
 
-## M4 — Standard library 🔨
+## M4 — Standard library ✅
 
 - `Linear`, `Embedding`, norms, attention, RoPE, convolutions, optimizers, losses, data
   sources for text and images, tokenizers, `train`.
@@ -144,10 +144,36 @@ Progress so far:
 - `mseLoss` joins the losses, and reductions remove several axes as the spec
   always said — `examples/learn-linear.gva` recovers y = 2x + 1 exactly through
   the library.
-- Still missing: the rest of the library — convolutions, data sources,
-  `train`. Note the exit criterion itself is met: a small GPT trains on a real
-  corpus and generates text, all in Galva. The remaining pieces broaden the
-  library but do not block M5.
+- Convolutions landed (ADR 0010, SPEC §6.4): `conv1d`/`conv2d` slide kernel
+  windows along the input's spatial axes by name, `padding: same` pads
+  asymmetrically when needed, forward and backward gradcheck-verified, and
+  `examples/learn-conv.gva` learns through a convolution end to end.
+- Data sources landed (ADR 0011, SPEC §6.5): `text()` with deterministic globs,
+  `images()` for PGM/PPM, `batched`/`shuffled` — the dynamic axes of SPEC §6.1
+  meeting real data for the first time, errors naming the path, never silent.
+- `train` executes (ADR 0012, SPEC §10): trainable parameters are the tensor
+  members of the model instance recursively, `AdamW` is an object written in
+  plain Galva, and `examples/train-xor.gva` learns XOR through nested member
+  layers — no new mutation semantics entered the language.
+- RoPE landed in `galva.nn` — rotary position embedding in plain Galva
+  (`iota`, broadcasting, `sin`/`cos`, `narrow`, `concat`), verified against
+  hand-computed rotation angles; the primitives it needed (`concat`, `sin`/`cos`,
+  scalar-base exponentiation) are gradcheck-verified.
+- `Linear` and `Embedding` layers joined the library: train discovers
+  parameters by traversing layer members, so weights must live in layers —
+  composition is one honest `rename` at the boundary, the same line attention
+  writes internally.
+- The tokenizer is trainable (ADR 0013, SPEC §6.6): byte-pair encoding trained
+  on the user's own corpus — incremental training and encoding, 1.1MB corpus
+  end to end in seconds, decode byte-exact. `hello.gva` now shows it.
+
+**Closure.** Every word of the scope line exists, tested and documented:
+`Linear`, `Embedding`, norms, attention, RoPE, convolutions, optimizers,
+losses, data sources for text and images, tokenizers, `train`. One honest
+limitation, sequenced rather than hidden: the pieces added in this milestone
+run in the **reference interpreter**; their native compilation is M5's work
+(the compiled-subset boundary is explicit in the compiler, and the byte-exact
+example suite guards what does compile).
 
 **Exit:** a small GPT trains on a small text corpus and generates text, all in Galva.
 

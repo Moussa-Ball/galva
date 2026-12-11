@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Milestone — M4 (standard library for networks and training) is done
+
+Every word of the scope line exists, tested and documented: `Linear` and
+`Embedding` library layers, norms, causal attention, RoPE, convolutions,
+optimizers (Adam, AdamW — plain Galva), losses, data sources for text and
+images, the trainable tokenizer, and the `train` construct itself. Honest
+limitation, sequenced rather than hidden: the pieces added in this milestone
+run in the reference interpreter — their native compilation is M5's work,
+guarded by the byte-exact example suite.
+
 ### Added — the trainable tokenizer (ADR 0013, SPEC §6.6)
 
 - `trainTokenizer(path, vocab:)` trains byte-pair encoding on the corpus

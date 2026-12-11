@@ -26,8 +26,8 @@
     },
     "M4": {
       "title": "Standard library",
-      "state": "building",
-      "note": "A small GPT written in pure Galva trains on tinyshakespeare and generates text; a full MNIST digit classifier trains end-to-end in both engines with identical numbers. The library has linear, rmsNorm, causalAttention, feedForward and Adam written in plain Galva; convolutions, data sources and train are still missing."
+      "state": "done",
+      "note": "The full scope exists, tested and documented: Linear/Embedding layers, norms, attention, RoPE, convolutions, optimizers, losses, data sources for text and images, the trainable BPE tokenizer, and the train construct itself — XOR learned through nested library layers, a convolution trained end to end, a GPT training on real corpus. Runs in the reference interpreter; native compilation of these pieces is M5’s work."
     },
     "M5": {
       "title": "Native CPU compiler",
