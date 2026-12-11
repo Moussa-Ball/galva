@@ -359,6 +359,29 @@ error[E0115]: there is no module `convolucion`
 
 `use galva.nn` loads one standard module; `use galva` bare is the prelude — the whole standard library, every module, exactly as if each line were written out.
 
+## E0116 — a malformed tensor constructor
+
+**Status: Available** in `galva check`.
+
+`tensor(values, axes: …)` is statically checkable end to end — so a malformed call never reaches execution:
+
+```galva
+grid = tensor([[1, 2]], axes: [n + 1])
+```
+
+```text
+error[E0116]: `axes:` entries are axis names
+  --> probe.gva:2:32
+    |
+  2 | grid = tensor([[1, 2]], axes: [n + 1])
+    |                                ^^^^^ not an axis name
+    |
+ why: an entry is either a bare word naming the axis after its size variable, or a labeled size
+ fix: write `[batch, dim]` with variables, or `[n: 3]` with a literal size
+```
+
+Arguments are named in Galva — the constructor takes one positional data argument and a named `axes:` list, in both engines alike.
+
 ## E0300 — errors that can only appear at run time
 
 **Status: Available** in `galva run`.

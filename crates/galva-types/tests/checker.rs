@@ -122,8 +122,9 @@ fn tensor_axes_catch_a_wrong_reduction() {
 
 #[test]
 fn tensors_of_unknown_shape_reduce_in_silence() {
-    // Without `axes:` the checker knows nothing — the law applies: silence.
-    let msgs = messages("grid = tensor([[1, 2], [3, 4]])\nprint(mean(grid, over: rows))\n");
+    // A tensor of unknown shape (a bare parameter) reduces in silence — the
+    // law applies: no false positive on unknowns.
+    let msgs = messages("fn f(grid) {\n  print(mean(grid, over: rows))\n}\n");
     assert!(
         msgs.is_empty(),
         "no false positive on unknown shapes: {msgs:?}"

@@ -1,0 +1,4 @@
+// expect E0116
+n = 2
+grid = tensor([[1, 2]], axes: [n + 1])
+print(grid)

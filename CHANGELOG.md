@@ -20,6 +20,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`there is no module `` — looked for std/.gva`) in either engine, and the
   checker no longer blesses programs both engines refuse.
 
+### Fixed — the module seam, hardened
+
+- The native compiler no longer overflows its stack on circular imports:
+  the same plain-words error the interpreter produces, pinned by a
+  non-crash test. A compiler crash on any input is a bug, says the manual.
+- Module paths must begin with `galva` literally — `use delta.nn` used to
+  resolve to the standard library silently, making a typo indistinguishable
+  from intent. All three engines reject it in plain words (ADR 0014
+  amendment, SPEC §15).
+- The `tensor` constructor's contract is specified at last (SPEC §6,
+  ADR 0015): positional axes — accepted by the interpreter, rejected by
+  the compiler, a two-stories divergence — are now an error in both.
+  Statically certain violations are checker diagnostic E0116 in the full
+  format, catalogued end to end. Honestly out of scope: arithmetic on
+  wrong operand types (`[1, 2] * 3`) remains a runtime error the checker
+  cannot yet see — consistently in both engines, and visibly logged here
+  rather than forgotten.
+
 ### Milestone — M4 (standard library for networks and training) is done
 
 Every word of the scope line exists, tested and documented: `Linear` and

@@ -375,6 +375,21 @@ impl Interpreter {
                 base.join(rel)
             }
             UsePath::Module(parts) => {
+                // The first component is the library's name, literally
+                // (ADR 0014) — a typo must never alias the standard library.
+                if parts[0].name != "galva" {
+                    let written = parts
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "there is no module `{written}` — module paths begin with `galva`, the standard library"
+                        ),
+                    ));
+                }
                 // `use galva.nn` — walk up from the importing file looking for
                 // std/nn.gva or std/nn/mod.gva (documented resolution rule).
                 let tail = parts

@@ -114,8 +114,20 @@ impl Interpreter {
                         "`tensor` needs data and axes: `tensor(values, axes: [batch])`",
                     ));
                 }
+                // Arguments are named (SPEC §1) — positional axes are an
+                // error in plain words, exactly as the native compiler
+                // has always required. One story in both engines.
+                let Some(axes_arg) = arg_exprs
+                    .iter()
+                    .find(|a| a.name.as_ref().is_some_and(|n| n.name == "axes"))
+                else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`tensor` names its axes — write `tensor(values, axes: [batch])`",
+                    ));
+                };
                 let data = flatten_numbers(&args[0].1, span)?;
-                let axes = self.eval_shape(&arg_exprs[1].value, env)?;
+                let axes = self.eval_shape(&axes_arg.value, env)?;
                 let expect: usize = axes.iter().map(|a| a.size).product();
                 if data.len() != expect {
                     return Err(RuntimeError::new(

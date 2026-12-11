@@ -1630,6 +1630,54 @@ impl Checker {
                 }
             }
             "tensor" => {
+                // The constructor's contract is statically checkable (SPEC §6):
+                // exactly one positional data argument, a named `axes:` list
+                // literal, entries labeled or bare identifiers. Both engines
+                // reject the rest — so silence here would be the checker
+                // blessing what the engines refuse.
+                let positional_count = args.iter().filter(|a| a.name.is_none()).count();
+                let axes_arg = args
+                    .iter()
+                    .find(|a| a.name.as_ref().is_some_and(|n| n.name == "axes"));
+                // The checker's law decides the exact boundary: both engines
+                // silently tolerate extra positional arguments, so only an
+                // absent data argument or absent `axes:` is certainly wrong.
+                if positional_count == 0 || axes_arg.is_none() {
+                    self.error(
+                        span,
+                        Diagnostic::error("`tensor` needs data and axes")
+                            .with_code("E0116")
+                            .with_label(Label::primary(span, "in this call"))
+                            .why("the constructor takes one positional data argument and a named `axes:` list — arguments are named (SPEC §1)")
+                            .fix("write `tensor(values, axes: [batch, dim])`"),
+                    );
+                } else if let Some(axes_arg) = axes_arg {
+                    if !matches!(&axes_arg.value.kind, ExprKind::List(_)) {
+                        self.error(
+                            axes_arg.value.span,
+                            Diagnostic::error("`axes:` takes a list of axis names")
+                                .with_code("E0116")
+                                .with_label(Label::primary(axes_arg.value.span, "not a list literal"))
+                                .why("both engines read the axes straight from the syntax — a shape is a list like `[batch, dim]`")
+                                .fix("write `axes: [batch, dim]` with variables, or `axes: [n: 3]` with literal sizes"),
+                        );
+                    } else if let ExprKind::List(entries) = &axes_arg.value.kind {
+                        for entry in entries {
+                            let wellformed = entry.label.is_some()
+                                || matches!(&entry.value.kind, ExprKind::Ident(_));
+                            if !wellformed {
+                                self.error(
+                                    entry.value.span,
+                                    Diagnostic::error("`axes:` entries are axis names")
+                                        .with_code("E0116")
+                                        .with_label(Label::primary(entry.value.span, "not an axis name"))
+                                        .why("an entry is either a bare word naming the axis after its size variable, or a labeled size")
+                                        .fix("write `[batch, dim]` with variables, or `[n: 3]` with a literal size"),
+                                );
+                            }
+                        }
+                    }
+                }
                 // `tensor(data, axes: [rows, cols])` declares its axes by name —
                 // tracking them is what makes `over:` mean anything for tensor
                 // literals. Without the argument nothing is known, and empty
@@ -1895,6 +1943,15 @@ impl Checker {
                 base.join(rel)
             }
             UsePath::Module(parts) => {
+                if parts[0].name != "galva" {
+                    let written = parts
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    self.module_not_found(span, &written, true);
+                    return;
+                }
                 let tail = parts
                     .iter()
                     .skip(1)

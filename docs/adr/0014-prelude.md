@@ -39,6 +39,15 @@ the checker alike. The checker's silent `return` on resolution failure was
 a hole: the checker verifies the same program the engines run, or it is not
 a checker. No empty names, no `std/.gva`, ever.
 
+## Amendment — the first component is the library's name
+
+Hand-testing after the original decision revealed that resolution silently
+discarded the first path component: `use delta.nn` resolved to `std/nn.gva`
+exactly like `use galva.nn`. Nothing in the SPEC permitted it; the
+implementation simply never looked. Decided: the first component must be
+`galva` literally — anything else is an error in plain words in all three
+engines. A typo must never be indistinguishable from intent.
+
 ## Consequences
 
 - `hello.gva`'s first line becomes true; the front page keeps its promise.

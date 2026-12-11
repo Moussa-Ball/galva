@@ -344,6 +344,9 @@ struct Compiler<'ctx> {
     compiling: Vec<(String, Vec<Option<ScalarTy>>)>,
     /// The directory module resolution starts from — the importing file's.
     base_dir: std::path::PathBuf,
+    /// Module files being loaded right now — a repeat means a circular
+    /// import, which is an error in plain words, never a stack overflow.
+    loading: Vec<std::path::PathBuf>,
     /// Functions compiled from `use`d modules are isolated: they cannot see
     /// the caller's globals (module isolation is real, says std/nn.gva).
     /// Depth counter — nested module calls keep the isolation.
@@ -420,6 +423,7 @@ impl<'ctx> Compiler<'ctx> {
             ret_types: HashMap::new(),
             compiling: Vec::new(),
             base_dir: std::path::PathBuf::from("."),
+            loading: Vec::new(),
             isolation: 0,
             globals: HashMap::new(),
             slots: HashMap::new(),
@@ -4335,6 +4339,18 @@ impl<'ctx> Compiler<'ctx> {
         let resolved = match path {
             UsePath::File(rel, _) => self.base_dir.join(rel),
             UsePath::Module(parts) => {
+                // The first component is the library's name, literally
+                // (ADR 0014) — a typo must never alias the standard library.
+                if parts[0].name != "galva" {
+                    let written = parts
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    return err(format!(
+                        "there is no module `{written}` — module paths begin with `galva`, the standard library"
+                    ));
+                }
                 let tail = parts
                     .iter()
                     .skip(1)
@@ -4373,13 +4389,29 @@ impl<'ctx> Compiler<'ctx> {
     /// Load one module file — exported declarations join the caller's
     /// globals, private ones stay invisible.
     fn load_module_file(&mut self, resolved: &std::path::Path) -> Result<(), CompileError> {
+        let canonical = resolved
+            .canonicalize()
+            .unwrap_or_else(|_| resolved.to_path_buf());
+        if self.loading.contains(&canonical) {
+            return err(format!(
+                "circular import — `{}` is already being loaded",
+                resolved.display()
+            ));
+        }
         let source = std::fs::read_to_string(resolved)
             .map_err(|e| CompileError(format!("cannot read {}: {e}", resolved.display())))?;
         let parsed = galva_syntax::parser::parse_str(&source);
         if parsed.diagnostics.has_errors() {
             return err(format!("the module {} does not parse", resolved.display()));
         }
-        for stmt in &parsed.program.stmts {
+        self.loading.push(canonical);
+        let result = self.load_module_stmts(&parsed.program.stmts);
+        self.loading.pop();
+        result
+    }
+
+    fn load_module_stmts(&mut self, stmts: &[galva_syntax::ast::Stmt]) -> Result<(), CompileError> {
+        for stmt in stmts {
             match &stmt.kind {
                 StmtKind::Fn(decl) if decl.exported => {
                     self.fn_decls

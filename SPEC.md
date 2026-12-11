@@ -203,6 +203,7 @@ Writing a type that does not exist is error E0114.
 | `x.pick(index)` / `x[index]` | gather along the axis the index refers to |
 | `x.top(k)` | best `k` values along the last named axis, returns `{ scores, index }` |
 | `x.interleaved(2)` | split an axis into even and odd elements |
+| `tensor(values, axes: [batch, dim])` | explicit construction from nested lists or a list variable; entries of `axes:` are axis names — `[batch, dim]` naming each after the variable giving its size, or `[n: 3]` giving the size literally. The number of values must equal the product of the sizes. Arguments are named (§1) — the positional `axes` form is an error |
 | `concat(x, y, over: tokens)` | join two tensors along a named axis: the inputs must carry the same axes in the same order, the concatenated axis may differ in size, and the output axis size is the sum. Differentiating a `concat` slices the gradient back along the same axis |
 
 The compiler checks every operation: `split` sizes must add up, `merge` must cover existing
@@ -558,6 +559,10 @@ resolves to `std/nn.gva` (or `std/nn/mod.gva`), walking up directories from the
 importing file. A module is evaluated once, in its own global scope — builtins are
 visible, the importer's names are not — and only its `export`ed declarations become
 visible to the importer. Circular imports are an error in plain words.
+
+Module paths begin with the standard library's name: the first component must be
+`galva` itself — `use delta.nn` is an error in plain words, never a silent alias for
+`use galva.nn`. (Anything else would make a typo indistinguishable from intent.)
 
 `use galva` bare is the prelude: it loads every top-level module of `std/`, in sorted
 order — exactly as if each `use galva.<name>` line were written out (ADR 0014). A new
