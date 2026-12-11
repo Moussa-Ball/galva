@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — the library layers Linear and Embedding
+
+- `Linear(dimIn, dim)` and `Embedding(vocab, dim)` join `galva.nn` as
+  ready-made layers in plain Galva: the weight matrix, the bias and the
+  embedding table live as layer members, so `train` finds them and the
+  optimizer rebinds them — no manual parameter lists. Composition is the
+  documented contract: `Linear` consumes `dimIn` and produces `dim`, one
+  honest `rename` at the boundary, the same line attention writes
+  internally.
+- `examples/train-xor.gva` rewritten on the library layers — XOR learned
+  through nested `Linear` members, still pinned in CI.
+
 ### Added — positional embedding and its primitives
 
 - `rope(x, tokens, headDim, theta = 10000)` in `galva.nn`: the rotary

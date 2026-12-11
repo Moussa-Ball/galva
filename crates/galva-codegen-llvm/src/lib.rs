@@ -941,28 +941,7 @@ impl<'ctx> Compiler<'ctx> {
         // compiles — exactly the oracle's split.
         for stmt in &program.stmts {
             if let StmtKind::Layer(decl) | StmtKind::Model(decl) = &stmt.kind {
-                let mut members = Vec::new();
-                let mut run = None;
-                for inner in &decl.body.stmts {
-                    match &inner.kind {
-                        StmtKind::RunDef { params, body } => {
-                            if run.is_some() {
-                                // The oracle errors the same way — one run only.
-                                return err("a layer has at most one `run` block");
-                            }
-                            run = Some((params.clone(), body.clone()));
-                        }
-                        _ => members.push(inner.clone()),
-                    }
-                }
-                self.layer_decls.insert(
-                    decl.name.name.clone(),
-                    LayerDeclInfo {
-                        params: decl.params.clone(),
-                        members,
-                        run,
-                    },
-                );
+                self.register_layer(decl)?;
             }
         }
         // `use galva.nn` — resolve like the interpreter: std/<name>.gva
@@ -4363,7 +4342,13 @@ impl<'ctx> Compiler<'ctx> {
                         .insert(decl.name.name.clone(), (decl.clone(), true));
                 }
                 StmtKind::Use(nested) => self.load_module(nested)?,
-                StmtKind::Fn(_) => {
+                StmtKind::Layer(decl) | StmtKind::Model(decl) if decl.exported => {
+                    // Register like a top-level declaration — the instantiation
+                    // machinery decides what compiles, never the mere sight of
+                    // a declaration the program may not even use.
+                    self.register_layer(decl)?;
+                }
+                StmtKind::Fn(_) | StmtKind::Layer(_) | StmtKind::Model(_) => {
                     // Private to its file — invisible, exactly the rule.
                 }
                 other => {
@@ -4373,6 +4358,38 @@ impl<'ctx> Compiler<'ctx> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Register a layer (or model) declaration for later instantiation —
+    /// the same split the reference oracle makes: members are assignments,
+    /// `run` is the forward pass, at most one.
+    fn register_layer(
+        &mut self,
+        decl: &galva_syntax::ast::LayerDecl,
+    ) -> Result<(), CompileError> {
+        let mut members = Vec::new();
+        let mut run = None;
+        for inner in &decl.body.stmts {
+            match &inner.kind {
+                StmtKind::RunDef { params, body } => {
+                    if run.is_some() {
+                        // The oracle errors the same way — one run only.
+                        return err("a layer has at most one `run` block");
+                    }
+                    run = Some((params.clone(), body.clone()));
+                }
+                _ => members.push(inner.clone()),
+            }
+        }
+        self.layer_decls.insert(
+            decl.name.name.clone(),
+            LayerDeclInfo {
+                params: decl.params.clone(),
+                members,
+                run,
+            },
+        );
         Ok(())
     }
 

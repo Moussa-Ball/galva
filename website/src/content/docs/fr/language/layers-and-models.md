@@ -56,3 +56,22 @@ model GptOss(config) {
 `repeat n as i { ... }` en position de membre construit la chaîne de blocs, avec `i` disponible à chaque itération — ici il alterne attention à fenêtre glissante et attention complète, comme le fait la vraie architecture.
 
 Le fichier complet — attention, experts, modèle — fait environ soixante lignes et parse dans le compilateur aujourd’hui. Voyez-le dans `examples/gpt-oss.gva` dans le dépôt.
+
+## Les couches de la bibliothèque standard
+
+**Disponible** — `galva.nn` fournit des couches prêtes à l’emploi en Galva pur, lisibles de bout en bout dans `std/nn.gva`. Une couche n’est pas une décoration : `train` découvre les paramètres entraînables en traversant les membres des couches — une matrice de poids doit donc *vivre dans une couche* pour être entraînée par lui :
+
+```galva
+use galva.nn
+
+lin = Linear(dimIn, hidden, seed: 1)    // y = x · w + b — w et b s’entraînent
+emb = Embedding(vocab, dim, seed: 2)    // le cas vocabulaire de gather — la table s’entraîne
+```
+
+`Linear` consomme l’axe `dimIn` et produit `dim` — le nom du flux résiduel. Le chaînage des couches est un honnête `rename` à la frontière, exactement la ligne que l’attention écrit en interne :
+
+```galva
+return second(first(x).rename(dim, dimIn))
+```
+
+`Embedding` couvre le cas du vocabulaire. Une table positionnelle est les mêmes trois lignes avec l’axe nommé `tokens` — écrivez-la là où vous l’utilisez, car le nom d’axe est le sens du caller et aucun wrapper ne peut le deviner. `examples/train-xor.gva` entraîne à travers les deux sortes de membres de bout en bout. Ces couches s’exécutent dans l’interpréteur aujourd’hui ; la compilation native de l’ensemble des constructions arrive avec M5.

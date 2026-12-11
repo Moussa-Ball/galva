@@ -24,10 +24,30 @@ export fn weights(dimIn, dim, seed) {
   return randn([dimIn, dim], seed: seed) * scale
 }
 
-// There is deliberately no `embed` here: `gather(table, ids, over: vocab)`
-// already says everything, and the axis name is the caller's meaning — tokens
-// for a positional table, vocab for a vocabulary one. A library wrapper would
-// only hide a name that matters.
+// The library layers. A layer is not decoration: train discovers trainable
+// parameters by traversing layer members, so a table or a weight matrix must
+// LIVE in a layer to be trained by it. These are thin — read them, copy them.
+
+// Linear — y = x · w + b. The weight matrix and bias are members, so train
+// finds them and the optimizer rebinds them every step.
+export layer Linear(dimIn, dim, seed = 0) {
+  w = weights(dimIn, dim, seed)
+  b = zeros([dim])
+  run(x) {
+    return x.dot(w, over: [dimIn]) + b
+  }
+}
+
+// Embedding — the vocabulary case of gather. The table is a member, so it
+// trains like any other weight. A positional table is the same three lines
+// with the axis named tokens — write it where you use it, the axis name is
+// the caller's meaning and no wrapper can guess it.
+export layer Embedding(vocab, dim, seed = 0) {
+  table = randn([vocab, dim], seed: seed) * 0.02
+  run(ids) {
+    return gather(table, ids, over: vocab)
+  }
+}
 
 // Root-mean-square normalization over the feature axis dim.
 export fn rmsNorm(x, eps = 1e-5) {

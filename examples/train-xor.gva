@@ -1,7 +1,9 @@
-// The train construct end to end: XOR learned through nested layers.
-// first and second are member layers — train finds their tensor members
-// recursively and the optimizer rebinds them after every backward.
+// The train construct end to end: XOR learned through nested layers built
+// from the standard library. first and second are member layers — train
+// finds their tensor members recursively and the optimizer rebinds them
+// after every backward.
 // Run with: cargo run --release -p galva-cli -- run examples/train-xor.gva
+use galva.nn
 use galva.optim
 
 dimIn = 2
@@ -10,24 +12,19 @@ dim = 1
 batch = 4
 
 layer Hidden(dimIn, hidden) {
-  w = randn([dimIn, hidden], seed: 1) * 0.5
-  b = zeros([hidden])
+  lin = Linear(dimIn, hidden, seed: 1)
   run(x) {
-    return tanh(x.dot(w, over: [dimIn]) + b)
-  }
-}
-layer Out(hidden, dim) {
-  w2 = randn([hidden, dim], seed: 2) * 0.5
-  b2 = zeros([dim])
-  run(h) {
-    return h.dot(w2, over: [hidden]) + b2
+    return tanh(lin(x))
   }
 }
 layer XorNet(dimIn, hidden, dim) {
   first = Hidden(dimIn, hidden)
-  second = Out(hidden, dim)
+  second = Linear(hidden, dim, seed: 2)
   run(x) {
-    return second(first(x))
+    // first produces the residual-stream axis dim; second consumes dimIn —
+    // one honest rename at the boundary, the same line attention writes
+    // internally (the pattern is in std/nn.gva, in the open).
+    return second(first(x).rename(dim, dimIn))
   }
 }
 m = XorNet(dimIn, hidden, dim)

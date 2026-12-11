@@ -54,3 +54,22 @@ model GptOss(config) {
 `repeat n as i { ... }` in a member position builds the chain of blocks, with `i` available per iteration — here it alternates sliding-window and full attention, the way the real architecture does.
 
 The complete file — attention, experts, model — is about sixty lines and parses in the compiler today. See it in `examples/gpt-oss.gva` in the repository.
+
+## The standard library layers
+
+**Available** — `galva.nn` provides ready-made layers in plain Galva, readable end to end in `std/nn.gva`. A layer is not decoration: `train` discovers trainable parameters by traversing layer members, so a weight matrix must *live in a layer* to be trained by it:
+
+```galva
+use galva.nn
+
+lin = Linear(dimIn, hidden, seed: 1)    // y = x · w + b — w and b train
+emb = Embedding(vocab, dim, seed: 2)    // the vocabulary case of gather — the table trains
+```
+
+`Linear` consumes the `dimIn` axis and produces `dim` — the residual stream's name. Chaining layers is one honest rename at the boundary, exactly the line attention writes internally:
+
+```galva
+return second(first(x).rename(dim, dimIn))
+```
+
+`Embedding` covers the vocabulary case. A positional table is the same three lines with the axis named `tokens` — write it where you use it, because the axis name is the caller's meaning and no wrapper can guess it. `examples/train-xor.gva` trains through both kinds of members end to end. These layers run in the interpreter today; native compilation of the full construct set lands with M5.
