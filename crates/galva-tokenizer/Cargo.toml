@@ -1,0 +1,10 @@
+[package]
+name = "galva-tokenizer"
+description = "The trainable BPE tokenizer engine (ADR 0013) — shared by the interpreter and the compiled runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

@@ -38,6 +38,25 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cannot yet see — consistently in both engines, and visibly logged here
   rather than forgotten.
 
+### Added — M5: the trainable tokenizer and `text()` compile natively
+
+- `trainTokenizer(path, vocab:)` is in the compiled subset — byte-pair
+  training deterministic and byte-exact with the oracle, glob and directory
+  expansion with the oracle's newline joining inside the runtime. The
+  tokenizer engine moved to its own leaf crate (`galva-tokenizer`) shared
+  by both engines — one implementation, no duplication.
+- `tok.encode(text)` and `tok.encodeFile(path)` return the id stream as a
+  tensor on the dynamic `tokens` axis; `tok.decode(ids)` returns the text
+  byte for byte; `print` of a tokenizer renders `<tokenizer of N pieces>`
+  exactly like the oracle.
+- `text(path)` compiles — the corpus as one character-id stream on the
+  `tokens` axis, per-file deterministic vocabularies like the oracle.
+- Fixed on the way: a tokenizer dropped through the list path read a
+  garbage length and never returned — the scope epilogue now dispatches
+  tokenizer drops correctly, pinned by a test whose clean exit is part of
+  what it checks. Honestly bounded: tokenizers cannot be object members or
+  list elements yet — a plain-words error says so.
+
 ### Added — M5: convolutions compile and differentiate natively
 
 - `conv1d`/`conv2d` are in the compiled subset — forward, `stride`, and all

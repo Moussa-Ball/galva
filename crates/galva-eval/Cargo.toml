@@ -9,5 +9,6 @@ repository.workspace = true
 
 [dependencies]
 galva-tensor = { version = "0.1.0", path = "../galva-tensor" }
+galva-tokenizer = { version = "0.1.0", path = "../galva-tokenizer" }
 galva-diagnostics = { version = "0.1.0", path = "../galva-diagnostics" }
 galva-syntax = { version = "0.1.0", path = "../galva-syntax" }

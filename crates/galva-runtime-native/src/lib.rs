@@ -83,6 +83,151 @@ macro_rules! export {
 }
 
 // ---------------------------------------------------------------------------
+// the trainable tokenizer — ADR 0013. The engine is shared with the
+// interpreter crate-for-crate, so training and encoding are the same
+// arithmetic in both engines. Handles are opaque boxes over the Rc.
+// ---------------------------------------------------------------------------
+
+type TokHandle = Rc<galva_tokenizer::Tokenizer>;
+
+unsafe fn read_tok<'a>(handle: *const TokHandle) -> &'a TokHandle {
+    // SAFETY: same contract as every runtime handle.
+    unsafe { &*handle }
+}
+
+fn wrap_tok(tok: galva_tokenizer::Tokenizer) -> *mut TokHandle {
+    Box::into_raw(Box::new(Rc::new(tok)))
+}
+
+// Glob expansion mirroring the oracle's rule exactly: a bare directory reads
+// every file inside sorted, `*` matches a prefix/suffix in one directory,
+// anything else is the file itself.
+fn expand_glob_rt(pattern: &str) -> Vec<String> {
+    if !pattern.contains('*') {
+        let p = std::path::Path::new(pattern);
+        if p.is_dir() {
+            let mut files: Vec<String> = std::fs::read_dir(p)
+                .unwrap_or_else(|_| fatal(&format!("cannot read `{pattern}`")))
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| e.path().to_string_lossy().to_string())
+                .collect();
+            files.sort();
+            if files.is_empty() {
+                fatal(&format!("`{pattern}` holds no files — nothing to read"));
+            }
+            return files;
+        }
+        return vec![pattern.to_string()];
+    }
+    let Some(dir) = std::path::Path::new(pattern).parent() else {
+        fatal(&format!("cannot read `{pattern}`"));
+    };
+    let suffix = pattern.rsplit('*').next().unwrap_or("");
+    let prefix = pattern
+        .rsplit('/')
+        .next()
+        .unwrap_or(pattern)
+        .split('*')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let mut matches: Vec<String> = Vec::new();
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|_| fatal(&format!("cannot read `{pattern}`")));
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(&prefix) && name.ends_with(suffix) {
+            matches.push(entry.path().to_string_lossy().to_string());
+        }
+    }
+    matches.sort();
+    if matches.is_empty() {
+        fatal(&format!("`{pattern}` matches nothing — check the path"));
+    }
+    matches
+}
+
+fn read_corpus(pattern: &str) -> String {
+    let mut corpus = String::new();
+    for one in expand_glob_rt(pattern) {
+        let part = std::fs::read_to_string(&one)
+            .unwrap_or_else(|_| fatal(&format!("cannot read `{one}`")));
+        corpus.push_str(&part);
+        corpus.push('\n');
+    }
+    corpus
+}
+
+export!(galva_rt_tokenizer_train(path_handle: *const StrHandle, vocab: c_longlong) -> *mut TokHandle = {
+    let path = unsafe { read_str(path_handle) }.clone();
+    let corpus = read_corpus(path.as_str());
+    match galva_tokenizer::Tokenizer::train(&corpus, vocab as usize) {
+        Ok(tok) => wrap_tok(tok),
+        Err(e) => fatal(&e),
+    }
+});
+
+// encode returns the id stream as a tensor on the dynamic `tokens` axis —
+// the oracle's representation exactly.
+export!(galva_rt_tokenizer_encode(tok_handle: *const TokHandle, text_handle: *const StrHandle) -> *mut Handle = {
+    let tok = unsafe { read_tok(tok_handle) };
+    let text = unsafe { read_str(text_handle) };
+    let ids = tok.encode(text).unwrap_or_else(|e| fatal(&e));
+    let data: Vec<f32> = ids.iter().map(|i| *i as f32).collect();
+    match Tensor::from_data(vec![Axis::new("tokens", data.len())], data) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_tokenizer_encode_file(tok_handle: *const TokHandle, path_handle: *const StrHandle) -> *mut Handle = {
+    let tok = unsafe { read_tok(tok_handle) };
+    let path = unsafe { read_str(path_handle) }.clone();
+    let mut data: Vec<f32> = Vec::new();
+    for one in expand_glob_rt(path.as_str()) {
+        let text = std::fs::read_to_string(&one)
+            .unwrap_or_else(|_| fatal(&format!("cannot read `{one}`")));
+        let ids = tok.encode(&text).unwrap_or_else(|e| fatal(&e));
+        data.extend(ids.iter().map(|i| *i as f32));
+    }
+    match Tensor::from_data(vec![Axis::new("tokens", data.len())], data) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_tokenizer_decode(tok_handle: *const TokHandle, ids_handle: *const Handle) -> *mut StrHandle = {
+    let tok = unsafe { read_tok(tok_handle) };
+    let ids = unsafe { read(ids_handle) };
+    let raw: Vec<u32> = ids.data.iter().map(|v| *v as u32).collect();
+    match tok.decode(&raw) {
+        Ok(text) => wrap_str(Rc::new(text)),
+        Err(e) => fatal(&e),
+    }
+});
+
+export!(galva_rt_tokenizer_print(handle: *const TokHandle) -> i32 = {
+    // `<tokenizer of N pieces>` — the oracle's constant format, byte for byte.
+    let tok = unsafe { read_tok(handle) };
+    println!("<tokenizer of {} pieces>", tok.pieces.len());
+    0
+});
+
+export!(galva_rt_tokenizer_clone(handle: *const TokHandle) -> *mut TokHandle = {
+    // The tokenizer is immutable after training — cloning the Rc shares it.
+    Box::into_raw(Box::new(Rc::clone(unsafe { read_tok(handle) })))
+});
+
+export!(galva_rt_tokenizer_drop(handle: *mut TokHandle) -> i32 = {
+    if !handle.is_null() {
+        // SAFETY: handle was produced by wrap_tok and not yet dropped.
+        drop(unsafe { Box::from_raw(handle) });
+    }
+    0
+});
+
+// ---------------------------------------------------------------------------
 // constructors
 // ---------------------------------------------------------------------------
 
@@ -1205,6 +1350,31 @@ export!(galva_rt_idx_labels(path_handle: *const StrHandle) -> *mut Handle = {
     }
     let data: Vec<f32> = bytes[8..8 + count].iter().map(|b| *b as f32).collect();
     match Tensor::from_data(vec![Axis::new("examples", count)], data) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+// text(path) — the corpus as one character-id stream on the `tokens` axis
+// (SPEC §6.5). The oracle's exact rule: every file of the glob gets the
+// deterministic sorted-character vocabulary of its own contents, ids
+// concatenated in sorted file order.
+export!(galva_rt_text_corpus(path_handle: *const StrHandle) -> *mut Handle = {
+    let path = unsafe { read_str(path_handle) }.clone();
+    let mut ids: Vec<f32> = Vec::new();
+    for one in expand_glob_rt(path.as_str()) {
+        let text = std::fs::read_to_string(&one)
+            .unwrap_or_else(|e| fatal(&format!("cannot read `{one}`: {e}")));
+        let mut vocab: Vec<char> = text.chars().collect();
+        vocab.sort_unstable();
+        vocab.dedup();
+        for ch in text.chars() {
+            let idx = vocab.iter().position(|v| *v == ch).unwrap_or(0);
+            ids.push(idx as f32);
+        }
+    }
+    let len = ids.len();
+    match Tensor::from_data(vec![Axis::new("tokens", len)], ids) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
     }

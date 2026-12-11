@@ -12,7 +12,11 @@ use std::rc::Rc;
 
 mod prof;
 mod tensors;
-mod tokenizer;
+/// The tokenizer engine lives in the shared `galva-tokenizer` crate — the
+/// compiled runtime trains and encodes with the same arithmetic.
+mod tokenizer {
+    pub use galva_tokenizer::Tokenizer;
+}
 
 use galva_diagnostics::{Diagnostic, Label, Span};
 use galva_syntax::ast::*;

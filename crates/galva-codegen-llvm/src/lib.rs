@@ -51,6 +51,8 @@ enum ScalarTy {
     /// A layer instance — the usize is the layer-type index in the compiler's
     /// registry, so slots and specialization keys preserve exactly which
     /// layer a value is (ADR 0004).
+    /// An opaque runtime handle owning one trained tokenizer (ADR 0013).
+    Tokenizer,
     LayerType(usize),
     /// A `repeat` chain: a runtime list of layer-instance handles, the usize
     /// indexes the chain-type table — the fixed sequence of line types the
@@ -167,6 +169,7 @@ impl ScalarTy {
             ScalarTy::Tensor
                 | ScalarTy::Text
                 | ScalarTy::Object
+                | ScalarTy::Tokenizer
                 | ScalarTy::NoneTy
                 | ScalarTy::LayerType(_)
                 | ScalarTy::ChainType(_)
@@ -203,6 +206,8 @@ enum Val<'ctx> {
     /// A closure value — the capture-store handle underneath, the compile-time
     /// closure type that knows its captures and body key.
     Closure(PointerValue<'ctx>, usize),
+    /// An owned tokenizer handle — trained once, immutable, shared by Rc.
+    Tokenizer(PointerValue<'ctx>),
     /// The `none` literal — no payload, no ownership.
     NoneLit,
     /// The loaded handle of a holey variable whose type is not yet resolved
@@ -758,6 +763,48 @@ impl<'ctx> Compiler<'ctx> {
             None,
         );
 
+        // The trainable tokenizer (M5 — ADR 0013 in native code).
+        self.module.add_function(
+            "galva_rt_tokenizer_train",
+            ptr.fn_type(&[ptr.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_tokenizer_encode",
+            ptr.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_tokenizer_encode_file",
+            ptr.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_tokenizer_decode",
+            ptr.fn_type(&[ptr.into(), ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_tokenizer_clone",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_tokenizer_drop",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_tokenizer_print",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_text_corpus",
+            ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+
         // Objects and the corpus builtins (M5 slice 7).
         self.module
             .add_function("galva_rt_obj_new", ptr.fn_type(&[], false), None);
@@ -858,6 +905,10 @@ impl<'ctx> Compiler<'ctx> {
                 || matches!(ty, ScalarTy::LayerType(_) | ScalarTy::ClosureType(_))
             {
                 self.emit_drop_obj(handle)?;
+            } else if ty == ScalarTy::Tokenizer {
+                // Not a list — dropping one through the list path reads a
+                // garbage length and never returns.
+                self.emit_drop_tokenizer(handle)?;
             } else {
                 self.emit_drop_list(handle, ty)?;
             }
@@ -1282,6 +1333,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                     Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
                     Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                    Val::Tokenizer(_) => ScalarTy::Tokenizer,
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -1381,7 +1433,8 @@ impl<'ctx> Compiler<'ctx> {
                     Val::Object(p, _)
                     | Val::LayerInstance(p, _)
                     | Val::Chain(p, _)
-                    | Val::Closure(p, _) => p.into(),
+                    | Val::Closure(p, _)
+                    | Val::Tokenizer(p) => p.into(),
                     Val::Holey(p) => p.into(),
                     Val::NoneLit => self
                         .context
@@ -1437,6 +1490,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                     Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
                     Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                    Val::Tokenizer(_) => ScalarTy::Tokenizer,
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -1459,6 +1513,7 @@ impl<'ctx> Compiler<'ctx> {
                         | Val::LayerInstance(p, _)
                         | Val::Chain(p, _)
                         | Val::Closure(p, _)
+                        | Val::Tokenizer(p)
                         | Val::Holey(p) => p.into(),
                         Val::NoneLit => self
                             .context
@@ -1488,6 +1543,7 @@ impl<'ctx> Compiler<'ctx> {
                         | Val::LayerInstance(p, _)
                         | Val::Chain(p, _)
                         | Val::Closure(p, _)
+                        | Val::Tokenizer(p)
                         | Val::Holey(p) => p.into(),
                         Val::NoneLit => self
                             .context
@@ -1524,6 +1580,7 @@ impl<'ctx> Compiler<'ctx> {
                             Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                             Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
                             Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                            Val::Tokenizer(_) => ScalarTy::Tokenizer,
                             Val::NoneLit => ScalarTy::NoneTy,
                             Val::Holey(_) => {
                                 return err(
@@ -1872,7 +1929,7 @@ impl<'ctx> Compiler<'ctx> {
             // A chain is the list runtime underneath — stored as a list of
             // object handles, its compile-time type lives in the members table.
             Val::Chain(_, _) => (2u64, 4u64),
-            Val::Object(_, _) | Val::NoneLit | Val::Holey(_) => {
+            Val::Object(_, _) | Val::Tokenizer(_) | Val::NoneLit | Val::Holey(_) => {
                 self.drop_value(v)?;
                 return err("this value cannot be a layer member");
             }
@@ -2100,6 +2157,14 @@ impl<'ctx> Compiler<'ctx> {
                     name,
                 )
                 .map(|v| Val::Closure(v.into_pointer_value(), *ct)),
+            ScalarTy::Tokenizer => self
+                .builder
+                .build_load(
+                    self.context.ptr_type(inkwell::AddressSpace::default()),
+                    *slot,
+                    name,
+                )
+                .map(|v| Val::Tokenizer(v.into_pointer_value())),
             other => unreachable!("no load for {other:?}"),
         };
         // Loading a tensor clones its handle — every compiled value owns its
@@ -2124,6 +2189,9 @@ impl<'ctx> Compiler<'ctx> {
             (ScalarTy::ClosureType(ct), Ok(Val::Closure(p, _))) => self
                 .rt_call_tensor("galva_rt_obj_clone", &[p.into()])
                 .map(|c| Val::Closure(c, *ct)),
+            (ScalarTy::Tokenizer, Ok(Val::Tokenizer(p))) => self
+                .rt_call_tensor("galva_rt_tokenizer_clone", &[p.into()])
+                .map(Val::Tokenizer),
             (_, other) => other.map_err(|e| CompileError::bare(format!("builder error: {e}"))),
         };
         loaded.map_err(|e| CompileError::bare(format!("builder error: {e}")))
@@ -2144,6 +2212,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::LayerInstance(_, _) => err("expected an integer here, found a layer instance"),
             Val::Chain(_, _) => err("expected an integer here, found a chain"),
             Val::Closure(_, _) => err("expected an integer here, found a closure"),
+            Val::Tokenizer(_) => err("expected an integer here, found a tokenizer"),
             Val::NoneLit | Val::Holey(_) => err("expected an integer here, found none"),
         }
     }
@@ -2173,6 +2242,9 @@ impl<'ctx> Compiler<'ctx> {
             ),
             Val::Chain(_, _) => err(
                 "expected true or false here, but found a chain — Galva does not guess truthiness",
+            ),
+            Val::Tokenizer(_) => err(
+                "expected true or false here, but found a tokenizer — Galva does not guess truthiness",
             ),
             Val::Closure(_, _) => err(
                 "expected true or false here, but found a closure — Galva does not guess truthiness",
@@ -2274,6 +2346,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     (UnOp::Neg, Val::Closure(_, _)) => {
                         err("negating a closure is not in the compiled subset")
+                    }
+                    (UnOp::Neg, Val::Tokenizer(_)) => {
+                        err("negating a tokenizer is not in the compiled subset")
                     }
                     (UnOp::Neg, Val::Object(_, _)) => {
                         err("negating an object is not in the compiled subset")
@@ -2390,6 +2465,12 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     if name == "charTokens" {
                         return self.char_tokens_call(args);
+                    }
+                    if name == "trainTokenizer" {
+                        return self.train_tokenizer_call(args);
+                    }
+                    if name == "text" {
+                        return self.text_corpus_call(args);
                     }
                     if name == "idxImages" || name == "idxLabels" {
                         return self.idx_call(name, args);
@@ -2630,6 +2711,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::LayerInstance(_, _) => err("a layer instance cannot become a tensor"),
             Val::Chain(_, _) => err("a chain cannot become a tensor"),
             Val::Closure(_, _) => err("a closure cannot become a tensor"),
+            Val::Tokenizer(_) => err("a tokenizer cannot become a tensor"),
             Val::NoneLit | Val::Holey(_) => err("none cannot become a tensor"),
         }
     }
@@ -3099,10 +3181,11 @@ impl<'ctx> Compiler<'ctx> {
                 .builder
                 .build_ptr_to_int(p, self.i64(), "ml")
                 .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
-            Val::Text(p) | Val::LayerInstance(p, _) | Val::Closure(p, _) => self
-                .builder
-                .build_ptr_to_int(p, self.i64(), "ms")
-                .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
+            Val::Text(p) | Val::LayerInstance(p, _) | Val::Closure(p, _) | Val::Tokenizer(p) => {
+                self.builder
+                    .build_ptr_to_int(p, self.i64(), "ms")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))
+            }
             Val::Chain(p, _) => self
                 .builder
                 .build_ptr_to_int(p, self.i64(), "mc")
@@ -3304,6 +3387,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
                         Val::Closure(_, ct) => ScalarTy::ClosureType(*ct),
                         Val::Chain(_, ct) => ScalarTy::ChainType(*ct),
+                        Val::Tokenizer(_) => ScalarTy::Tokenizer,
                         Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
                     }));
                     supplied.push(v);
@@ -3423,6 +3507,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
                         Val::Closure(_, ct) => ScalarTy::ClosureType(*ct),
                         Val::Chain(_, ct) => ScalarTy::ChainType(*ct),
+                        Val::Tokenizer(_) => ScalarTy::Tokenizer,
                         Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
                     }));
                     supplied.push(v);
@@ -3545,6 +3630,7 @@ impl<'ctx> Compiler<'ctx> {
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
                     }
+                    Some(ScalarTy::Tokenizer) => "k",
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -3597,6 +3683,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                         Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
                         Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                        Val::Tokenizer(_) => ScalarTy::Tokenizer,
                         Val::NoneLit => ScalarTy::NoneTy,
                         Val::Holey(_) => ScalarTy::NoneTy,
                     };
@@ -3613,7 +3700,8 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Object(x, _)
                 | Val::LayerInstance(x, _)
                 | Val::Chain(x, _)
-                | Val::Closure(x, _) => x.into(),
+                | Val::Closure(x, _)
+                | Val::Tokenizer(x) => x.into(),
                 Val::Holey(x) => x.into(),
                 Val::NoneLit => self
                     .context
@@ -3722,6 +3810,12 @@ impl<'ctx> Compiler<'ctx> {
                 Val::LayerInstance(_, lt) => (4u64, 0u64, ScalarTy::LayerType(*lt)),
                 Val::Closure(_, ct) => (4u64, 0u64, ScalarTy::ClosureType(*ct)),
                 Val::Chain(_, ct) => (2u64, 4u64, ScalarTy::ChainType(*ct)),
+                Val::Tokenizer(_) => {
+                    self.drop_value(v)?;
+                    return err(
+                        "a tokenizer cannot be an object member yet — keep it in a variable",
+                    );
+                }
                 Val::Object(_, shape) => {
                     obj_member_shapes_pending.push((member_name.clone(), *shape));
                     (4u64, 0u64, ScalarTy::Object)
@@ -3743,7 +3837,8 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Object(x, _)
                 | Val::LayerInstance(x, _)
                 | Val::Chain(x, _)
-                | Val::Closure(x, _) => (*x).into(),
+                | Val::Closure(x, _)
+                | Val::Tokenizer(x) => (*x).into(),
                 Val::Holey(x) => (*x).into(),
                 Val::NoneLit => self
                     .context
@@ -3875,6 +3970,7 @@ impl<'ctx> Compiler<'ctx> {
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
                     }
+                    Some(ScalarTy::Tokenizer) => "k",
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -3943,6 +4039,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                         Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
                         Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                        Val::Tokenizer(_) => ScalarTy::Tokenizer,
                         Val::NoneLit => ScalarTy::NoneTy,
                         Val::Holey(_) => ScalarTy::NoneTy,
                     };
@@ -3959,7 +4056,8 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Object(x, _)
                 | Val::LayerInstance(x, _)
                 | Val::Chain(x, _)
-                | Val::Closure(x, _) => x.into(),
+                | Val::Closure(x, _)
+                | Val::Tokenizer(x) => x.into(),
                 Val::Holey(x) => x.into(),
                 Val::NoneLit => self
                     .context
@@ -4034,6 +4132,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
             Val::Closure(_, ct) => ScalarTy::ClosureType(*ct),
             Val::Chain(_, ct2) => ScalarTy::ChainType(*ct2),
+            Val::Tokenizer(_) => ScalarTy::Tokenizer,
             Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
         };
         let flow_slot = self.temp_alloca("chain_flow", input_ty);
@@ -4162,6 +4261,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::LayerInstance(_, lt2) => ScalarTy::LayerType(*lt2),
                 Val::Chain(_, ct2) => ScalarTy::ChainType(*ct2),
                 Val::Closure(_, ct2) => ScalarTy::ClosureType(*ct2),
+                Val::Tokenizer(_) => ScalarTy::Tokenizer,
                 Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
             };
             if result_ty != flow_ty {
@@ -4274,6 +4374,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
                         Val::Closure(_, ct) => ScalarTy::ClosureType(*ct),
                         Val::Chain(_, ct) => ScalarTy::ChainType(*ct),
+                        Val::Tokenizer(_) => ScalarTy::Tokenizer,
                         Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
                     }));
                     supplied.push(v);
@@ -4585,6 +4686,7 @@ impl<'ctx> Compiler<'ctx> {
                     Some(ScalarTy::ClosureType(ct)) => {
                         Box::leak(format!("Z{ct}").into_boxed_str())
                     }
+                    Some(ScalarTy::Tokenizer) => "k",
                     Some(ScalarTy::Text) => "s",
                     Some(ScalarTy::Object) => "o",
                     Some(ScalarTy::NoneTy) => "n",
@@ -4645,6 +4747,7 @@ impl<'ctx> Compiler<'ctx> {
                         Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                         Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
                         Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                        Val::Tokenizer(_) => ScalarTy::Tokenizer,
                         Val::NoneLit => ScalarTy::NoneTy,
                         Val::Holey(_) => ScalarTy::NoneTy,
                     };
@@ -4661,7 +4764,8 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Object(x, _)
                 | Val::LayerInstance(x, _)
                 | Val::Chain(x, _)
-                | Val::Closure(x, _) => x.into(),
+                | Val::Closure(x, _)
+                | Val::Tokenizer(x) => x.into(),
                 Val::Holey(x) => x.into(),
                 Val::NoneLit => self
                     .context
@@ -4693,6 +4797,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
                     Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
                     Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                    Val::Tokenizer(_) => ScalarTy::Tokenizer,
                     Val::NoneLit => ScalarTy::NoneTy,
                     Val::Holey(_) => {
                         return err(
@@ -4734,6 +4839,166 @@ impl<'ctx> Compiler<'ctx> {
     }
 
     /// Method calls on tensors: `loss.backward()`, `w.zerosLike()`, …
+    /// `text(path)` — the corpus as one character-id stream on the `tokens`
+    /// axis (SPEC §6.5); glob expansion and per-file vocabularies are the
+    /// runtime's, exactly like the oracle.
+    fn text_corpus_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 1 {
+            return err("`text` needs a file path");
+        }
+        let v = self.expr(&args[0].value)?;
+        let Val::Text(path) = v else {
+            self.drop_value(v)?;
+            return err("`text` needs a file path");
+        };
+        let result = self.rt_call_tensor("galva_rt_text_corpus", &[path.into()]);
+        self.emit_drop_str(path)?;
+        result.map(Val::Tensor)
+    }
+
+    /// `trainTokenizer(path, vocab: n)` — byte-pair encoding trained on the
+    /// corpus itself (ADR 0013), the oracle's contract exactly: glob or
+    /// directory expansion and newline joining happen inside the runtime.
+    fn train_tokenizer_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let mut path = None;
+        let mut vocab = None;
+        for arg in args {
+            match arg.name.as_ref().map(|i| i.name.as_str()) {
+                None if path.is_none() => path = Some(self.expr(&arg.value)?),
+                Some("vocab") => vocab = Some(self.expr(&arg.value)?),
+                _ => return err("`trainTokenizer` takes a path and `vocab:` — nothing else"),
+            }
+        }
+        let (Some(path), Some(vocab)) = (path, vocab) else {
+            return err(
+                "`trainTokenizer` needs a file path or glob and `vocab:` — trainTokenizer(\"corpus.txt\", vocab: 8000)",
+            );
+        };
+        let Val::Text(path_handle) = path else {
+            self.drop_value(path)?;
+            self.drop_value(vocab)?;
+            return err("`trainTokenizer` needs a file path or glob");
+        };
+        let vocab_word = match vocab {
+            Val::Int(i) => i,
+            Val::Float(f) => {
+                // The oracle reads vocab through as_float — whole numbers only
+                // in practice; the runtime truncates the same way.
+                self.builder
+                    .build_float_to_signed_int(f, self.i64(), "voci")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
+            }
+            _ => {
+                self.emit_drop_str(path_handle)?;
+                self.drop_value(vocab)?;
+                return err("`vocab` is a whole number");
+            }
+        };
+        let function = self
+            .module
+            .get_function("galva_rt_tokenizer_train")
+            .expect("declared in the runtime");
+        let call = self
+            .builder
+            .build_call(
+                function,
+                &[path_handle.into(), vocab_word.into()],
+                "toktrain",
+            )
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        self.emit_drop_str(path_handle)?;
+        match call.try_as_basic_value() {
+            either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
+                Ok(Val::Tokenizer(p))
+            }
+            _ => err("`trainTokenizer` did not return a tokenizer — internal error"),
+        }
+    }
+
+    /// Methods on a trained tokenizer: `encode(text)` and `encodeFile(path)`
+    /// return the id stream as a tensor on the dynamic `tokens` axis,
+    /// `decode(ids)` returns the text — the oracle's contract byte for byte.
+    fn tokenizer_method_call(
+        &mut self,
+        tok: PointerValue<'ctx>,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let (rt, need, what) = match name {
+            "encode" => ("galva_rt_tokenizer_encode", "the text to encode", "text"),
+            "encodeFile" => (
+                "galva_rt_tokenizer_encode_file",
+                "a file path or glob",
+                "text",
+            ),
+            "decode" => ("galva_rt_tokenizer_decode", "an id tensor", "tensor"),
+            _ => {
+                self.emit_drop_tokenizer(tok)?;
+                return err(format!(
+                    "the tokenizer method `{name}` does not exist — encode, encodeFile and decode do"
+                ));
+            }
+        };
+        if args.len() != 1 {
+            self.emit_drop_tokenizer(tok)?;
+            return err(format!("`{name}` needs {need}"));
+        }
+        let arg = self.expr(&args[0].value)?;
+        let function = self
+            .module
+            .get_function(rt)
+            .expect("declared in the runtime");
+        match what {
+            "text" => {
+                let Val::Text(text) = arg else {
+                    self.emit_drop_tokenizer(tok)?;
+                    self.drop_value(arg)?;
+                    return err(format!("`{name}` needs {need}"));
+                };
+                let call = self
+                    .builder
+                    .build_call(function, &[tok.into(), text.into()], "tokm")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                self.emit_drop_str(text)?;
+                self.emit_drop_tokenizer(tok)?;
+                match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
+                        Ok(Val::Tensor(p))
+                    }
+                    _ => err(format!("`{name}` did not return a tensor — internal error")),
+                }
+            }
+            _ => {
+                let handle = match arg {
+                    Val::Tensor(p) => p,
+                    _ => {
+                        self.emit_drop_tokenizer(tok)?;
+                        self.drop_value(arg)?;
+                        return err(format!("`{name}` needs {need}"));
+                    }
+                };
+                let call = self
+                    .builder
+                    .build_call(function, &[tok.into(), handle.into()], "tokm")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                self.emit_drop(handle)?;
+                self.emit_drop_tokenizer(tok)?;
+                match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
+                        Ok(Val::Text(p))
+                    }
+                    _ => err("`decode` did not return text — internal error"),
+                }
+            }
+        }
+    }
+
     fn tensor_method_call(
         &mut self,
         object: &Expr,
@@ -4741,6 +5006,9 @@ impl<'ctx> Compiler<'ctx> {
         args: &[galva_syntax::ast::Arg],
     ) -> Result<Val<'ctx>, CompileError> {
         let v = self.expr(object)?;
+        if let Val::Tokenizer(tok) = v {
+            return self.tokenizer_method_call(tok, name, args);
+        }
         let handle = self.as_tensor_handle(v)?;
         let no_args = args.is_empty();
         let result = match (name, no_args) {
@@ -5298,6 +5566,7 @@ impl<'ctx> Compiler<'ctx> {
                     Val::List(_, _)
                     | Val::Chain(_, _)
                     | Val::Closure(_, _)
+                    | Val::Tokenizer(_)
                     | Val::NoneLit
                     | Val::Holey(_) => {
                         self.emit_drop_list(handle, lty)?;
@@ -5353,6 +5622,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::List(_, _)
                 | Val::Chain(_, _)
                 | Val::Closure(_, _)
+                | Val::Tokenizer(_)
                 | Val::NoneLit
                 | Val::Holey(_) => {
                     self.emit_drop_list(handle, lty)?;
@@ -5535,6 +5805,7 @@ impl<'ctx> Compiler<'ctx> {
                 Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
                 Val::Chain(_, ct2) => ScalarTy::ChainType(*ct2),
                 Val::Closure(_, ct2) => ScalarTy::ClosureType(*ct2),
+                Val::Tokenizer(_) => ScalarTy::Tokenizer,
                 Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
             }));
             supplied.push(v);
@@ -5649,6 +5920,7 @@ impl<'ctx> Compiler<'ctx> {
                 | Val::LayerInstance(p, _)
                 | Val::Chain(p, _)
                 | Val::Closure(p, _)
+                | Val::Tokenizer(p)
                 | Val::Holey(p) => p.into(),
                 Val::NoneLit => self
                     .context
@@ -5677,6 +5949,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::LayerInstance(_, lt) => ScalarTy::LayerType(*lt),
             Val::Chain(_, ct2) => ScalarTy::ChainType(*ct2),
             Val::Closure(_, ct2) => ScalarTy::ClosureType(*ct2),
+            Val::Tokenizer(_) => ScalarTy::Tokenizer,
             Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
         };
         self.record_return_type(result_ty)?;
@@ -6259,6 +6532,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::List(_, _)
             | Val::Chain(_, _)
             | Val::Closure(_, _)
+            | Val::Tokenizer(_)
             | Val::NoneLit
             | Val::Holey(_) => {
                 self.emit_drop_list(list, lty)?;
@@ -6334,9 +6608,11 @@ impl<'ctx> Compiler<'ctx> {
             Val::Tensor(_) => ScalarTy::Tensor,
             Val::Text(_) => ScalarTy::Text,
             Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
-            Val::Chain(_, _) | Val::Closure(_, _) => {
+            Val::Chain(_, _) | Val::Closure(_, _) | Val::Tokenizer(_) => {
                 self.drop_value(v)?;
-                return err("lists of chains or closures are not in the compiled subset yet");
+                return err(
+                    "lists of chains, closures or tokenizers are not in the compiled subset yet",
+                );
             }
             Val::List(_, lty) => {
                 if lty.list_elem().is_some_and(|e| e.is_list()) || lty == ScalarTy::ListEmpty {
@@ -6431,6 +6707,18 @@ impl<'ctx> Compiler<'ctx> {
         }
     }
 
+    /// Drop a tokenizer handle.
+    fn emit_drop_tokenizer(&self, handle: PointerValue<'ctx>) -> Result<(), CompileError> {
+        let function = self
+            .module
+            .get_function("galva_rt_tokenizer_drop")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(function, &[handle.into()], "tkdrop")
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        Ok(())
+    }
+
     /// Drop an object handle.
     fn emit_drop_obj(&self, handle: PointerValue<'ctx>) -> Result<(), CompileError> {
         let function = self
@@ -6510,6 +6798,10 @@ impl<'ctx> Compiler<'ctx> {
                 return err(
                     "converting a layer instance to a string is not in the compiled subset yet",
                 );
+            }
+            Val::Tokenizer(_) => {
+                self.drop_value(v)?;
+                return err("converting a tokenizer to a string is not in the compiled subset yet");
             }
             Val::Tensor(p) => {
                 let function = self
@@ -6952,6 +7244,12 @@ impl<'ctx> Compiler<'ctx> {
                     (2u64, elem_tag, *lty)
                 }
                 Val::Text(_) => (3u64, 0u64, ScalarTy::Text),
+                Val::Tokenizer(_) => {
+                    self.drop_value(value)?;
+                    return err(
+                        "a tokenizer cannot be an object member yet — keep it in a variable",
+                    );
+                }
                 Val::Object(_, shape) => {
                     nested_pending.push((key.clone(), *shape));
                     (4u64, 0u64, ScalarTy::Object)
@@ -7040,10 +7338,12 @@ impl<'ctx> Compiler<'ctx> {
                 Val::Tensor(_) => ScalarTy::Tensor,
                 Val::Text(_) => ScalarTy::Text,
                 Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
-                Val::Chain(_, _) | Val::Closure(_, _) => {
+                Val::Chain(_, _) | Val::Closure(_, _) | Val::Tokenizer(_) => {
                     self.drop_value(v)?;
                     self.emit_drop_list(handle, ScalarTy::ListEmpty)?;
-                    return err("lists of chains or closures are not in the compiled subset yet");
+                    return err(
+                        "lists of chains, closures or tokenizers are not in the compiled subset yet",
+                    );
                 }
                 Val::List(_, lty) => {
                     if lty.list_elem().is_some_and(|e| e.is_list()) {
@@ -7157,6 +7457,7 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop_obj(p)
             }
             Val::Chain(p, ct) => self.emit_drop_list(p, ScalarTy::ChainType(ct)),
+            Val::Tokenizer(p) => self.emit_drop_tokenizer(p),
             _ => Ok(()),
         }
     }
@@ -7292,6 +7593,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::LayerInstance(_, _) => err(format!("`{name}` does not apply to a layer instance")),
             Val::Chain(_, _) => err(format!("`{name}` does not apply to a chain")),
             Val::Closure(_, _) => err(format!("`{name}` does not apply to a closure")),
+            Val::Tokenizer(_) => err(format!("`{name}` does not apply to a tokenizer")),
             Val::Tensor(handle) => {
                 let rt = format!("galva_rt_{name}");
                 let result = self.rt_call_tensor(&rt, &[handle.into()]);
@@ -7799,6 +8101,18 @@ impl<'ctx> Compiler<'ctx> {
             Val::Closure(p, _) => {
                 self.emit_print_literal("<function>")?;
                 self.emit_drop_obj(p)?;
+            }
+            Val::Tokenizer(p) => {
+                // `<tokenizer of N pieces>` — the runtime reads the oracle's
+                // format off the handle, byte for byte.
+                let function = self
+                    .module
+                    .get_function("galva_rt_tokenizer_print")
+                    .expect("declared in the runtime");
+                self.builder
+                    .build_call(function, &[p.into()], "tokprint")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                self.emit_drop_tokenizer(p)?;
             }
             Val::Object(p, shape) => {
                 // `{ k: v, k: v }` — the runtime walks the members, the

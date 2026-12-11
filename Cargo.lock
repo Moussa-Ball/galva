@@ -118,6 +118,7 @@ dependencies = [
  "galva-diagnostics",
  "galva-syntax",
  "galva-tensor",
+ "galva-tokenizer",
 ]
 
 [[package]]
@@ -125,6 +126,7 @@ name = "galva-runtime-native"
 version = "0.1.0"
 dependencies = [
  "galva-tensor",
+ "galva-tokenizer",
 ]
 
 [[package]]
@@ -137,6 +139,10 @@ dependencies = [
 
 [[package]]
 name = "galva-tensor"
+version = "0.1.0"
+
+[[package]]
+name = "galva-tokenizer"
 version = "0.1.0"
 
 [[package]]

@@ -58,7 +58,7 @@ L’axe `width` du noyau fait 5 de large alors que celui de l’entrée fait 32�
 y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 ```
 
-`conv1d` comme `conv2d` sont différentiables — `loss.backward()` les traverse, comme `examples/learn-conv.gva` le montre de bout en bout. Ils s’exécutent dans l’interpréteur aujourd’hui ; la compilation native des convolutions arrive avec les travaux du compilateur de M5.
+`conv1d` comme `conv2d` sont différentiables — `loss.backward()` les traverse, comme `examples/learn-conv.gva` le montre de bout en bout. Ils compilent en natif, byte-exact avec l’interpréteur, gradients compris — une boucle de descente qui apprend un noyau de convolution produit une sortie identique au byte près dans les deux moteurs.
 
 ## Joindre des tenseurs avec `concat`
 

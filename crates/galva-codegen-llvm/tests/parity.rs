@@ -540,6 +540,78 @@ fn objects_and_corpus_compile() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// The trainable tokenizer in native code — M5, ADR 0013.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn tokenizer_pipeline_compiles() {
+    // trainTokenizer / encode / encodeFile / decode — byte-pair training is
+    // deterministic, so the ids are pinned exactly. The fixture corpus is
+    // written by the test itself; oracle values measured from the
+    // interpreter on it.
+    let unique = format!("tokfix-{}", std::process::id());
+    let dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&dir).unwrap();
+    let corpus = dir.join("corpus.txt");
+    std::fs::write(&corpus, "the cat sat\nthe cat ate\n").unwrap();
+    let source = format!(
+        "tok = trainTokenizer(\"{path}\", vocab: 40)\nprint(tok)\nids = tok.encode(\"cat sat\")\nprint(ids)\nprint(tok.decode(ids))\nstream = tok.encodeFile(\"{path}\")\nprint(stream.narrow(\"tokens\", 0, 4))\n",
+        path = corpus.display()
+    );
+    assert_output(
+        "tokenizer",
+        &source,
+        "<tokenizer of 15 pieces>\ntensor(tokens 5) [4.000, 8.000, 3.000, 6.000]\ncat sat\ntensor(tokens 4) [14.000, 6.000, 8.000, 7.000]\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tokenizer_roundtrip_through_a_variable_compiles() {
+    // The tokenizer crosses variable loads — the clone-on-load and the scope
+    // epilogue both exercise the Rc handle. A program that drops a tokenizer
+    // through the wrong runtime path used to hang at exit; exiting cleanly
+    // is part of what this test pins.
+    let unique = format!("tokfix2-{}", std::process::id());
+    let dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&dir).unwrap();
+    let corpus = dir.join("corpus.txt");
+    std::fs::write(&corpus, "the cat sat\nthe cat ate\n").unwrap();
+    let source = format!(
+        "tok = trainTokenizer(\"{path}\", vocab: 40)\nfirst = tok.encode(\"the\")\nsecond = tok.encode(\"the\")\nprint(tok.decode(first))\nprint(tok.decode(second))\nprint(tok)\n",
+        path = corpus.display()
+    );
+    assert_output(
+        "tokenizer-vars",
+        &source,
+        "the\nthe\n<tokenizer of 15 pieces>\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn text_corpus_compiles() {
+    // `text(path)` — character ids on the tokens axis, the deterministic
+    // sorted-character vocabulary of the file. Oracle values measured from
+    // the interpreter on the test-written fixture.
+    let unique = format!("txtfix-{}", std::process::id());
+    let dir = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&dir).unwrap();
+    let corpus = dir.join("corpus.txt");
+    std::fs::write(&corpus, "the cat sat\nthe cat ate\n").unwrap();
+    let source = format!(
+        "stream = text(\"{path}\")\nprint(stream.narrow(\"tokens\", 0, 5))\n",
+        path = corpus.display()
+    );
+    assert_output(
+        "textcorpus",
+        &source,
+        "tensor(tokens 5) [7.000, 5.000, 4.000, 1.000]\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn tensor_interpolation_compiles() {
     // A tensor inside interpolation renders exactly the way print does.

@@ -58,7 +58,7 @@ The kernel's `width` axis is 5 wide while the input's is 32 — same name, diffe
 y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 ```
 
-Both `conv1d` and `conv2d` differentiate — `loss.backward()` flows through them, as `examples/learn-conv.gva` shows end to end. They run in the interpreter today; native compilation of convolutions lands with the M5 compiler work.
+Both `conv1d` and `conv2d` differentiate — `loss.backward()` flows through them, as `examples/learn-conv.gva` shows end to end. They compile natively byte-exact with the interpreter, gradients included — a gradient-descent loop learning a conv kernel produces byte-identical output in both engines.
 
 ## Joining tensors with `concat`
 
