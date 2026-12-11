@@ -134,3 +134,42 @@ print(conv1d(x, kw, over: chan))
         expected.iter().map(|s| s.to_string()).collect::<Vec<_>>()
     );
 }
+
+/// The train construct end to end (ADR 0012): examples/train-xor.gva must
+/// learn XOR through nested member layers — the recursion, the optimizer
+/// object, the rebinding, all of it in the language's own machinery.
+const TRAIN_PROGRAM: &str = include_str!("../../../examples/train-xor.gva");
+
+#[test]
+fn train_constructs_learns_xor() {
+    let parsed = parse_str(TRAIN_PROGRAM);
+    assert!(
+        !parsed.diagnostics.has_errors(),
+        "the example must parse: {:?}",
+        parsed
+            .diagnostics
+            .items
+            .iter()
+            .map(|d| d.headline())
+            .collect::<Vec<_>>()
+    );
+    let mut interp = Interpreter::new();
+    interp
+        .run_file(
+            &parsed.program,
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/train-xor.gva")
+                .as_path(),
+        )
+        .unwrap_or_else(|e| panic!("train must run to the end: {}", e.message));
+    let line = interp
+        .output
+        .iter()
+        .find(|l| l.starts_with("final loss"))
+        .expect("the example prints the final loss");
+    let loss = loss_of(line);
+    assert!(
+        loss < 0.01,
+        "train must learn XOR — final loss {loss} is not small enough"
+    );
+}

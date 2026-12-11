@@ -4,7 +4,7 @@ description: A guided tour of a first Galva program, line by line.
 ---
 
 :::caution[Preview]
-Galva does not run programs yet — this page is a guided tour of how a first program reads. The grammar shown here is real: every line parses in the compiler today.
+This exact program does not run yet — `GPT`, `tokenize` and `generate` are still being built, though `train` itself executes today (see [training](/language/training/)). This page is a guided tour of how the goal reads: every line parses in the compiler.
 :::
 
 ```galva

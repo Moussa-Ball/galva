@@ -16,6 +16,7 @@ mod tensors;
 use galva_diagnostics::{Diagnostic, Label, Span};
 use galva_syntax::ast::*;
 use galva_tensor::Tensor;
+use galva_tensor::backward as tensor_backward;
 
 // Values
 // ---------------------------------------------------------------------------
@@ -474,6 +475,7 @@ impl Interpreter {
         for name in [
             "print",
             "len",
+            "train",
             "str",
             "int",
             "float",
@@ -1563,6 +1565,197 @@ impl Interpreter {
         self.invoke(&function, evaluated, block, span)
     }
 
+    /// `train(model, data, epochs:, optimizer:, loss:)` — ADR 0012: the manual
+    /// loop written once, in the open.
+    fn train_builtin(
+        &mut self,
+        args: &[(Option<String>, Value)],
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        {
+            // train(model, data, epochs:, optimizer:, loss:) — ADR 0012.
+            // The manual loop written once: slice a batch, forward, backward,
+            // the optimizer returns fresh detached leaves, members rebind.
+            let Some((_, Value::LayerInstance(model))) = args.first() else {
+                return Err(RuntimeError::new(
+                    span,
+                    "`train` needs the model first — `train(model, data, epochs: …, optimizer: …, loss: …)`",
+                ));
+            };
+            let Some((_, Value::Object(data))) = args.get(1) else {
+                return Err(RuntimeError::new(
+                    span,
+                    "`train` needs data second — an object with `input` and `target` tensors sharing a leading `batch` axis",
+                ));
+            };
+            let field = |obj: &std::rc::Rc<std::cell::RefCell<Vec<(String, Value)>>>, key: &str| {
+                obj.borrow()
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            let (Some(Value::Tensor(input)), Some(Value::Tensor(target))) =
+                (field(data, "input"), field(data, "target"))
+            else {
+                return Err(RuntimeError::new(
+                    span,
+                    "data needs `input` and `target` tensors — like what `batched` prepares",
+                ));
+            };
+            let loss_fn = args
+                .iter()
+                .find(|(n, _)| n.as_deref() == Some("loss"))
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        span,
+                        "`train` needs `loss:` — a function of (prediction, target)",
+                    )
+                })?;
+            let optimizer = args
+                .iter()
+                .find(|(n, _)| n.as_deref() == Some("optimizer"))
+                .map(|(_, v)| v.clone())
+                .ok_or_else(|| {
+                    RuntimeError::new(span, "`train` needs `optimizer:` — like `AdamW(lr: 3e-4)`")
+                })?;
+            let epochs = match args.iter().find(|(n, _)| n.as_deref() == Some("epochs")) {
+                Some((_, Value::Int(i))) if *i > 0 => *i as usize,
+                None => 1,
+                _ => {
+                    return Err(RuntimeError::new(span, "`epochs:` is a positive count"));
+                }
+            };
+
+            // Trainable parameters: tensor members of the model instance in
+            // declaration order, recursing into member layers (ADR 0012).
+            fn collect_params(instance: &Rc<LayerInstance>, out: &mut Vec<(Env, String)>) {
+                for stmt in &instance.def.members {
+                    if let StmtKind::Assign { targets, .. } = &stmt.kind
+                        && let Some(first) = targets.first()
+                        && let ExprKind::Ident(member) = &first.kind
+                        && let Some(value) = lookup(&instance.env, member)
+                    {
+                        match value {
+                            Value::Tensor(_) => out.push((instance.env.clone(), member.clone())),
+                            Value::LayerInstance(inner) => collect_params(&inner, out),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let mut param_sites: Vec<(Env, String)> = Vec::new();
+            collect_params(model, &mut param_sites);
+            if param_sites.is_empty() {
+                return Err(RuntimeError::new(
+                    span,
+                    "the model has no tensor members to train — parameters are tensor members of the layer",
+                ));
+            }
+
+            let Some(lead) = input.axes.first() else {
+                return Err(RuntimeError::new(span, "the input has no batch axis"));
+            };
+            if target.axes.first().map(|a| a.size) != Some(lead.size) {
+                return Err(RuntimeError::new(
+                    span,
+                    "input and target must share their leading batch axis — sizes disagree",
+                ));
+            }
+            let batches = lead.size;
+            let lead_name = lead.name.clone();
+
+            for _epoch in 0..epochs {
+                for b in 0..batches {
+                    let in_slice = galva_tensor::ops::narrow(&input, &lead_name, b, 1)
+                        .map_err(|e| RuntimeError::new(span, e.0))?;
+                    let tgt_slice = galva_tensor::ops::narrow(&target, &lead_name, b, 1)
+                        .map_err(|e| RuntimeError::new(span, e.0))?;
+                    let prediction = self.invoke(
+                        &Value::LayerInstance(model.clone()),
+                        vec![(None, Value::Tensor(in_slice))],
+                        None,
+                        span,
+                    )?;
+                    // The loss is often a tensor builtin (`crossEntropy`) —
+                    // dispatch it through the tensor machinery, as a direct
+                    // call in user code would.
+                    let loss_value = if let Value::Builtin(bname) = &loss_fn {
+                        let vals = vec![
+                            (None, prediction.clone()),
+                            (None, Value::Tensor(tgt_slice.clone())),
+                        ];
+                        match self.tensor_builtin(bname, &vals, &[], &new_env(None), span)? {
+                            Some(v) => v,
+                            None => self.invoke(
+                                &loss_fn,
+                                vec![(None, prediction), (None, Value::Tensor(tgt_slice))],
+                                None,
+                                span,
+                            )?,
+                        }
+                    } else {
+                        self.invoke(
+                            &loss_fn,
+                            vec![(None, prediction), (None, Value::Tensor(tgt_slice))],
+                            None,
+                            span,
+                        )?
+                    };
+                    let Value::Tensor(loss_tensor) = loss_value else {
+                        return Err(RuntimeError::new(
+                            span,
+                            "the loss function must return a tensor — scalar-shaped for `backward`",
+                        ));
+                    };
+                    tensor_backward(&loss_tensor).map_err(|e| RuntimeError::new(span, e.0))?;
+
+                    let params: Vec<Value> = param_sites
+                        .iter()
+                        .filter_map(|(env, name)| lookup(env, name))
+                        .collect();
+                    let Some(step_fn) = (match &optimizer {
+                        Value::Object(obj) => field(obj, "step"),
+                        _ => None,
+                    }) else {
+                        return Err(RuntimeError::new(
+                            span,
+                            "the optimizer needs a `step` — build it with `AdamW(lr: …)` from galva.optim",
+                        ));
+                    };
+                    let updated = self.invoke(
+                        &step_fn,
+                        vec![(None, Value::List(Rc::new(std::cell::RefCell::new(params))))],
+                        None,
+                        span,
+                    )?;
+                    let Value::List(new_params) = updated else {
+                        return Err(RuntimeError::new(
+                            span,
+                            "the optimizer's `step` must return the new parameters as a list",
+                        ));
+                    };
+                    let borrowed = new_params.borrow();
+                    if borrowed.len() != param_sites.len() {
+                        return Err(RuntimeError::new(
+                            span,
+                            format!(
+                                "the optimizer returned {} parameters for {} trainable members",
+                                borrowed.len(),
+                                param_sites.len()
+                            ),
+                        ));
+                    }
+                    for ((env, name), value) in param_sites.iter().zip(borrowed.iter()) {
+                        assign(env, name, value.clone());
+                    }
+                    drop(borrowed);
+                }
+            }
+            Ok(Value::LayerInstance(model.clone()))
+        }
+    }
+
     /// Call `function` with already-evaluated arguments.
     fn invoke(
         &mut self,
@@ -1812,6 +2005,9 @@ impl Interpreter {
         args: Vec<(Option<String>, Value)>,
         span: Span,
     ) -> Result<Value, RuntimeError> {
+        if name == "train" {
+            return self.train_builtin(&args, span);
+        }
         if let Some(result) = self.data_builtin(name, &args, span)? {
             return Ok(result);
         }

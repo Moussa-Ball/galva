@@ -36,10 +36,19 @@ for epoch in 1..epochs {
   for batch in 0..data.batches {
     loss = loss_fn(model(data.input[batch]), data.target[batch])
     loss.backward()
-    optimizer.step(model)   // rebinds every trainable member, detached
+    params = optimizer.step(params)   // fresh detached leaves, same order
+    // train rebinds every member in the instance environment
   }
 }
 ```
+
+*Implementation note, amended after the fact:* the desugaring first sketched
+`optimizer.step(model)`. The language has no reflection — plain Galva cannot
+enumerate a layer's members — so enumeration happens where the environments
+live: `train` collects the trainable tensors in declaration order, passes them
+as a list, and rebinds the members with what `step` returns. The optimizer
+stays plain Galva; only enumeration and rebinding are the engine's, and the
+detach contract is exactly the one this ADR promised.
 
 The pieces, precisely:
 
@@ -76,8 +85,10 @@ The pieces, precisely:
 ## Consequences
 
 - SPEC §10's high-level form stops being aspirational; the exact semantics
-  above replace the sketch. `hello.gva` becomes runnable — the front page
-  stops promising and starts proving.
+  above replace the sketch. `hello.gva` itself still needs `GPT`, `tokenize`
+  and `generate` — library pieces beyond this ADR — so the front page keeps
+  its "runs as the milestones land" honesty until those exist; what stops
+  being a promise here is the construct itself.
 - `loss.learn(optimizer)` in the low-level form is covered by the same
   machinery and specified in the same breath, or honestly cut from the spec
   if the slice shows it adds nothing over `backward` + `step`.

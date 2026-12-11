@@ -1078,11 +1078,7 @@ fn decode_image(path: &str, span: Span) -> Result<DecodedImage, RuntimeError> {
     ))
 }
 
-fn decode_pnm(
-    bytes: &[u8],
-    path: &str,
-    span: Span,
-) -> Result<DecodedImage, RuntimeError> {
+fn decode_pnm(bytes: &[u8], path: &str, span: Span) -> Result<DecodedImage, RuntimeError> {
     let channels = if bytes.starts_with(b"P5") { 1 } else { 3 };
     // Header: magic, width, height, maxval — whitespace-separated, `#` comments.
     let mut tokens = Vec::new();

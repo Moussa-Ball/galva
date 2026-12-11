@@ -6,6 +6,29 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added — the train construct: the last slice of the M4 completion
+
+- `train(model, data, epochs:, optimizer:, loss:)` executes — the flagship
+  construct of the language, implementing ADR 0012 exactly: trainable
+  parameters are the tensor members of the model instance recursively in
+  declaration order, `data` is `{input, target}` sharing a leading `batch`
+  axis, each step slices a batch, forwards, backwards, and the optimizer
+  rebinds every member to a fresh detached leaf. No new mutation semantics
+  entered the language — rebinding in scopes is all that happens.
+- `AdamW` in `galva.optim` — plain Galva you can read: an object whose `step`
+  closure captures it, moments lazily initialized, decoupled weight decay,
+  every output detached as the manual loop's contract demands.
+- `examples/train-xor.gva`: XOR learned end to end through two *nested*
+  member layers — predictions exact, loss 0 — pinned in the learning tests.
+- Docs EN + FR: a new *Training* page; the first-model preview notice now
+  says honestly that `train` executes while `GPT`/`tokenize`/`generate`
+  are still being built. ADR 0012 carries its implementation-note amendment:
+  the language has no reflection, so enumeration happens in the engine and
+  `step` receives the parameter list — the optimizer stays plain Galva.
+- `train` runs in the interpreter today; native compilation is the M5
+  follow-up, as with convolutions.
+
+
 ### Added — data sources, second slice of the M4 completion
 
 - `text(path)` — a file or a glob (`"corpus/*.txt"`, sorted so every run reads

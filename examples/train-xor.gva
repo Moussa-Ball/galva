@@ -1,0 +1,46 @@
+// The train construct end to end: XOR learned through nested layers.
+// first and second are member layers — train finds their tensor members
+// recursively and the optimizer rebinds them after every backward.
+// Run with: cargo run --release -p galva-cli -- run examples/train-xor.gva
+use galva.optim
+
+dimIn = 2
+hidden = 8
+dim = 1
+batch = 4
+
+layer Hidden(dimIn, hidden) {
+  w = randn([dimIn, hidden], seed: 1) * 0.5
+  b = zeros([hidden])
+  run(x) {
+    return tanh(x.dot(w, over: [dimIn]) + b)
+  }
+}
+layer Out(hidden, dim) {
+  w2 = randn([hidden, dim], seed: 2) * 0.5
+  b2 = zeros([dim])
+  run(h) {
+    return h.dot(w2, over: [hidden]) + b2
+  }
+}
+layer XorNet(dimIn, hidden, dim) {
+  first = Hidden(dimIn, hidden)
+  second = Out(hidden, dim)
+  run(x) {
+    return second(first(x))
+  }
+}
+m = XorNet(dimIn, hidden, dim)
+
+input = tensor([0, 0, 0, 1, 1, 0, 1, 1], axes: [batch, dimIn])
+target = tensor([0, 1, 1, 0], axes: [batch, dim])
+data = {input: input, target: target}
+mse = (pred, tgt) => mean((pred - tgt) * (pred - tgt), over: [batch, dim])
+
+opt = AdamW(0.1, weightDecay: 0.0)
+train(m, data, epochs: 400, optimizer: opt, loss: mse)
+
+pred = m(input)
+print("predictions: {pred}")
+err = pred - target
+print("final loss: {mean(err * err, over: [batch, dim]).item()}")

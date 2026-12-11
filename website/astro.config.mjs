@@ -96,6 +96,11 @@ export default defineConfig({
               slug: 'language/data-sources',
             },
             {
+              label: 'Training',
+              translations: { fr: 'Entraînement' },
+              slug: 'language/training',
+            },
+            {
               label: 'Error messages',
               translations: { fr: 'Messages d’erreur' },
               slug: 'language/error-messages',

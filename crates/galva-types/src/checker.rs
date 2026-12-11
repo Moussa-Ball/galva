@@ -40,6 +40,7 @@ const BUILTINS: &[&str] = &[
     "charTokens",
     "text",
     "detokenize",
+    "train",
     "dot",
     "narrow",
     "mean",

@@ -24,3 +24,37 @@ export fn adam(p, m, v, lrT) {
 export fn adamLr(lr, step) {
   return lr * sqrt(1.0 - 0.999 ** step) / (1.0 - 0.9 ** step)
 }
+
+// AdamW — Adam with decoupled weight decay, as an object carrying its own
+// state (ADR 0012). Plain Galva you can read: the constructor returns an
+// object whose `step` closure captures the object itself, so moments persist
+// across steps. `train` calls step(params) after each backward; a manual loop
+// can do the same — nothing here is magic.
+export fn AdamW(lr, weightDecay = 0.01) {
+  opt = {lr: lr, weightDecay: weightDecay, t: 0, ms: [], vs: []}
+  opt.step = (params) => adamwStep(opt, params)
+  return opt
+}
+
+// One AdamW step over a list of parameters. Returns the new parameters in the
+// same order — detached leaves, never part of the autodiff graph, exactly the
+// contract of the manual loop. Moments initialize lazily on the first step.
+export fn adamwStep(opt, params) {
+  opt.t = opt.t + 1
+  lrT = adamLr(opt.lr, opt.t)
+  out = []
+  for i in 0..len(params) {
+    p = params[i]
+    if len(opt.ms) <= i {
+      opt.ms.push(p.zerosLike())
+      opt.vs.push(p.zerosLike())
+    }
+    pNext, mNext, vNext = adam(p, opt.ms[i], opt.vs[i], lrT)
+    // Decoupled weight decay — the penalty does not go through the moments.
+    pNext = (pNext - p * (opt.lr * opt.weightDecay)).detach()
+    opt.ms[i] = mNext
+    opt.vs[i] = vNext
+    out.push(pNext)
+  }
+  return out
+}
