@@ -354,11 +354,25 @@ up = Linear(dim, hidden * 2, copies: experts, spread: gpus)
 
 ## 10. Training
 
-High level:
+High level (ADR 0012):
 
 ```galva
-train(model, data, epochs: 3, optimizer: AdamW(lr: 3e-4), loss: crossEntropy, device: auto)
+train(model, data, epochs: 3, optimizer: AdamW(lr: 3e-4), loss: crossEntropy)
 ```
+
+`train` is the manual loop, written once — never magic above it. Precisely:
+
+- The **trainable parameters** are the tensor members of the model instance, recursively
+  into member layers, in declaration order. After each step's `backward()`, the optimizer
+  rebinds every member in the instance environment to a fresh detached leaf — the same
+  contract as `w = w.descend(lr)` in the manual loop, because it is the same operation.
+- `data` is an object with `input` and `target` tensors sharing a leading `batch` axis —
+  what `batched` produces. Each step slices one batch of both and computes
+  `loss(model(input_batch), target_batch)`.
+- An optimizer is an object value built by a constructor — `AdamW(lr: 3e-4)` — carrying
+  its own state parallel to the parameter traversal, in plain Galva in `galva.optim`.
+- `loss:` is an ordinary function value of `(prediction, target)`.
+- `device: auto` remains the default everywhere; the interpreter is the CPU device today.
 
 Low level:
 
