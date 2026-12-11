@@ -715,6 +715,8 @@ impl<'ctx> Compiler<'ctx> {
             i64t.fn_type(&[ptr.into()], false),
             None,
         );
+        self.module
+            .add_function("galva_rt_str_len", i64t.fn_type(&[ptr.into()], false), None);
         self.module.add_function(
             "galva_rt_str_print",
             i64t.fn_type(&[ptr.into()], false),
@@ -744,6 +746,8 @@ impl<'ctx> Compiler<'ctx> {
         // Objects and the corpus builtins (M5 slice 7).
         self.module
             .add_function("galva_rt_obj_new", ptr.fn_type(&[], false), None);
+        self.module
+            .add_function("galva_rt_obj_len", i64t.fn_type(&[ptr.into()], false), None);
         self.module.add_function(
             "galva_rt_obj_clone",
             ptr.fn_type(&[ptr.into()], false),
@@ -6375,19 +6379,35 @@ impl<'ctx> Compiler<'ctx> {
             return err("`len` takes one argument");
         }
         let v = self.expr(&args[0].value)?;
-        let Val::List(handle, lty) = v else {
-            self.drop_value(v)?;
-            return err("`len` needs a list in the compiled subset");
+        // The drop comes AFTER the read — dropping first would free the
+        // handle the call is about to use.
+        enum LenKind {
+            List(ScalarTy),
+            Text,
+            Object,
+        }
+        let (handle, runtime_fn, kind) = match v {
+            Val::List(handle, lty) => (handle, "galva_rt_list_len", LenKind::List(lty)),
+            Val::Text(handle) => (handle, "galva_rt_str_len", LenKind::Text),
+            Val::Object(handle, _) => (handle, "galva_rt_obj_len", LenKind::Object),
+            other => {
+                self.drop_value(other)?;
+                return err("`len` needs a list, a text or an object");
+            }
         };
         let function = self
             .module
-            .get_function("galva_rt_list_len")
+            .get_function(runtime_fn)
             .expect("declared in the runtime");
         let call = self
             .builder
             .build_call(function, &[handle.into()], "llen")
             .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
-        self.emit_drop_list(handle, lty)?;
+        match kind {
+            LenKind::List(lty) => self.emit_drop_list(handle, lty)?,
+            LenKind::Text => self.emit_drop_str(handle)?,
+            LenKind::Object => self.emit_drop_obj(handle)?,
+        }
         match call.try_as_basic_value() {
             either::Either::Left(inkwell::values::BasicValueEnum::IntValue(n)) => Ok(Val::Int(n)),
             _ => err("`len` did not return an integer"),

@@ -98,3 +98,17 @@ fn layer_and_closure_printing_matches_the_oracle() {
     );
     assert_eq!(run_compiled("layer-print", src), "<layer instance>\n",);
 }
+
+/// `len` applies to objects (member count) and text (characters) exactly
+/// like the oracle — the M5 polish item, closed.
+#[test]
+fn len_on_objects_and_text_matches_the_oracle() {
+    let src = concat!(
+        "p = {name: \"galva\", age: 2, ok: true}\n",
+        "print(len(p))\n",
+        "xs = [1, 2, 3]\n",
+        "print(len(xs))\n",
+        "print(len(\"héllo\"))\n",
+    );
+    assert_eq!(run_compiled("len-object", src), "3\n3\n5\n");
+}

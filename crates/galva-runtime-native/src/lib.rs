@@ -854,6 +854,11 @@ export!(galva_rt_str_drop(handle: *mut StrHandle) -> i32 = {
     0
 });
 
+// `len` of text counts characters, never bytes — the oracle's rule.
+export!(galva_rt_str_len(handle: *const StrHandle) -> c_longlong = {
+    unsafe { read_str(handle) }.chars().count() as c_longlong
+});
+
 export!(galva_rt_str_print(handle: *const StrHandle) -> i32 = {
     println!("{}", unsafe { read_str(handle) }.as_str());
     0
@@ -1021,6 +1026,11 @@ export!(galva_rt_obj_get(handle: *const ObjHandle, key: *const c_char) -> c_long
     } else {
         *word
     }
+});
+
+// `len` of an object is its member count — the oracle's rule.
+export!(galva_rt_obj_len(handle: *const ObjHandle) -> c_longlong = {
+    unsafe { read_obj(handle) }.borrow().len() as c_longlong
 });
 
 export!(galva_rt_obj_drop(handle: *mut ObjHandle) -> i32 = {

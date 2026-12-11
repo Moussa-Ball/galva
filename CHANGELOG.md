@@ -38,6 +38,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cannot yet see — consistently in both engines, and visibly logged here
   rather than forgotten.
 
+### Added — M5 polish: `len` on objects and text in native compilation
+
+- `len(obj)` returns the member count and `len(text)` counts characters,
+  byte-exact with the oracle — pinned by a regression test.
+
 ### Added — M5 polish, first slice: printing and locations in native compilation
 
 - `print` of composite values compiles byte-exact with the oracle: objects
