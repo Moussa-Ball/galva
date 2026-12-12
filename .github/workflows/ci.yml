@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # LLVM 18 is the native backend's compile-time and link-time dependency
+      # (inkwell `llvm18-0`, system library — ADR 0002). ubuntu-latest is
+      # noble, whose universe carries exactly the packages the dev machine
+      # uses; llvm-sys finds llvm-config-18 without a prefix variable.
+      - name: Install LLVM 18
+        run: sudo apt-get update && sudo apt-get install -y llvm-18-dev
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Compiled test programs link the runtime archive — and the release
+      # archive is the one with optimized kernels (AGENTS.md §10). Building
+      # it before the tests is what keeps tiny-gpt's oracle-comparison runs
+      # in minutes rather than hours.
+      - name: Release runtime archive
+        run: cargo build -p galva-runtime-native --release
+
+      - name: Tests
+        run: cargo test --workspace
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  website:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - name: Build website
+        working-directory: website
+        run: npm ci && npm run build

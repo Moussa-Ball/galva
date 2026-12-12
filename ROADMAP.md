@@ -21,9 +21,10 @@ criteria pass in the local verification suite. Website and documentation work ru
 ## M0 — Foundations ✅
 
 - `AGENTS.md`, `SPEC.md` v0.1, `ROADMAP.md`, `README.md`, licenses, `CHANGELOG.md`.
-- Rust workspace with pinned toolchain, `cargo deny` configuration. (A GitHub Actions
-  CI existed at M0 and was removed in December 2026 — verification is local and complete,
-  see AGENTS.md §10; it returns when the project wants it, with the LLVM setup it needs.)
+- Rust workspace with pinned toolchain, `cargo deny` configuration. GitHub Actions CI
+  (fmt, clippy, the full workspace test suite — oracle-parity and compiled examples
+  included — `cargo deny`, website build) with the LLVM 18 setup the workspace needs;
+  an earlier LLVM-less version was removed in December 2026 and restored properly.
 - Astro + Starlight website with EN/FR i18n, design tokens, landing page, docs skeleton,
   roadmap page fed by `website/public/status.json`.
 

@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — continuous integration returns, with the LLVM setup it needs (M0)
+
+- `.github/workflows/ci.yml`: fmt, clippy strict, the full workspace test
+  suite — the 97 parity tests and the byte-exact compiled examples included —
+  `cargo deny` and the website build, on every push to main. The LLVM-18-less
+  workflow removed in December 2026 could never pass; this one installs the
+  exact noble packages the dev machine uses, and builds the release runtime
+  archive before the tests so compiled-program tests link optimized kernels.
+
 ### Fixed — the compiler never crashes on malformed text tokens (M5 polish)
 
 - Full-pipeline fuzzing (`galva-codegen-llvm/tests/fuzz.rs`): mutated valid
