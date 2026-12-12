@@ -74,4 +74,4 @@ emb = Embedding(vocab, dim, seed: 2)    // le cas vocabulaire de gather — la t
 return second(first(x).rename(dim, dimIn))
 ```
 
-`Embedding` couvre le cas du vocabulaire. Une table positionnelle est les mêmes trois lignes avec l’axe nommé `tokens` — écrivez-la là où vous l’utilisez, car le nom d’axe est le sens du caller et aucun wrapper ne peut le deviner. `examples/train-xor.gva` entraîne à travers les deux sortes de membres de bout en bout. Ces couches s’exécutent dans l’interpréteur aujourd’hui ; la compilation native de l’ensemble des constructions arrive avec M5.
+`Embedding` couvre le cas du vocabulaire. Une table positionnelle est les mêmes trois lignes avec l’axe nommé `tokens` — écrivez-la là où vous l’utilisez, car le nom d’axe est le sens du caller et aucun wrapper ne peut le deviner. `examples/train-xor.gva` entraîne à travers les deux sortes de membres de bout en bout — et compile en natif, à l’identique de l’interpréteur : les couches, les optimiseurs et le construct `train` lui-même sont tous dans le sous-ensemble compilé.

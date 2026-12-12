@@ -2,7 +2,7 @@
   "project": "galva",
   "version": "0.0.0",
   "phase": "early-development",
-  "updated": "2026-12-09",
+  "updated": "2026-12-10",
   "milestones": {
     "M0": {
       "title": "Foundations",
@@ -32,7 +32,7 @@
     "M5": {
       "title": "Native CPU compiler",
       "state": "building",
-      "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter (diff-verified, MNIST loss and accuracy digit-for-digit). The compiled subset now covers layers end-to-end (construction, run dispatch, member reads and persistent writes, nested composition, repeat chains, pipe composition), closures capturing by reference across every boundary, objects nested and as layer members, lists of objects and of layer instances, none inside objects, every N steps, compound assignment — ownership exact, memory flat on every structure, 91/91 parity tests. Remaining gaps: printing composite values, len on objects, deeper list nesting; the IR-level fusion campaign and memory planning remain."
+      "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter (diff-verified, MNIST loss and accuracy digit-for-digit). The compiled subset covers layers end-to-end, closures capturing by reference across every boundary (objects included), objects nested and as layer members with shapes extending on write, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), and the train construct itself — train-xor trains 400 epochs through nested library layers byte-identical to the interpreter. 95/95 parity tests. Remaining gaps: concat/RoPE in native, spans on the deep native errors, then the IR fusion campaign."
     },
     "M6": {
       "title": "CUDA backend",

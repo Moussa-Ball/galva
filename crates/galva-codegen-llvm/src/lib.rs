@@ -233,6 +233,11 @@ struct LayerDeclInfo {
 /// also uses, so member access shares the object machinery.
 /// Fields feed the member-access and run slices — read when those land.
 #[allow(dead_code)]
+/// The monomorphization key: a function, layer constructor or closure body
+/// name with the types of one call's arguments — `None` marks a parameter
+/// left at its default.
+type SpecKey = (String, Vec<Option<ScalarTy>>);
+
 struct LayerTypeInfo {
     name: String,
     members: Vec<(String, ScalarTy)>,
@@ -244,7 +249,9 @@ struct LayerTypeInfo {
 /// specialization needs to compile once per capture signature (ADR 0005).
 #[derive(Clone)]
 struct ClosureTypeInfo {
-    captures: Vec<(String, ScalarTy)>,
+    /// The object shape rides along for object captures — ScalarTy::Object
+    /// cannot carry it and the capture store is read back by type.
+    captures: Vec<(String, ScalarTy, Option<usize>)>,
     params: Vec<galva_syntax::ast::Param>,
     body: galva_syntax::ast::Expr,
 }
@@ -408,8 +415,12 @@ struct Compiler<'ctx> {
     /// the rest of the variable's scope reads and writes through the shared
     /// capture store — capture by reference, exactly (ADR 0005). The pointer
     /// is the anchor handle that keeps the store alive in this scope.
-    store_backed:
-        std::collections::HashMap<String, (inkwell::values::PointerValue<'ctx>, ScalarTy)>,
+    /// The third element is the object shape when the capture is an object —
+    /// compile-time information ScalarTy::Object cannot carry.
+    store_backed: std::collections::HashMap<
+        String,
+        (inkwell::values::PointerValue<'ctx>, ScalarTy, Option<usize>),
+    >,
     /// Constructor specialization key → the layer type it produces.
     layer_type_of: std::collections::HashMap<(String, Vec<Option<ScalarTy>>), usize>,
     /// While a `run` body compiles: the borrowed hidden instance pointer and
@@ -438,6 +449,15 @@ struct Compiler<'ctx> {
     /// shape and the member name — compile-time information, exactly like
     /// the layer-member table.
     obj_nested_shapes: std::collections::HashMap<(usize, String), usize>,
+    /// Object shapes of specialization return values — a specialization
+    /// returns one type, so the shape is fixed per key; recorded where the
+    /// return compiles, read where the call unmarshals.
+    ret_obj_shapes: std::collections::HashMap<SpecKey, usize>,
+    /// Object shapes of specialization parameters, position by position —
+    /// recorded from the first call's supplied values. A second call with a
+    /// different shape in the same position is a compile error, honestly:
+    /// monomorphization cannot serve two shapes with one body.
+    param_obj_shapes: std::collections::HashMap<SpecKey, Vec<Option<usize>>>,
 }
 
 impl<'ctx> Compiler<'ctx> {
@@ -470,6 +490,8 @@ impl<'ctx> Compiler<'ctx> {
             loop_counters: Vec::new(),
             obj_member_shapes: std::collections::HashMap::new(),
             obj_nested_shapes: std::collections::HashMap::new(),
+            ret_obj_shapes: std::collections::HashMap::new(),
+            param_obj_shapes: std::collections::HashMap::new(),
         }
     }
 
@@ -642,6 +664,16 @@ impl<'ctx> Compiler<'ctx> {
             ),
             None,
         );
+        self.module.add_function(
+            "galva_rt_train_batches",
+            i64t.fn_type(&[ptr.into(), ptr.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_narrow0",
+            ptr.fn_type(&[ptr.into(), i64t.into(), i64t.into()], false),
+            None,
+        );
         self.module.add_function("galva_rt_iota", ctor_type, None);
         self.module.add_function(
             "galva_rt_causal_mask",
@@ -802,6 +834,11 @@ impl<'ctx> Compiler<'ctx> {
         self.module.add_function(
             "galva_rt_text_corpus",
             ptr.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_list_set",
+            i64t.fn_type(&[ptr.into(), i64t.into(), i64t.into(), i64t.into()], false),
             None,
         );
 
@@ -1089,6 +1126,9 @@ impl<'ctx> Compiler<'ctx> {
     /// never a crash of the compiled program.
     fn verify(&self) -> Result<(), CompileError> {
         self.module.verify().map_err(|e| {
+            if std::env::var("GALVA_DUMP_BAD_IR").is_ok() {
+                eprintln!("{}", self.module.print_to_string().to_string());
+            }
             CompileError::bare(format!(
                 "internal compiler error — invalid IR: {}",
                 e.to_string()
@@ -1262,8 +1302,9 @@ impl<'ctx> Compiler<'ctx> {
                     // the type is known at compile time, so a typo is a
                     // compile error where the oracle reports it at runtime.
                     let target_obj = self.expr(object)?;
-                    let instance = match target_obj {
-                        Val::Object(p, _) | Val::LayerInstance(p, _) => p,
+                    let (instance, obj_shape) = match target_obj {
+                        Val::Object(p, shape) => (p, Some(shape)),
+                        Val::LayerInstance(p, _) => (p, None),
                         other => {
                             self.drop_value(other)?;
                             self.drop_value(v)?;
@@ -1290,14 +1331,58 @@ impl<'ctx> Compiler<'ctx> {
                     // `c.w = c.w + x` reads the old member before writing.
                     self.emit_member_write(instance, &name.name, v)?;
                     self.emit_drop_obj(instance)?;
+                    // A member write extends the object's compile-time shape:
+                    // a new key registers, an existing one keeps its position
+                    // and updates its type — the same reading order the store
+                    // underneath already keeps. The extended shape binds where
+                    // the object itself binds: plain variables in this scope.
+                    if let Some(shape) = obj_shape {
+                        let member_ty = match v {
+                            Val::Int(_) => ScalarTy::Int,
+                            Val::Float(_) => ScalarTy::Float,
+                            Val::Bool(_) => ScalarTy::Bool,
+                            Val::Tensor(_) => ScalarTy::Tensor,
+                            Val::List(_, lty) => lty,
+                            Val::Text(_) => ScalarTy::Text,
+                            Val::Object(_, _) => ScalarTy::Object,
+                            Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+                            Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
+                            Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+                            Val::Tokenizer(_) => ScalarTy::Tokenizer,
+                            Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
+                        };
+                        let mut keys = self.obj_shapes.get(shape).cloned().unwrap_or_default();
+                        if let Some(entry) = keys.iter_mut().find(|(k, _)| k == &name.name) {
+                            entry.1 = member_ty;
+                        } else {
+                            keys.push((name.name.clone(), member_ty));
+                        }
+                        let extended = self.register_obj_shape(keys);
+                        if let Val::Object(_, child) = v {
+                            self.obj_nested_shapes
+                                .insert((extended, name.name.clone()), child);
+                        }
+                        if let ExprKind::Ident(var) = &object.kind {
+                            self.obj_var_shapes.insert(var.clone(), extended);
+                            // A captured variable is the same binding through
+                            // the store — its frozen shape must extend too,
+                            // or reads after the write see the old members.
+                            if let Some(entry) = self.store_backed.get_mut(var) {
+                                entry.2 = Some(extended);
+                            }
+                        }
+                    }
                     return Ok(());
+                }
+                if let ExprKind::Index { object, indices } = &targets[0].kind {
+                    return self.index_assign(object, indices, v);
                 }
                 let ExprKind::Ident(name) = &targets[0].kind else {
                     return err("only plain variable assignment compiles for now");
                 };
                 // A captured variable writes the shared store — the closure
                 // and this scope are one binding (ADR 0005).
-                if let Some((store, _)) = self.store_backed.get(name.as_str()).copied() {
+                if let Some((store, _, _)) = self.store_backed.get(name.as_str()).copied() {
                     return self.emit_member_write(store, name, v);
                 }
                 // Inside `run`, assignment to a construction-environment
@@ -1588,11 +1673,16 @@ impl<'ctx> Compiler<'ctx> {
                                 );
                             }
                         };
-                        self.record_return_type(ty)?;
+                        let shape = if let Val::Object(_, shape) = v {
+                            Some(shape)
+                        } else {
+                            None
+                        };
+                        self.record_return_type(ty, shape)?;
                         self.marshal_out(v)?
                     }
                     None => {
-                        self.record_return_type(ScalarTy::Int)?;
+                        self.record_return_type(ScalarTy::Int, None)?;
                         self.i64().const_int(0, false)
                     }
                 };
@@ -1887,7 +1977,13 @@ impl<'ctx> Compiler<'ctx> {
     fn load_layered(&mut self, name: &str) -> Result<Val<'ctx>, CompileError> {
         // Captured variables read through the shared store — capture by
         // reference means the closure and this scope are the same binding.
-        if let Some((store, ty)) = self.store_backed.get(name).copied() {
+        if let Some((store, ty, shape)) = self.store_backed.get(name).copied() {
+            if ty == ScalarTy::Object {
+                let Some(shape) = shape else {
+                    return err("internal: object capture without its shape".to_string());
+                };
+                return self.emit_member_get_obj_shaped(store, name, shape);
+            }
             return self.emit_member_get(store, name, ty);
         }
         if self.slots.contains_key(name) || self.globals.contains_key(name) {
@@ -1929,7 +2025,11 @@ impl<'ctx> Compiler<'ctx> {
             // A chain is the list runtime underneath — stored as a list of
             // object handles, its compile-time type lives in the members table.
             Val::Chain(_, _) => (2u64, 4u64),
-            Val::Object(_, _) | Val::Tokenizer(_) | Val::NoneLit | Val::Holey(_) => {
+            // Objects nest — the runtime store has one tag for object and
+            // layer handles alike (ADR 0004); the shape is the reader's
+            // compile-time business, never the store's.
+            Val::Object(_, _) => (4u64, 0u64),
+            Val::Tokenizer(_) | Val::NoneLit | Val::Holey(_) => {
                 self.drop_value(v)?;
                 return err("this value cannot be a layer member");
             }
@@ -1941,6 +2041,7 @@ impl<'ctx> Compiler<'ctx> {
             Val::Chain(p, _) => Some((*p, 3u8)),
             Val::LayerInstance(p, _) => Some((*p, 4u8)),
             Val::Closure(p, _) => Some((*p, 4u8)),
+            Val::Object(p, _) => Some((*p, 4u8)),
             _ => None,
         };
         let list_lty = match &v {
@@ -2033,6 +2134,17 @@ impl<'ctx> Compiler<'ctx> {
                 "internal: object member `{key}` has no registered shape"
             ));
         };
+        self.emit_member_get_obj_shaped(instance, key, shape)
+    }
+
+    /// Read an object member whose shape is already in hand — capture stores
+    /// know it from the closure type, layer members from the registration.
+    fn emit_member_get_obj_shaped(
+        &mut self,
+        instance: inkwell::values::PointerValue<'ctx>,
+        key: &str,
+        shape: usize,
+    ) -> Result<Val<'ctx>, CompileError> {
         let key_bytes = self
             .builder
             .build_global_string_ptr(key, "omemkey")
@@ -2075,7 +2187,52 @@ impl<'ctx> Compiler<'ctx> {
             .slots
             .get(name)
             .or(visible_globals)
-            .ok_or_else(|| CompileError::bare(format!("`{name}` is not defined here")))?;
+            .ok_or_else(|| {
+                // A builtin named as a value is not "undefined" — it exists,
+                // the compiled subset simply cannot pass it yet.
+                if matches!(
+                    name,
+                    "print"
+                        | "len"
+                        | "train"
+                        | "str"
+                        | "int"
+                        | "float"
+                        | "abs"
+                        | "sqrt"
+                        | "exp"
+                        | "log"
+                        | "tanh"
+                        | "relu"
+                        | "sigmoid"
+                        | "min"
+                        | "max"
+                        | "zeros"
+                        | "ones"
+                        | "randn"
+                        | "weights"
+                        | "full"
+                        | "dot"
+                        | "sum"
+                        | "mean"
+                        | "softmax"
+                        | "argmax"
+                        | "gather"
+                        | "crossEntropy"
+                        | "iota"
+                        | "causalMask"
+                        | "conv1d"
+                        | "conv2d"
+                        | "trainTokenizer"
+                        | "text"
+                ) {
+                    CompileError::bare(format!(
+                        "`{name}` is a builtin — passing builtins as values is not in the compiled subset yet; wrap it in a lambda instead"
+                    ))
+                } else {
+                    CompileError::bare(format!("`{name}` is not defined here"))
+                }
+            })?;
         let (slot, ty) = (*slot, *ty);
         let (slot, ty) = (&slot, &ty);
         let loaded = match ty {
@@ -2459,6 +2616,9 @@ impl<'ctx> Compiler<'ctx> {
                         )
                     {
                         return self.tensor_vocab_call(name, args);
+                    }
+                    if name == "train" && !user_defined {
+                        return self.train_call(args, expr.span);
                     }
                     if name == "len" {
                         return self.len_call(args);
@@ -3201,6 +3361,55 @@ impl<'ctx> Compiler<'ctx> {
     }
 
     /// Decode a value from the i64 boundary into its compile-time type.
+    /// Pin a specialization's object-parameter shapes: the first call
+    /// records them, a later differing call is a compile error — one
+    /// monomorphized body cannot serve two shapes in the same position.
+    fn pin_param_shapes(
+        &mut self,
+        key: &(String, Vec<Option<ScalarTy>>),
+        shapes: &[Option<usize>],
+    ) -> Result<(), CompileError> {
+        match self.param_obj_shapes.get(key) {
+            None => {
+                self.param_obj_shapes.insert(key.clone(), shapes.to_vec());
+                Ok(())
+            }
+            Some(existing) if existing == shapes => Ok(()),
+            Some(_) => err(format!(
+                "`{}` is already compiled for a different object shape in one position — the compiled subset monomorphizes one shape per signature",
+                key.0
+            )),
+        }
+    }
+
+    /// Boundary decoding with the specialization key in hand — object values
+    /// recover their shape from the return-site registration instead of
+    /// erroring, because the shape is compile-time information the type
+    /// cannot carry (same discipline as the object-member tables).
+    fn unmarshal_boundary(
+        &mut self,
+        word: IntValue<'ctx>,
+        ty: ScalarTy,
+        key: &(String, Vec<Option<ScalarTy>>),
+    ) -> Result<Val<'ctx>, CompileError> {
+        if ty == ScalarTy::Object {
+            let Some(shape) = self.ret_obj_shapes.get(key).copied() else {
+                return err(format!(
+                    "`{}` returns an object before its shape is known — restructure so the return compiles first",
+                    key.0
+                ));
+            };
+            let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+            return Ok(Val::Object(
+                self.builder
+                    .build_int_to_ptr(word, ptr_ty, "ubo")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+                shape,
+            ));
+        }
+        self.unmarshal_in(word, ty)
+    }
+
     fn unmarshal_in(
         &mut self,
         word: IntValue<'ctx>,
@@ -3305,11 +3514,18 @@ impl<'ctx> Compiler<'ctx> {
 
     /// Record a return statement's type for the specialization being
     /// compiled — consistency across returns is enforced in words.
-    fn record_return_type(&mut self, ty: ScalarTy) -> Result<(), CompileError> {
+    fn record_return_type(
+        &mut self,
+        ty: ScalarTy,
+        shape: Option<usize>,
+    ) -> Result<(), CompileError> {
         let Some(key) = self.compiling.last().cloned() else {
             // Top-level `return` — nothing to record, main is always int.
             return Ok(());
         };
+        if let Some(shape) = shape {
+            self.ret_obj_shapes.insert(key.clone(), shape);
+        }
         match self.ret_types.get(&key) {
             None => {
                 self.ret_types.insert(key, ty);
@@ -3401,6 +3617,20 @@ impl<'ctx> Compiler<'ctx> {
             }
         }
         let key = (name.to_string(), key_types);
+        // Object arguments pin the specialization's parameter shapes — the
+        // first call records them, a later call with a different shape in the
+        // same position cannot be served by the one compiled body.
+        let shapes: Vec<Option<usize>> = supplied
+            .iter()
+            .map(|v| {
+                if let Val::Object(_, shape) = v {
+                    Some(*shape)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.pin_param_shapes(&key, &shapes)?;
         if !self.specializations.contains_key(&key) {
             if self.compiling.contains(&key) {
                 // Active recursion — the LLVM function exists already.
@@ -3443,7 +3673,7 @@ impl<'ctx> Compiler<'ctx> {
         else {
             return err("a function call did not return a word — internal error");
         };
-        self.unmarshal_in(word, ret_ty)
+        self.unmarshal_boundary(word, ret_ty, &key)
     }
 
     /// Instantiate a layer — `Linear(4, 3, seed: 1)` compiles as a call to
@@ -3648,6 +3878,8 @@ impl<'ctx> Compiler<'ctx> {
 
         let saved_block = self.builder.get_insert_block();
         let saved_slots = std::mem::take(&mut self.slots);
+        let saved_backed = std::mem::take(&mut self.store_backed);
+        let saved_obj_shapes = std::mem::take(&mut self.obj_var_shapes);
         let saved_scopes = std::mem::take(&mut self.scopes);
 
         let entry = self.context.append_basic_block(function, "entry");
@@ -3664,7 +3896,27 @@ impl<'ctx> Compiler<'ctx> {
                         .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                         .into_int_value();
                     word_index += 1;
-                    (ty, self.unmarshal_in(word, ty)?)
+                    let v = if ty == ScalarTy::Object {
+                        let shape = self
+                            .param_obj_shapes
+                            .get(key)
+                            .and_then(|shapes| shapes.get(i).copied().flatten());
+                        let Some(shape) = shape else {
+                            return err(
+                                "internal: object parameter without its pinned shape".to_string()
+                            );
+                        };
+                        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+                        Val::Object(
+                            self.builder
+                                .build_int_to_ptr(word, ptr_ty, "upo")
+                                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+                            shape,
+                        )
+                    } else {
+                        self.unmarshal_in(word, ty)?
+                    };
+                    (ty, v)
                 }
                 None => {
                     let default = param
@@ -3690,6 +3942,9 @@ impl<'ctx> Compiler<'ctx> {
                     (ty, v)
                 }
             };
+            if let Val::Object(_, shape) = value {
+                self.obj_var_shapes.insert(param.name.name.clone(), shape);
+            }
             let slot = self.alloca(&param.name.name, ty);
             let stored: inkwell::values::BasicValueEnum = match value {
                 Val::Int(x) | Val::Bool(x) => x.into(),
@@ -3900,6 +4155,8 @@ impl<'ctx> Compiler<'ctx> {
             .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.slots = saved_slots;
+        self.store_backed = saved_backed;
+        self.obj_var_shapes = saved_obj_shapes;
         self.scopes = saved_scopes;
         if let Some(block) = saved_block {
             self.builder.position_at_end(block);
@@ -3989,6 +4246,8 @@ impl<'ctx> Compiler<'ctx> {
 
         let saved_block = self.builder.get_insert_block();
         let saved_slots = std::mem::take(&mut self.slots);
+        let saved_backed = std::mem::take(&mut self.store_backed);
+        let saved_obj_shapes = std::mem::take(&mut self.obj_var_shapes);
         let saved_scopes = std::mem::take(&mut self.scopes);
         let saved_layer_ctx = self.layer_ctx;
 
@@ -4020,7 +4279,27 @@ impl<'ctx> Compiler<'ctx> {
                         .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                         .into_int_value();
                     word_index += 1;
-                    (ty, self.unmarshal_in(word, ty)?)
+                    let v = if ty == ScalarTy::Object {
+                        let shape = self
+                            .param_obj_shapes
+                            .get(key)
+                            .and_then(|shapes| shapes.get(i).copied().flatten());
+                        let Some(shape) = shape else {
+                            return err(
+                                "internal: object parameter without its pinned shape".to_string()
+                            );
+                        };
+                        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+                        Val::Object(
+                            self.builder
+                                .build_int_to_ptr(word, ptr_ty, "upo")
+                                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+                            shape,
+                        )
+                    } else {
+                        self.unmarshal_in(word, ty)?
+                    };
+                    (ty, v)
                 }
                 None => {
                     let default = param
@@ -4046,6 +4325,9 @@ impl<'ctx> Compiler<'ctx> {
                     (ty, v)
                 }
             };
+            if let Val::Object(_, shape) = value {
+                self.obj_var_shapes.insert(param.name.name.clone(), shape);
+            }
             let slot = self.alloca(&param.name.name, ty);
             let stored: inkwell::values::BasicValueEnum = match value {
                 Val::Int(x) | Val::Bool(x) => x.into(),
@@ -4086,6 +4368,8 @@ impl<'ctx> Compiler<'ctx> {
         }
 
         self.slots = saved_slots;
+        self.store_backed = saved_backed;
+        self.obj_var_shapes = saved_obj_shapes;
         self.scopes = saved_scopes;
         self.layer_ctx = saved_layer_ctx;
         if let Some(block) = saved_block {
@@ -4706,6 +4990,8 @@ impl<'ctx> Compiler<'ctx> {
         // depth-first in the middle of the caller's body.
         let saved_block = self.builder.get_insert_block();
         let saved_slots = std::mem::take(&mut self.slots);
+        let saved_backed = std::mem::take(&mut self.store_backed);
+        let saved_obj_shapes = std::mem::take(&mut self.obj_var_shapes);
         let saved_scopes = std::mem::take(&mut self.scopes);
         let saved_isolation = self.isolation;
         if module_origin {
@@ -4728,7 +5014,27 @@ impl<'ctx> Compiler<'ctx> {
                         .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                         .into_int_value();
                     word_index += 1;
-                    (ty, self.unmarshal_in(word, ty)?)
+                    let v = if ty == ScalarTy::Object {
+                        let shape = self
+                            .param_obj_shapes
+                            .get(key)
+                            .and_then(|shapes| shapes.get(i).copied().flatten());
+                        let Some(shape) = shape else {
+                            return err(
+                                "internal: object parameter without its pinned shape".to_string()
+                            );
+                        };
+                        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+                        Val::Object(
+                            self.builder
+                                .build_int_to_ptr(word, ptr_ty, "upo")
+                                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+                            shape,
+                        )
+                    } else {
+                        self.unmarshal_in(word, ty)?
+                    };
+                    (ty, v)
                 }
                 None => {
                     let default = param
@@ -4754,6 +5060,9 @@ impl<'ctx> Compiler<'ctx> {
                     (ty, v)
                 }
             };
+            if let Val::Object(_, shape) = value {
+                self.obj_var_shapes.insert(param.name.name.clone(), shape);
+            }
             let slot = self.alloca(&param.name.name, ty);
             let stored: inkwell::values::BasicValueEnum = match value {
                 Val::Int(x) | Val::Bool(x) => x.into(),
@@ -4805,7 +5114,12 @@ impl<'ctx> Compiler<'ctx> {
                         );
                     }
                 };
-                self.record_return_type(ty)?;
+                let shape = if let Val::Object(_, shape) = v {
+                    Some(shape)
+                } else {
+                    None
+                };
+                self.record_return_type(ty, shape)?;
                 let word = self.marshal_out(v)?;
                 self.emit_drop_all_slots()?;
                 self.builder
@@ -4821,7 +5135,7 @@ impl<'ctx> Compiler<'ctx> {
         if !terminated {
             self.emit_drop_all_slots()?;
             // Falling off the end returns the zero word — int 0.
-            self.record_return_type(ScalarTy::Int)?;
+            self.record_return_type(ScalarTy::Int, None)?;
             let zero = self.i64().const_int(0, false);
             self.builder
                 .build_return(Some(&zero))
@@ -4830,6 +5144,8 @@ impl<'ctx> Compiler<'ctx> {
 
         self.compiling.pop();
         self.slots = saved_slots;
+        self.store_backed = saved_backed;
+        self.obj_var_shapes = saved_obj_shapes;
         self.scopes = saved_scopes;
         self.isolation = saved_isolation;
         if let Some(block) = saved_block {
@@ -5008,6 +5324,53 @@ impl<'ctx> Compiler<'ctx> {
         let v = self.expr(object)?;
         if let Val::Tokenizer(tok) = v {
             return self.tokenizer_method_call(tok, name, args);
+        }
+        // `obj.step(args)` — a closure stored as a member is a plain function
+        // value: read it out, call it through the closure machinery, exactly
+        // like the oracle resolving the member then invoking it.
+        let member_host = match v {
+            Val::Object(handle, shape) => Some((handle, shape, None)),
+            Val::LayerInstance(handle, lt) => {
+                let shape = self.layer_types.get(lt).map(|t| t.shape);
+                match shape {
+                    Some(shape) => Some((handle, shape, Some(lt))),
+                    None => {
+                        self.emit_drop_obj(handle)?;
+                        return err("internal: unknown layer type at member call".to_string());
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some((host, shape, _)) = member_host
+            && let Some((_, member_ty @ ScalarTy::ClosureType(_))) = self
+                .obj_shapes
+                .get(shape)
+                .and_then(|keys| keys.iter().find(|(k, _)| k == name))
+                .cloned()
+        {
+            {
+                let closure = match self.emit_member_get(host, name, member_ty)? {
+                    Val::Closure(store, ct) => {
+                        // obj_get clones out — the closure is owned here.
+                        self.emit_drop_obj(host)?;
+                        (store, ct)
+                    }
+                    other => {
+                        self.drop_value(other)?;
+                        self.emit_drop_obj(host)?;
+                        return err(
+                            "internal: closure member read back as another type".to_string()
+                        );
+                    }
+                };
+                let mut values = Vec::new();
+                for arg in args {
+                    let arg_name = arg.name.as_ref().map(|i| i.name.clone());
+                    values.push((arg_name, self.expr(&arg.value)?));
+                }
+                return self.call_closure_typed(closure.0, closure.1, values);
+            }
         }
         let handle = self.as_tensor_handle(v)?;
         let no_args = args.is_empty();
@@ -5811,6 +6174,17 @@ impl<'ctx> Compiler<'ctx> {
             supplied.push(v);
         }
         let key = (format!("closure:{ct}"), key_types);
+        let shapes: Vec<Option<usize>> = supplied
+            .iter()
+            .map(|v| {
+                if let Val::Object(_, shape) = v {
+                    Some(*shape)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.pin_param_shapes(&key, &shapes)?;
         if !self.specializations.contains_key(&key) {
             self.compile_closure_body(&key, ct)?;
         }
@@ -5837,7 +6211,7 @@ impl<'ctx> Compiler<'ctx> {
             return err("a closure body did not return a word — internal error");
         };
         let return_ty = self.ret_types.get(&key).copied().unwrap_or(ScalarTy::Int);
-        self.unmarshal_in(word.into_int_value(), return_ty)
+        self.unmarshal_boundary(word.into_int_value(), return_ty, &key)
     }
 
     /// The body specialization: captures resolve through the hidden store,
@@ -5878,8 +6252,9 @@ impl<'ctx> Compiler<'ctx> {
 
         let saved_block = self.builder.get_insert_block();
         let saved_slots = std::mem::take(&mut self.slots);
-        let saved_scopes = std::mem::take(&mut self.scopes);
         let saved_backed = std::mem::take(&mut self.store_backed);
+        let saved_obj_shapes = std::mem::take(&mut self.obj_var_shapes);
+        let saved_scopes = std::mem::take(&mut self.scopes);
 
         let entry = self.context.append_basic_block(function, "entry");
         self.builder.position_at_end(entry);
@@ -5897,8 +6272,8 @@ impl<'ctx> Compiler<'ctx> {
             .builder
             .build_int_to_ptr(store_word, ptr_ty, "clcapture")
             .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
-        for (name, ty) in &info.captures {
-            self.store_backed.insert(name.clone(), (store, *ty));
+        for (name, ty, shape) in &info.captures {
+            self.store_backed.insert(name.clone(), (store, *ty, *shape));
         }
 
         // Parameters bind as plain slots, in order after the hidden word.
@@ -5908,7 +6283,26 @@ impl<'ctx> Compiler<'ctx> {
                 .get_nth_param(word_index)
                 .ok_or_else(|| CompileError::bare("missing parameter value".to_string()))?
                 .into_int_value();
-            let v = self.unmarshal_in(word, ty)?;
+            let v = if ty == ScalarTy::Object {
+                let shape = self
+                    .param_obj_shapes
+                    .get(key)
+                    .and_then(|shapes| shapes.get(i).copied().flatten());
+                let Some(shape) = shape else {
+                    return err("internal: object parameter without its pinned shape".to_string());
+                };
+                Val::Object(
+                    self.builder
+                        .build_int_to_ptr(word, ptr_ty, "upo")
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+                    shape,
+                )
+            } else {
+                self.unmarshal_in(word, ty)?
+            };
+            if let Val::Object(_, shape) = v {
+                self.obj_var_shapes.insert(param.name.name.clone(), shape);
+            }
             let slot = self.alloca(&param.name.name, ty);
             let raw: inkwell::values::BasicValueEnum = match v {
                 Val::Int(x) | Val::Bool(x) => x.into(),
@@ -5952,7 +6346,12 @@ impl<'ctx> Compiler<'ctx> {
             Val::Tokenizer(_) => ScalarTy::Tokenizer,
             Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
         };
-        self.record_return_type(result_ty)?;
+        let shape = if let Val::Object(_, shape) = result {
+            Some(shape)
+        } else {
+            None
+        };
+        self.record_return_type(result_ty, shape)?;
         let word = self.marshal_out(result)?;
         self.emit_drop_all_slots()?;
         self.builder
@@ -5960,8 +6359,9 @@ impl<'ctx> Compiler<'ctx> {
             .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
 
         self.slots = saved_slots;
-        self.scopes = saved_scopes;
         self.store_backed = saved_backed;
+        self.obj_var_shapes = saved_obj_shapes;
+        self.scopes = saved_scopes;
         if let Some(block) = saved_block {
             self.builder.position_at_end(block);
         }
@@ -5984,7 +6384,7 @@ impl<'ctx> Compiler<'ctx> {
         let mut free: Vec<String> = Vec::new();
         Self::free_idents(body, &mut bound, &mut free);
         // A capture is a free ident visible here — local slot or global.
-        let mut captures: Vec<(String, ScalarTy)> = Vec::new();
+        let mut captures: Vec<(String, ScalarTy, Option<usize>)> = Vec::new();
         for name in &free {
             let visible = self
                 .slots
@@ -5992,7 +6392,12 @@ impl<'ctx> Compiler<'ctx> {
                 .or_else(|| self.globals.get(name))
                 .map(|(_, ty)| *ty);
             if let Some(ty) = visible {
-                captures.push((name.clone(), ty));
+                let shape = if ty == ScalarTy::Object {
+                    self.obj_var_shapes.get(name).copied()
+                } else {
+                    None
+                };
+                captures.push((name.clone(), ty, shape));
             }
             // Anything else resolves at call time exactly the way it does in
             // the oracle — builtins, functions, nothing at all.
@@ -6003,7 +6408,7 @@ impl<'ctx> Compiler<'ctx> {
         // own handle — both are the same reference object underneath, and
         // from now on they can only diverge through writes, which the store
         // backing makes impossible.
-        for (name, _) in &captures {
+        for (name, _, _) in &captures {
             let v = self.load(name)?;
             self.emit_member_write(store, name, v)?;
         }
@@ -6016,8 +6421,9 @@ impl<'ctx> Compiler<'ctx> {
             .unwrap_or(store);
         // Redirect: subsequent loads and assignments of captured names in
         // this scope compile through the store.
-        for (name, ty) in &captures {
-            self.store_backed.insert(name.clone(), (anchor, *ty));
+        for (name, ty, shape) in &captures {
+            self.store_backed
+                .insert(name.clone(), (anchor, *ty, *shape));
         }
         // The anchor dies at scope end like every handle — park it in a
         // hidden slot the drop machinery owns.
@@ -6588,6 +6994,17 @@ impl<'ctx> Compiler<'ctx> {
         if args.len() != 1 {
             return err("`push` takes one argument");
         }
+        // `obj.ms.push(v)` — the list member is a shared reference, so the
+        // push mutates the one underlying list the object already holds; the
+        // compile-time member type upgrades in the host's shape exactly like
+        // a plain variable's first push upgrades its slot type.
+        if let ExprKind::Member {
+            object: host_expr,
+            name: member,
+        } = &object.kind
+        {
+            return self.member_push_call(host_expr, &member.name.clone(), args);
+        }
         // The object must be a plain variable for the type to upgrade in
         // place — `xs = []` learns its element type at the first push.
         let ExprKind::Ident(var) = &object.kind else {
@@ -6664,6 +7081,774 @@ impl<'ctx> Compiler<'ctx> {
         self.list_push_value(handle, v, vt)?;
         self.emit_drop_list(handle, final_ty)?;
         Ok(Val::Int(self.i64().const_int(0, false)))
+    }
+
+    /// `host.member.push(v)` — push through a member access. The host must
+    /// be a plain variable: the element-type upgrade writes into its shape,
+    /// and shapes bind to variables in the compiled subset.
+    fn member_push_call(
+        &mut self,
+        host_expr: &Expr,
+        member: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 1 {
+            return err("`push` takes one argument");
+        }
+        let ExprKind::Ident(host_var) = &host_expr.kind else {
+            return err("`push` on members compiles through a plain object variable for now");
+        };
+        let host = self.expr(host_expr)?;
+        let Val::Object(handle, shape) = host else {
+            self.drop_value(host)?;
+            return err("`push` on members needs an object holding the list");
+        };
+        let Some((_, member_ty)) = self
+            .obj_shapes
+            .get(shape)
+            .and_then(|keys| keys.iter().find(|(k, _)| k == member))
+            .cloned()
+        else {
+            self.emit_drop_obj(handle)?;
+            return err(format!("this object has no key `{member}` at compile time"));
+        };
+        if !member_ty.is_list() {
+            self.emit_drop_obj(handle)?;
+            return err(format!("`{member}` is not a list — `push` needs one"));
+        }
+        let v = self.expr(&args[0].value)?;
+        let mut obj_elem_shape: Option<usize> = None;
+        let vt = match v {
+            Val::Int(_) => ScalarTy::Int,
+            Val::Float(_) => ScalarTy::Float,
+            Val::Bool(_) => ScalarTy::Bool,
+            Val::Tensor(_) => ScalarTy::Tensor,
+            Val::Text(_) => ScalarTy::Text,
+            Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+            Val::Chain(_, _) | Val::Closure(_, _) | Val::Tokenizer(_) => {
+                self.drop_value(v)?;
+                self.emit_drop_obj(handle)?;
+                return err(
+                    "lists of chains, closures or tokenizers are not in the compiled subset yet",
+                );
+            }
+            Val::List(_, lty) => {
+                if lty.list_elem().is_some_and(|e| e.is_list()) || lty == ScalarTy::ListEmpty {
+                    self.drop_value(v)?;
+                    self.emit_drop_obj(handle)?;
+                    return err(
+                        "pushing lists nested deeper than two levels is not in the compiled subset yet",
+                    );
+                }
+                lty
+            }
+            Val::Object(_, shape) => {
+                obj_elem_shape = Some(shape);
+                ScalarTy::Object
+            }
+            Val::NoneLit | Val::Holey(_) => {
+                self.drop_value(v)?;
+                self.emit_drop_obj(handle)?;
+                return err("lists of none are not in the compiled subset yet");
+            }
+        };
+        let want = match obj_elem_shape {
+            Some(shape) => ScalarTy::ListObject(shape),
+            None => ScalarTy::list_of(vt),
+        };
+        let final_ty = match member_ty {
+            ScalarTy::ListEmpty => want,
+            t if t == want => t,
+            other => {
+                self.drop_value(v)?;
+                self.emit_drop_obj(handle)?;
+                return err(format!(
+                    "`{member}` holds {other:?} — a list keeps one element type"
+                ));
+            }
+        };
+        // The upgrade writes into the host variable's shape — the same
+        // machinery as a member write, because it is the same fact.
+        if member_ty == ScalarTy::ListEmpty {
+            let mut keys = self.obj_shapes.get(shape).cloned().unwrap_or_default();
+            if let Some(entry) = keys.iter_mut().find(|(k, _)| k == member) {
+                entry.1 = final_ty;
+            }
+            let extended = self.register_obj_shape(keys);
+            self.obj_var_shapes.insert(host_var.clone(), extended);
+            if let Some(entry) = self.store_backed.get_mut(host_var) {
+                entry.2 = Some(extended);
+            }
+        }
+        // Read the member — the clone shares the one underlying list, so the
+        // push lands in the object's own list with no write-back.
+        let list = match self.emit_member_get(handle, member, member_ty)? {
+            Val::List(h, _) => h,
+            other => {
+                self.drop_value(other)?;
+                self.emit_drop_obj(handle)?;
+                return err("internal: a list member did not read back as a list".to_string());
+            }
+        };
+        self.emit_drop_obj(handle)?;
+        self.list_push_value(list, v, vt)?;
+        self.emit_drop_list(list, final_ty)?;
+        Ok(Val::Int(self.i64().const_int(0, false)))
+    }
+
+    /// `xs[i] = v` — element write through any expression evaluating to a
+    /// list. The runtime clones reference values in and drops the replaced
+    /// element exactly once; the list being a shared reference, the mutation
+    /// is visible through every handle — no write-back, exactly the oracle's
+    /// in-place semantics.
+    fn index_assign(
+        &mut self,
+        object: &Expr,
+        indices: &[Expr],
+        v: Val<'ctx>,
+    ) -> Result<(), CompileError> {
+        if indices.len() != 1 {
+            self.drop_value(v)?;
+            return err("one index at a time in the compiled subset");
+        }
+        let target = self.expr(object)?;
+        let Val::List(handle, lty) = target else {
+            self.drop_value(target)?;
+            self.drop_value(v)?;
+            return err("indexed assignment compiles on lists for now");
+        };
+        let Some(elem) = lty.list_elem() else {
+            self.emit_drop_list(handle, lty)?;
+            self.drop_value(v)?;
+            return err("indexed assignment into an empty list — its element type never appeared");
+        };
+        let iv = self.expr(&indices[0])?;
+        let idx = match self.as_int(iv) {
+            Ok(idx) => idx,
+            Err(e) => {
+                self.emit_drop_list(handle, lty)?;
+                self.drop_value(v)?;
+                return Err(e);
+            }
+        };
+        // The written value must match the element type — a list keeps one.
+        let vt = match v {
+            Val::Int(_) => ScalarTy::Int,
+            Val::Float(_) => ScalarTy::Float,
+            Val::Bool(_) => ScalarTy::Bool,
+            Val::Tensor(_) => ScalarTy::Tensor,
+            Val::Text(_) => ScalarTy::Text,
+            Val::Object(_, _) => ScalarTy::Object,
+            Val::LayerInstance(_, lt) => ScalarTy::LayerType(lt),
+            Val::List(_, lty2) => lty2,
+            Val::Chain(_, ct) => ScalarTy::ChainType(ct),
+            Val::Closure(_, ct) => ScalarTy::ClosureType(ct),
+            Val::Tokenizer(_) => ScalarTy::Tokenizer,
+            Val::NoneLit | Val::Holey(_) => ScalarTy::NoneTy,
+        };
+        if vt != elem {
+            self.emit_drop_list(handle, lty)?;
+            self.drop_value(v)?;
+            return err(format!(
+                "the list holds {elem:?} — a list keeps one element type"
+            ));
+        }
+        let word = match self.marshal_out(v) {
+            Ok(word) => word,
+            Err(e) => {
+                self.emit_drop_list(handle, lty)?;
+                return Err(e);
+            }
+        };
+        let elem_tag = self.i64().const_int(
+            if elem == ScalarTy::Object {
+                4
+            } else {
+                ScalarTy::list_of(elem).elem_tag()
+            },
+            false,
+        );
+        let function = self
+            .module
+            .get_function("galva_rt_list_set")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(
+                function,
+                &[handle.into(), idx.into(), word.into(), elem_tag.into()],
+                "lstset",
+            )
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        self.emit_drop_list(handle, lty)?;
+        // The runtime cloned reference values in — the caller's own handle
+        // drops here, the same discipline as push.
+        self.drop_value(v)?;
+        Ok(())
+    }
+
+    /// Walk a layer type's members in declaration order, recursing into
+    /// member layers — the oracle's `collect_params`, except the paths are
+    /// compile-time member chains because the instance layout is static.
+    /// The same vector drives collection and rebinding, so order is
+    /// internally consistent by construction.
+    fn collect_param_paths(&self, lt: usize, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        let Some(info) = self.layer_types.get(lt) else {
+            return;
+        };
+        for (name, ty) in &info.members {
+            match ty {
+                ScalarTy::Tensor => {
+                    prefix.push(name.clone());
+                    out.push(prefix.clone());
+                    prefix.pop();
+                }
+                ScalarTy::LayerType(inner) => {
+                    prefix.push(name.clone());
+                    self.collect_param_paths(*inner, prefix, out);
+                    prefix.pop();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Read the tensor at the end of a compile-time member path — the
+    /// intermediate layer handles clone out and drop as the walk descends;
+    /// stores are shared references, so the master instance never changes
+    /// hands. The tensor comes back owned.
+    fn read_member_path_tensor(
+        &mut self,
+        host: PointerValue<'ctx>,
+        lt: usize,
+        path: &[String],
+    ) -> Result<Val<'ctx>, CompileError> {
+        let mut owned_host: Option<(PointerValue<'ctx>, usize)> = None;
+        for (i, key) in path.iter().enumerate() {
+            let (h, cur_lt) = owned_host.unwrap_or((host, lt));
+            let member_ty = self
+                .layer_types
+                .get(cur_lt)
+                .and_then(|info| info.members.iter().find(|(k, _)| k == key))
+                .map(|(_, ty)| *ty);
+            let last = i + 1 == path.len();
+            if last {
+                if member_ty != Some(ScalarTy::Tensor) {
+                    if let Some((oh, _)) = owned_host {
+                        self.emit_drop_obj(oh)?;
+                    }
+                    return err("internal: a parameter path does not end on a tensor".to_string());
+                }
+                let v = self.emit_member_get(h, key, ScalarTy::Tensor)?;
+                if let Some((oh, _)) = owned_host {
+                    self.emit_drop_obj(oh)?;
+                }
+                return Ok(v);
+            }
+            let Some(ScalarTy::LayerType(inner)) = member_ty else {
+                if let Some((oh, _)) = owned_host {
+                    self.emit_drop_obj(oh)?;
+                }
+                return err("internal: a parameter path crosses a non-layer member".to_string());
+            };
+            let next = self.emit_member_get(h, key, ScalarTy::LayerType(inner))?;
+            let Val::LayerInstance(next_ptr, _) = next else {
+                if let Some((oh, _)) = owned_host {
+                    self.emit_drop_obj(oh)?;
+                }
+                return err("internal: a layer member read back as another type".to_string());
+            };
+            if let Some((oh, _)) = owned_host {
+                self.emit_drop_obj(oh)?;
+            }
+            owned_host = Some((next_ptr, inner));
+        }
+        err("internal: an empty parameter path".to_string())
+    }
+
+    /// Write the tensor at the end of a compile-time member path — the
+    /// oracle's `assign(env, name, value)`: the stores are shared references,
+    /// so the write lands in the very instance `train` was given.
+    fn write_member_path_tensor(
+        &mut self,
+        host: PointerValue<'ctx>,
+        lt: usize,
+        path: &[String],
+        v: Val<'ctx>,
+    ) -> Result<(), CompileError> {
+        let mut owned_host: Option<(PointerValue<'ctx>, usize)> = None;
+        for (i, key) in path.iter().enumerate() {
+            let (h, cur_lt) = owned_host.unwrap_or((host, lt));
+            let last = i + 1 == path.len();
+            if last {
+                let result = self.emit_member_write(h, key, v);
+                if let Some((oh, _)) = owned_host {
+                    self.emit_drop_obj(oh)?;
+                }
+                return result;
+            }
+            let member_ty = self
+                .layer_types
+                .get(cur_lt)
+                .and_then(|info| info.members.iter().find(|(k, _)| k == key))
+                .map(|(_, ty)| *ty);
+            let Some(ScalarTy::LayerType(inner)) = member_ty else {
+                if let Some((oh, _)) = owned_host {
+                    self.emit_drop_obj(oh)?;
+                }
+                self.drop_value(v)?;
+                return err("internal: a parameter path crosses a non-layer member".to_string());
+            };
+            let next = self.emit_member_get(h, key, ScalarTy::LayerType(inner))?;
+            let Val::LayerInstance(next_ptr, _) = next else {
+                if let Some((oh, _)) = owned_host {
+                    self.emit_drop_obj(oh)?;
+                }
+                self.drop_value(v)?;
+                return err("internal: a layer member read back as another type".to_string());
+            };
+            if let Some((oh, _)) = owned_host {
+                self.emit_drop_obj(oh)?;
+            }
+            owned_host = Some((next_ptr, inner));
+        }
+        self.drop_value(v)?;
+        err("internal: an empty parameter path".to_string())
+    }
+
+    /// `train(model, data, epochs:, optimizer:, loss:)` — ADR 0012 compiled.
+    /// The oracle's manual loop, expanded at compile time: the trainable
+    /// parameters are compile-time member paths into the instance, the batch
+    /// loop is dynamic, and every step inside it is the very machinery user
+    /// code compiles to — forward through the layer, the loss closure,
+    /// backward, the optimizer's own `step`, members rebound in place.
+    fn train_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+        span: galva_diagnostics::Span,
+    ) -> Result<Val<'ctx>, CompileError> {
+        let mut positional: Vec<&galva_syntax::ast::Expr> = Vec::new();
+        let mut named: Vec<(&str, &galva_syntax::ast::Expr)> = Vec::new();
+        for arg in args {
+            match &arg.name {
+                None => positional.push(&arg.value),
+                Some(n) => named.push((n.name.as_str(), &arg.value)),
+            }
+        }
+        let missing = |what: &str| {
+            err_at(
+                span,
+                format!(
+                    "`train` needs {what} — `train(model, data, epochs: …, optimizer: …, loss: …)`"
+                ),
+            )
+        };
+        let Some(model_expr) = positional.first() else {
+            return missing("the model first");
+        };
+        let Some(data_expr) = positional.get(1) else {
+            return missing("data second");
+        };
+
+        // The model — a layer instance whose type carries the member layout.
+        let model_v = self.expr(model_expr)?;
+        let Val::LayerInstance(instance, lt) = model_v else {
+            self.drop_value(model_v)?;
+            return missing("the model first");
+        };
+        // The data — an object with `input` and `target` tensor members.
+        let data_v = self.expr(data_expr)?;
+        let Val::Object(data_handle, data_shape) = data_v else {
+            self.drop_value(data_v)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(
+                span,
+                "`train` needs data second — an object with `input` and `target` tensors sharing a leading `batch` axis",
+            );
+        };
+        let data_member = |key: &str| {
+            self.obj_shapes
+                .get(data_shape)
+                .and_then(|keys| keys.iter().find(|(k, _)| k == key))
+                .map(|(_, ty)| *ty)
+        };
+        if data_member("input") != Some(ScalarTy::Tensor)
+            || data_member("target") != Some(ScalarTy::Tensor)
+        {
+            self.emit_drop_obj(data_handle)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(
+                span,
+                "data needs `input` and `target` tensors — like what `batched` prepares",
+            );
+        }
+        let input = match self.emit_member_get(data_handle, "input", ScalarTy::Tensor)? {
+            Val::Tensor(p) => p,
+            _ => unreachable!("typed read"),
+        };
+        let target = match self.emit_member_get(data_handle, "target", ScalarTy::Tensor)? {
+            Val::Tensor(p) => p,
+            _ => unreachable!("typed read"),
+        };
+        self.emit_drop_obj(data_handle)?;
+
+        // The named arguments — optimizer, loss, epochs.
+        let Some((_, opt_expr)) = named.iter().find(|(n, _)| *n == "optimizer") else {
+            self.emit_drop(input)?;
+            self.emit_drop(target)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(span, "`train` needs `optimizer:` — like `AdamW(lr: 3e-4)`");
+        };
+        let opt_expr = *opt_expr;
+        let Some((_, loss_expr)) = named.iter().find(|(n, _)| *n == "loss") else {
+            self.emit_drop(input)?;
+            self.emit_drop(target)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(
+                span,
+                "`train` needs `loss:` — a function of (prediction, target)",
+            );
+        };
+        let loss_expr = *loss_expr;
+        let opt_v = self.expr(opt_expr)?;
+        let Val::Object(opt_handle, opt_shape) = opt_v else {
+            self.drop_value(opt_v)?;
+            self.emit_drop(input)?;
+            self.emit_drop(target)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(span, "the optimizer is an object — like `AdamW(lr: 3e-4)`");
+        };
+        let step_member = self
+            .obj_shapes
+            .get(opt_shape)
+            .and_then(|keys| keys.iter().find(|(k, _)| k == "step"))
+            .map(|(_, ty)| *ty);
+        let Some(ScalarTy::ClosureType(step_ct)) = step_member else {
+            self.emit_drop_obj(opt_handle)?;
+            self.emit_drop(input)?;
+            self.emit_drop(target)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(
+                span,
+                "the optimizer needs a `step` — build it with `AdamW(lr: …)` from galva.optim",
+            );
+        };
+        let step_v = self.emit_member_get(opt_handle, "step", ScalarTy::ClosureType(step_ct))?;
+        let Val::Closure(step_store, _) = step_v else {
+            self.emit_drop_obj(opt_handle)?;
+            self.emit_drop(input)?;
+            self.emit_drop(target)?;
+            self.emit_drop_obj(instance)?;
+            return err("internal: the step member read back as another type".to_string());
+        };
+        let loss_v = self.expr(loss_expr)?;
+        let Val::Closure(loss_store, loss_ct) = loss_v else {
+            self.drop_value(loss_v)?;
+            self.emit_drop_obj(step_store)?;
+            self.emit_drop_obj(opt_handle)?;
+            self.emit_drop(input)?;
+            self.emit_drop(target)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(
+                span,
+                "`loss:` compiles as a lambda for now — `(pred, tgt) => …`",
+            );
+        };
+        let epochs = match named.iter().find(|(n, _)| *n == "epochs") {
+            Some((_, e)) => {
+                let v = self.expr(e)?;
+                match self.as_int(v) {
+                    Ok(i) => i,
+                    Err(e2) => {
+                        self.emit_drop_obj(loss_store)?;
+                        self.emit_drop_obj(step_store)?;
+                        self.emit_drop_obj(opt_handle)?;
+                        self.emit_drop(input)?;
+                        self.emit_drop(target)?;
+                        self.emit_drop_obj(instance)?;
+                        return Err(e2);
+                    }
+                }
+            }
+            None => self.i64().const_int(1, false),
+        };
+
+        // The trainable parameters — compile-time member paths, the oracle's
+        // collection order preserved by construction.
+        let mut paths = Vec::new();
+        self.collect_param_paths(lt, &mut Vec::new(), &mut paths);
+        if paths.is_empty() {
+            self.emit_drop_obj(loss_store)?;
+            self.emit_drop_obj(step_store)?;
+            self.emit_drop_obj(opt_handle)?;
+            self.emit_drop(input)?;
+            self.emit_drop(target)?;
+            self.emit_drop_obj(instance)?;
+            return err_at(
+                span,
+                "the model has no tensor members to train — parameters are tensor members of the layer",
+            );
+        }
+
+        // The batch count — the runtime checks the leading axes agree, with
+        // the oracle's messages.
+        let batches_fn = self
+            .module
+            .get_function("galva_rt_train_batches")
+            .expect("declared in the runtime");
+        let batches = self
+            .builder
+            .build_call(
+                batches_fn,
+                &[input.into(), target.into(), epochs.into()],
+                "trainbatches",
+            )
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
+            .try_as_basic_value()
+            .left()
+            .expect("i64 result")
+            .into_int_value();
+
+        // The loop — the oracle's `for _epoch in 0..epochs { for b in 0..batches }`.
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .expect("inside a function");
+        let epoch_slot = self.temp_alloca("train_epoch", ScalarTy::Int);
+        let batch_slot = self.temp_alloca("train_batch", ScalarTy::Int);
+        self.builder
+            .build_store(epoch_slot, self.i64().const_int(0, false))
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        self.builder
+            .build_store(batch_slot, self.i64().const_int(0, false))
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        let epoch_cond = self
+            .context
+            .append_basic_block(function, "train_epoch_cond");
+        let epoch_body = self
+            .context
+            .append_basic_block(function, "train_epoch_body");
+        let epoch_inc = self.context.append_basic_block(function, "train_epoch_inc");
+        let batch_cond = self
+            .context
+            .append_basic_block(function, "train_batch_cond");
+        let batch_body = self
+            .context
+            .append_basic_block(function, "train_batch_body");
+        let batch_inc = self.context.append_basic_block(function, "train_batch_inc");
+        let batch_after = self
+            .context
+            .append_basic_block(function, "train_batch_after");
+        let train_after = self.context.append_basic_block(function, "train_after");
+        self.builder
+            .build_unconditional_branch(epoch_cond)
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+
+        self.builder.position_at_end(epoch_cond);
+        let e_cur = self
+            .builder
+            .build_load(self.i64(), epoch_slot, "traine")
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?
+            .into_int_value();
+        let e_go = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, e_cur, epochs, "trainego")
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder
+            .build_conditional_branch(e_go, epoch_body, train_after)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+
+        self.builder.position_at_end(epoch_body);
+        self.builder
+            .build_store(batch_slot, self.i64().const_int(0, false))
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder
+            .build_unconditional_branch(batch_cond)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+
+        self.builder.position_at_end(batch_cond);
+        let b_cur = self
+            .builder
+            .build_load(self.i64(), batch_slot, "trainb")
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?
+            .into_int_value();
+        let b_go = self
+            .builder
+            .build_int_compare(IntPredicate::SLT, b_cur, batches, "trainbgo")
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder
+            .build_conditional_branch(b_go, batch_body, batch_after)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+
+        // ---- the batch step ----
+        self.builder.position_at_end(batch_body);
+        let one = self.i64().const_int(1, false);
+        let narrow_fn = self
+            .module
+            .get_function("galva_rt_narrow0")
+            .expect("declared in the runtime");
+        let narrow = |x: PointerValue<'ctx>| -> Result<PointerValue<'ctx>, CompileError> {
+            let call = self
+                .builder
+                .build_call(
+                    narrow_fn,
+                    &[x.into(), b_cur.into(), one.into()],
+                    "trainslice",
+                )
+                .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+            match call.try_as_basic_value() {
+                either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => Ok(p),
+                _ => err("internal: narrow0 did not return a tensor".to_string()),
+            }
+        };
+        let in_slice = narrow(input)?;
+        let tgt_slice = narrow(target)?;
+
+        // Forward — the run borrows a clone of the instance, the master
+        // handle stays alive across iterations.
+        let run_clone = self.rt_call_tensor("galva_rt_obj_clone", &[instance.into()])?;
+        let pred = self.call_layer_run(run_clone, lt, vec![(None, Val::Tensor(in_slice))])?;
+
+        // The loss — closure calls move their reference arguments.
+        let loss_clone = self.rt_call_tensor("galva_rt_obj_clone", &[loss_store.into()])?;
+        let loss_val = self.call_closure_typed(
+            loss_clone,
+            loss_ct,
+            vec![(None, pred), (None, Val::Tensor(tgt_slice))],
+        )?;
+        let Val::Tensor(loss_t) = loss_val else {
+            self.drop_value(loss_val)?;
+            return err_at(
+                span,
+                "the loss function must return a tensor — scalar-shaped for `backward`",
+            );
+        };
+        let backward_fn = self
+            .module
+            .get_function("galva_rt_backward")
+            .expect("declared in the runtime");
+        self.builder
+            .build_call(backward_fn, &[loss_t.into()], "trainbackward")
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.emit_drop(loss_t)?;
+
+        // Collect the parameters — fresh owned clones pushed into a new list.
+        let params = self.rt_call_tensor("galva_rt_list_new", &[])?;
+        let push_fn = self
+            .module
+            .get_function("galva_rt_list_push")
+            .expect("declared in the runtime");
+        for path in &paths {
+            let v = self.read_member_path_tensor(instance, lt, path)?;
+            let Val::Tensor(t) = v else {
+                self.drop_value(v)?;
+                self.emit_drop_list(params, ScalarTy::ListTensor)?;
+                return err("internal: a parameter read back as another type".to_string());
+            };
+            let word = self
+                .builder
+                .build_ptr_to_int(t, self.i64(), "trainpw")
+                .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+            self.builder
+                .build_call(
+                    push_fn,
+                    &[
+                        params.into(),
+                        word.into(),
+                        self.i64().const_int(1, false).into(),
+                    ],
+                    "trainpush",
+                )
+                .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+            self.emit_drop(t)?;
+        }
+
+        // The optimizer's step — a clone of the closure store per call,
+        // because closure calls consume it.
+        let step_clone = self.rt_call_tensor("galva_rt_obj_clone", &[step_store.into()])?;
+        let updated = self.call_closure_typed(
+            step_clone,
+            step_ct,
+            vec![(None, Val::List(params, ScalarTy::ListTensor))],
+        )?;
+        let Val::List(updated_list, _) = updated else {
+            self.drop_value(updated)?;
+            return err_at(
+                span,
+                "the optimizer's `step` must return the new parameters as a list",
+            );
+        };
+        let get_fn = self
+            .module
+            .get_function("galva_rt_list_get")
+            .expect("declared in the runtime");
+        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
+        for (i, path) in paths.iter().enumerate() {
+            let word = self
+                .builder
+                .build_call(
+                    get_fn,
+                    &[
+                        updated_list.into(),
+                        self.i64().const_int(i as u64, false).into(),
+                        self.i64().const_int(1, false).into(),
+                    ],
+                    "trainget",
+                )
+                .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?
+                .try_as_basic_value()
+                .left()
+                .expect("i64 result")
+                .into_int_value();
+            let elem = self
+                .builder
+                .build_int_to_ptr(word, ptr_ty, "trainpe")
+                .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+            self.write_member_path_tensor(instance, lt, path, Val::Tensor(elem))?;
+        }
+        self.emit_drop_list(updated_list, ScalarTy::ListTensor)?;
+
+        self.builder
+            .build_unconditional_branch(batch_inc)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder.position_at_end(batch_inc);
+        let b_next = self
+            .builder
+            .build_int_add(b_cur, one, "trainbnext")
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder
+            .build_store(batch_slot, b_next)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder
+            .build_unconditional_branch(batch_cond)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+
+        self.builder.position_at_end(batch_after);
+        self.builder
+            .build_unconditional_branch(epoch_inc)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder.position_at_end(epoch_inc);
+        let e_next = self
+            .builder
+            .build_int_add(e_cur, one, "trainenext")
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder
+            .build_store(epoch_slot, e_next)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+        self.builder
+            .build_unconditional_branch(epoch_cond)
+            .map_err(|e2| CompileError::bare(format!("builder error: {e2}")))?;
+
+        self.builder.position_at_end(train_after);
+        // Loop-invariant handles release after the last iteration.
+        self.emit_drop(input)?;
+        self.emit_drop(target)?;
+        self.emit_drop_obj(loss_store)?;
+        self.emit_drop_obj(step_store)?;
+        self.emit_drop_obj(opt_handle)?;
+        // The oracle returns the model — the same shared instance, mutated
+        // in place. The caller's handle passes through untouched.
+        Ok(Val::LayerInstance(instance, lt))
     }
 
     /// `len(xs)` — the list length as an integer.

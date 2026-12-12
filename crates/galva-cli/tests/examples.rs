@@ -102,3 +102,8 @@ fn mlp_std_example_byte_exact() {
 fn tiny_gpt_example_byte_exact() {
     assert_example_byte_exact("tiny-gpt.gva");
 }
+
+#[test]
+fn train_xor_example_byte_exact() {
+    assert_example_byte_exact("train-xor.gva");
+}

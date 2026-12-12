@@ -5,6 +5,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — the `train` construct compiles (M5, ADR 0012 native)
+
+- `train(model, data, epochs:, optimizer:, loss:)` compiles to native code:
+  trainable parameters are compile-time member paths into the layer instance
+  (collection and rebinding share one vector, so order is consistent by
+  construction), the batch loop is dynamic, and every step inside it is the
+  machinery user code compiles to — forward through the layer, the loss
+  closure, backward, the optimizer's own `step` member closure, parameters
+  rebound in place through the shared stores. `examples/train-xor.gva` trains
+  byte-identical to the interpreter, 400 epochs through nested library layers.
+- Indexed list assignment compiles: `xs[i] = v` through any expression
+  evaluating to a list — including member lists (`opt.ms[i] = …`), with the
+  exact ownership discipline (the runtime clones reference values in, the
+  replaced element drops exactly once).
+- Closures capturing objects compile; member closure calls dispatch
+  (`obj.step(args)`); object shapes extend on member write
+  (`obj.newkey = v` reads back after capture); member list push
+  (`obj.ms.push(v)`).
+
+### Fixed
+
+- Capture redirections no longer leak across function compilations — a
+  structural bug any program with a closure inside a function would have
+  hit, surfacing as invalid IR (`galva_rt_obj_clone` of one function
+  referencing another's store).
+- Object shapes captured at closure-creation time now track later member
+  extensions, so writes visible after capture read correctly inside.
+- `loss:` compiles as a lambda for now; a bare builtin passed as the loss is
+  honestly rejected rather than miscompiled.
+
+
 ### Added — the standard library prelude (ADR 0014, SPEC §15)
 
 - `use galva` bare loads the whole standard library in one line — every

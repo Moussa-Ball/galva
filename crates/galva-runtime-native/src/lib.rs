@@ -781,6 +781,37 @@ export!(galva_rt_narrow(x: *const Handle, over: *const c_char, start: c_longlong
     }
 });
 
+// The `train` batch machinery — the leading axis is runtime information, so
+// the compiled loop cannot name it at compile time. The oracle's checks move
+// here with their messages: the sizes must agree, the count comes back.
+export!(galva_rt_train_batches(input: *const Handle, target: *const Handle, epochs: c_longlong) -> c_longlong = {
+    if epochs < 1 {
+        fatal("`epochs:` is a positive count");
+    }
+    let input = unsafe { read(input) };
+    let target = unsafe { read(target) };
+    let Some(lead) = input.axes.first() else {
+        fatal("the input has no batch axis");
+    };
+    if target.axes.first().map(|a| a.size) != Some(lead.size) {
+        fatal("input and target must share their leading batch axis — sizes disagree");
+    }
+    lead.size as c_longlong
+});
+
+// Narrow on the leading axis, whichever it is — the batch slice of `train`.
+export!(galva_rt_narrow0(x: *const Handle, start: c_longlong, len: c_longlong) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let Some(lead) = x.axes.first() else {
+        fatal("the input has no batch axis");
+    };
+    let name = lead.name.clone();
+    match galva_tensor::ops::narrow(x, &name, start as usize, len as usize) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 export!(galva_rt_iota(names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
     let axes = unsafe { parse_axes(names, sizes, count) };
     if axes.len() != 1 {
@@ -985,6 +1016,54 @@ export!(galva_rt_list_get(handle: *const ListHandle, index: c_longlong, elem_tag
     } else {
         word
     }
+});
+
+// Write one element — the list owns a clone of the incoming reference value,
+// the replaced word drops exactly once: the same discipline as object member
+// writes, because it is the same ownership fact.
+export!(galva_rt_list_set(handle: *const ListHandle, index: c_longlong, word: c_longlong, elem_tag: c_longlong) -> i32 = {
+    let list = unsafe { read_list(handle) };
+    let word = if elem_tag == 1 {
+        let tensor = unsafe { read(word as *const Handle) };
+        wrap(tensor.clone()) as c_longlong
+    } else if elem_tag == 2 {
+        let text = unsafe { read_str(word as *const StrHandle) };
+        wrap_str(text.clone()) as c_longlong
+    } else if elem_tag == 3 {
+        wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
+    } else if elem_tag == 4 {
+        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
+    } else {
+        word
+    };
+    let mut borrowed = list.borrow_mut();
+    let len = borrowed.elems.len() as c_longlong;
+    if index < 0 || index >= len {
+        fatal(&format!("index {index} is outside a list of {len}"));
+    }
+    let old = borrowed.elems[index as usize];
+    let old_tag = borrowed.elem_tag;
+    if old_tag == 1 {
+        let ptr = old as *mut Handle;
+        if !ptr.is_null() {
+            // SAFETY: the element being replaced is a live owned clone.
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    } else if old_tag == 2 {
+        let ptr = old as *mut StrHandle;
+        if !ptr.is_null() {
+            // SAFETY: the element being replaced is a live owned clone.
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    } else if old_tag == 3 {
+        // SAFETY: the element being replaced is a live owned clone.
+        unsafe { galva_rt_list_drop(old as *mut ListHandle, 0) };
+    } else if old_tag == 4 {
+        // SAFETY: the element being replaced is a live owned clone.
+        unsafe { galva_rt_obj_drop(old as *mut ObjHandle) };
+    }
+    borrowed.elems[index as usize] = word;
+    0
 });
 
 export!(galva_rt_list_len(handle: *const ListHandle) -> c_longlong = {

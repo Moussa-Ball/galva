@@ -287,8 +287,11 @@ cargo deny check            # licenses, advisories, duplicate deps
 # galva-runtime-native is linked into compiled programs at user-build time, so it
 # is NOT a cargo dependency of galva-cli: `cargo build -p galva-cli` alone can leave
 # a stale libgalva_runtime_native.a in target/. After touching the runtime, rebuild
-# it explicitly (or build the whole workspace) before testing compiled binaries:
-cargo build -p galva-runtime-native --release
+# it explicitly IN THE PROFILE YOU TEST WITH — the debug CLI links the debug archive
+# beside it first, the release archive is only a fallback (and optimized kernels for
+# real runs) — or build the whole workspace before testing compiled binaries:
+cargo build -p galva-runtime-native            # what the debug CLI links
+cargo build -p galva-runtime-native --release  # what release builds and real runs link
 
 # Examples and golden tests (once the CLI exists)
 cargo run -p galva-cli -- check examples/

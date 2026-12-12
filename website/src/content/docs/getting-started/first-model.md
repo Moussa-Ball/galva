@@ -24,7 +24,7 @@ Line by line:
 
 **`model = GPT(...)`** builds a small GPT. No `new`, no class, no constructor ceremony — calling the model is enough. Notice what is *not* here: no device placement, no dtype juggling, no random seed boilerplate.
 
-**`tok = trainTokenizer(...)`** trains the tokenizer on the corpus itself — byte-pair encoding, a small model you own like any other. This piece exists today: it runs in the interpreter.
+**`tok = trainTokenizer(...)`** trains the tokenizer on the corpus itself — byte-pair encoding, a small model you own like any other. This piece exists today: it runs in the interpreter and compiles natively, byte-exact in both.
 
 **`data = tok.encodeFile(...) -> batch(64)`** reads like a diagram: encode the corpus once, batch the stream. The arrow `->` is the data-flow pipe — `a -> f(b)` means `f(a, b)`.
 

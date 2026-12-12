@@ -24,7 +24,7 @@ Ligne par ligne :
 
 **`model = GPT(...)`** construit un petit GPT. Pas de `new`, pas de classe, pas de cérémonie de constructeur — appeler le modèle suffit. Remarquez ce qui n’est *pas* là : aucun placement sur appareil, aucun jonglage de types, aucun boilerplate de graine aléatoire.
 
-**`tok = trainTokenizer(...)`** entraîne le tokenizer sur le corpus lui-même — byte-pair encoding, un petit modèle que vous possédez comme n’importe quel autre. Cette pièce existe aujourd’hui : elle s’exécute dans l’interpréteur.
+**`tok = trainTokenizer(...)`** entraîne le tokenizer sur le corpus lui-même — byte-pair encoding, un petit modèle que vous possédez comme n’importe quel autre. Cette pièce existe aujourd’hui : elle s’exécute dans l’interpréteur et compile en natif, à l’identique dans les deux.
 
 **`data = tok.encodeFile(...) -> batch(64)`** se lit comme un schéma : encoder le corpus une fois, batcher le flux. La flèche `->` est le pipe de flux de données — `a -> f(b)` veut dire `f(a, b)`.
 

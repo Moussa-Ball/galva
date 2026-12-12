@@ -10,7 +10,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M2 | Checking: names, types, named axes, units | done |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | done |
-| M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); polish so far: composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact; remaining: spans on the deep (non-dispatch) native errors, then the IR fusion slice — sequenced after M2 per §13 |
+| M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); polish so far: composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers; remaining: spans on the deep (non-dispatch) native errors, `concat`/RoPE in native, then the IR fusion slice — sequenced after M2 per §13 |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
@@ -286,6 +286,26 @@ each validated by parity against the interpreter:
    slice, both engines now agree). Completing the
    language comes before further optimization (directive of 2026-12-08); each
    feature lands interpreter-oracle first, then compiled, with parity tests.
+13. The M4 training pieces compile — **done**: `conv1d`/`conv2d` (forward,
+    stride, the three padding modes, gradients through the kernel — an
+    80-step convolution-learning loop byte-exact), the trainable tokenizer
+    (`trainTokenizer`, `encode`/`encodeFile`/`decode`, globs and directory
+    expansion mirroring the oracle, `text()` besides), and the `train`
+    construct itself (ADR 0012 compiled): trainable parameters are
+    compile-time member paths into the instance — collection and rebinding
+    share one vector, so order is consistent by construction — the batch
+    loop is dynamic, and every step inside it is the very machinery user
+    code compiles to: forward through the layer, the loss closure invoked
+    with move semantics, backward, the optimizer's own `step` member
+    closure, parameters rebound in place through the shared stores.
+    `examples/train-xor.gva` — 400 epochs through nested library layers —
+    trains byte-identical to the interpreter. Found in the doing: capture
+    redirections leaked across function compilations (a structural bug any
+    closure-in-a-function program would have hit), shapes froze at capture
+    time instead of tracking member extensions, and the scope epilogue
+    dropped tokenizers through the list dropper — an infinite loop after a
+    correct output. Loss as a lambda only for now; `loss: crossEntropy`
+    passed bare is honestly rejected.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.
