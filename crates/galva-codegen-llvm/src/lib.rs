@@ -616,6 +616,8 @@ impl<'ctx> Compiler<'ctx> {
             "galva_rt_tanh",
             "galva_rt_relu",
             "galva_rt_sigmoid",
+            "galva_rt_sin",
+            "galva_rt_cos",
             "galva_rt_detach",
             "galva_rt_zeros_like",
         ] {
@@ -623,6 +625,11 @@ impl<'ctx> Compiler<'ctx> {
                 self.module.add_function(name, un_type, None);
             }
         }
+        self.module.add_function(
+            "galva_rt_pow_base",
+            ptr.fn_type(&[f64t.into(), ptr.into()], false),
+            None,
+        );
         self.module.add_function(
             "galva_rt_pow_const",
             ptr.fn_type(&[ptr.into(), f64t.into()], false),
@@ -674,6 +681,17 @@ impl<'ctx> Compiler<'ctx> {
             ptr.fn_type(&[ptr.into(), i64t.into(), i64t.into()], false),
             None,
         );
+        self.module.add_function(
+            "galva_rt_concat",
+            ptr.fn_type(&[ptr.into(), ptr.into(), i8_ptr.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_text_to_int",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
+
         self.module.add_function("galva_rt_iota", ctor_type, None);
         self.module.add_function(
             "galva_rt_causal_mask",
@@ -2597,7 +2615,7 @@ impl<'ctx> Compiler<'ctx> {
                     if !user_defined
                         && matches!(
                             name.as_str(),
-                            "sqrt" | "exp" | "log" | "tanh" | "relu" | "sigmoid"
+                            "sqrt" | "exp" | "log" | "tanh" | "relu" | "sigmoid" | "sin" | "cos"
                         )
                     {
                         return self.math_unary(name, args);
@@ -2613,12 +2631,16 @@ impl<'ctx> Compiler<'ctx> {
                                 | "causalMask"
                                 | "conv1d"
                                 | "conv2d"
+                                | "concat"
                         )
                     {
                         return self.tensor_vocab_call(name, args);
                     }
                     if name == "train" && !user_defined {
                         return self.train_call(args, expr.span);
+                    }
+                    if !user_defined && matches!(name.as_str(), "int" | "float") {
+                        return self.scalar_convert(name, args);
                     }
                     if name == "len" {
                         return self.len_call(args);
@@ -2805,12 +2827,39 @@ impl<'ctx> Compiler<'ctx> {
         r: Val<'ctx>,
     ) -> Result<Val<'ctx>, CompileError> {
         if matches!(op, BinOp::Pow) {
-            // tensor ** scalar is its own rule — a scalar exponent, matching
-            // the evaluator; tensor ** tensor is rejected in words.
+            // The evaluator's two own rules: tensor ** scalar raises
+            // elementwise, scalar ** tensor exponentiates elementwise —
+            // tensor ** tensor is rejected in words, exactly as the oracle
+            // rejects it.
+            let as_f64 = |v: Val<'ctx>,
+                          me: &mut Self|
+             -> Result<inkwell::values::FloatValue<'ctx>, CompileError> {
+                match v {
+                    Val::Int(i) => me
+                        .builder
+                        .build_signed_int_to_float(i, me.context.f64_type(), "powc")
+                        .map_err(|e| CompileError::bare(format!("builder error: {e}"))),
+                    Val::Float(f) => Ok(f),
+                    other => {
+                        me.drop_value(other)?;
+                        err("a tensor power needs a number on the scalar side".to_string())
+                    }
+                }
+            };
             if matches!(r, Val::Tensor(_)) {
-                return err(
-                    "tensor ** tensor is not in the compiled subset — raise to a scalar power",
-                );
+                if matches!(l, Val::Tensor(_)) {
+                    self.drop_value(l)?;
+                    self.drop_value(r)?;
+                    return err(
+                        "tensor ** tensor is not in the compiled subset — raise to a scalar power",
+                    );
+                }
+                let base = as_f64(l, self)?;
+                let exponent = self.as_tensor_handle(r)?;
+                let result =
+                    self.rt_call_tensor("galva_rt_pow_base", &[base.into(), exponent.into()]);
+                self.emit_drop(exponent)?;
+                return result.map(Val::Tensor);
             }
             let base = self.as_tensor_handle(l)?;
             let exp = match r {
@@ -2819,7 +2868,10 @@ impl<'ctx> Compiler<'ctx> {
                     .build_signed_int_to_float(i, self.context.f64_type(), "powexp")
                     .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
                 Val::Float(f) => f,
-                _ => return err("a tensor exponent must be a number"),
+                _ => {
+                    self.emit_drop(base)?;
+                    return err("a tensor exponent must be a number");
+                }
             };
             let result = self.rt_call_tensor("galva_rt_pow_const", &[base.into(), exp.into()]);
             self.emit_drop(base)?;
@@ -7851,6 +7903,92 @@ impl<'ctx> Compiler<'ctx> {
         Ok(Val::LayerInstance(instance, lt))
     }
 
+    /// `int(x)` / `float(x)` — the oracle's conversions. `int` passes ints
+    /// through, truncates floats (Rust `as` semantics for every ordinary
+    /// value), turns false/true into 0/1 and parses trimmed text with the
+    /// oracle's message; `float` is numbers only, exactly like the oracle.
+    fn scalar_convert(
+        &mut self,
+        name: &str,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 1 {
+            return err(format!("`{name}` takes exactly one argument"));
+        }
+        let v = self.expr(&args[0].value)?;
+        match (name, v) {
+            ("int", Val::Int(i)) => Ok(Val::Int(i)),
+            ("int", Val::Bool(b)) => Ok(Val::Int(b)),
+            ("int", Val::Float(f)) => {
+                let i = self
+                    .builder
+                    .build_float_to_signed_int(f, self.i64(), "toint")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                Ok(Val::Int(i))
+            }
+            ("int", Val::Text(handle)) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_text_to_int")
+                    .expect("declared in the runtime");
+                let call = self
+                    .builder
+                    .build_call(function, &[handle.into()], "parseint")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                self.emit_drop_str(handle)?;
+                match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::IntValue(i)) => {
+                        Ok(Val::Int(i))
+                    }
+                    _ => err("`int` did not return a number — internal error".to_string()),
+                }
+            }
+            ("int", other) => {
+                let what = match &other {
+                    Val::Tensor(_) => "a tensor",
+                    Val::List(_, _) => "a list",
+                    Val::Object(_, _) => "an object",
+                    Val::LayerInstance(_, _) => "a layer instance",
+                    Val::Chain(_, _) => "a chain",
+                    Val::Closure(_, _) => "a closure",
+                    Val::Tokenizer(_) => "a tokenizer",
+                    Val::NoneLit | Val::Holey(_) => "none",
+                    Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Text(_) => {
+                        unreachable!("handled above")
+                    }
+                };
+                self.drop_value(other)?;
+                err(format!("cannot turn {what} into an int"))
+            }
+            ("float", Val::Float(f)) => Ok(Val::Float(f)),
+            ("float", Val::Int(i)) => {
+                let f = self
+                    .builder
+                    .build_signed_int_to_float(i, self.context.f64_type(), "tofloat")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                Ok(Val::Float(f))
+            }
+            ("float", other) => {
+                let what = match &other {
+                    Val::Tensor(_) => "a tensor",
+                    Val::List(_, _) => "a list",
+                    Val::Text(_) => "text",
+                    Val::Bool(_) => "a boolean",
+                    Val::Object(_, _) => "an object",
+                    Val::LayerInstance(_, _) => "a layer instance",
+                    Val::Chain(_, _) => "a chain",
+                    Val::Closure(_, _) => "a closure",
+                    Val::Tokenizer(_) => "a tokenizer",
+                    Val::NoneLit | Val::Holey(_) => "none",
+                    Val::Int(_) | Val::Float(_) => unreachable!("handled above"),
+                };
+                self.drop_value(other)?;
+                err(format!("cannot turn {what} into a float"))
+            }
+            _ => unreachable!("dispatch guarantees int or float"),
+        }
+    }
+
     /// `len(xs)` — the list length as an integer.
     fn len_call(&mut self, args: &[galva_syntax::ast::Arg]) -> Result<Val<'ctx>, CompileError> {
         if args.len() != 1 {
@@ -8933,6 +9071,23 @@ impl<'ctx> Compiler<'ctx> {
                 );
                 self.emit_drop(x)?;
                 self.emit_drop(w)?;
+                result.map(Val::Tensor)
+            }
+            "concat" => {
+                // concat(x, y, over: dim) — two tensors joined along the
+                // named axis; galva-tensor carries the matching rules.
+                if positional.len() != 2 {
+                    return err(
+                        "`concat` needs two tensors — `concat(x, y, over: dim)`".to_string()
+                    );
+                }
+                let x = tensor_arg(self, positional[0])?;
+                let y = tensor_arg(self, positional[1])?;
+                let ov = over_ptr(self)?;
+                let result =
+                    self.rt_call_tensor("galva_rt_concat", &[x.into(), y.into(), ov.into()]);
+                self.emit_drop(x)?;
+                self.emit_drop(y)?;
                 result.map(Val::Tensor)
             }
             "softmax" | "argmax" => {

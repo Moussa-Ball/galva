@@ -70,7 +70,7 @@ second = tensor([4, 5], axes: [tokens])
 joined = concat(first, second, over: tokens)   // [tokens: 5] — 1, 2, 3, 4, 5
 ```
 
-`concat` s’exécute dans l’interpréteur aujourd’hui ; la compilation native arrive avec les travaux du compilateur de M5.
+`concat` s’exécute dans l’interpréteur et compile en natif, à l’identique dans les deux.
 
 ## Encodage rotatif de position avec `rope`
 
@@ -83,4 +83,4 @@ headDim = 64
 qRot = rope(q, tokens, headDim)
 ```
 
-La position 0 est la rotation identité ; la position `p` tourne la paire `i` de l’angle `p · theta^(−2i/headDim)`. L’implémentation est de l’arithmétique ordinaire — `iota`, diffusion, `sin`/`cos`, `narrow`, `concat` — parce que la puissance progressive est la règle : pas de magie cachée. Elle s’exécute dans l’interpréteur aujourd’hui.
+La position 0 est la rotation identité ; la position `p` tourne la paire `i` de l’angle `p · theta^(−2i/headDim)`. L’implémentation est de l’arithmétique ordinaire — `iota`, diffusion, `sin`/`cos`, `narrow`, `concat` — parce que la puissance progressive est la règle : pas de magie cachée. Elle s’exécute dans l’interpréteur et compile en natif, à l’identique dans les deux.

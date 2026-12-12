@@ -5,6 +5,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — concat, rope and the scalar conversions compile (M5)
+
+- `concat(x, y, over: dim)` compiles byte-exact along any axis, leading or
+  not — `galva-tensor` carries the matching rules for both engines.
+- `rope` compiles — plain Galva in `std/nn.gva`, so every piece it touches
+  came along: `sin`/`cos` tensor unary, scalar ** tensor through `pow_base`
+  (the evaluator's second power rule, mirroring tensor ** scalar), and
+  `int`/`float` conversions with the oracle's exact semantics — truncation
+  toward zero, booleans as 0/1, trimmed text with the oracle's message.
+  Attention composed with rope — the transformer pattern — compiles
+  byte-exact.
+
+
 ### Added — the `train` construct compiles (M5, ADR 0012 native)
 
 - `train(model, data, epochs:, optimizer:, loss:)` compiles to native code:

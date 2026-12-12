@@ -305,7 +305,14 @@ each validated by parity against the interpreter:
     time instead of tracking member extensions, and the scope epilogue
     dropped tokenizers through the list dropper — an infinite loop after a
     correct output. Loss as a lambda only for now; `loss: crossEntropy`
-    passed bare is honestly rejected.
+    passed bare is honestly rejected. `concat` compiles byte-exact (any
+    axis, leading or not), `rope` with it — plain Galva all the way down,
+    so every piece it touches came along: `sin`/`cos` tensor unary,
+    scalar ** tensor through `pow_base` (the evaluator's second power
+    rule), and the `int`/`float` conversions with the oracle's exact
+    semantics (truncation toward zero, booleans as 0/1, trimmed text
+    parse). Attention composed with rope — the transformer pattern —
+    compiles byte-exact.
 
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.

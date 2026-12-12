@@ -142,3 +142,21 @@ fn convolutions_match_the_oracle() {
          tensor(chan 1 × height 2 × width 2) [1.000, 0.000, 0.000, 1.000]\n",
     );
 }
+
+/// rope compiles byte-exact — positions, frequencies, the pairing rotation
+/// and the final concat all in plain Galva through the compiled subset.
+#[test]
+fn rope_matches_the_oracle() {
+    let src = concat!(
+        "use galva.nn\n",
+        "x = randn([tokens: 4, headDim: 8], seed: 5)\n",
+        "print(rope(x, 4, 8))\n",
+        "y = randn([tokens: 2, headDim: 4], seed: 9)\n",
+        "print(rope(y, 2, 4, theta: 100))\n",
+    );
+    assert_eq!(
+        run_compiled("rope-parity", src),
+        "tensor(tokens 4 × headDim 8) [-2.173, 0.261, 0.551, 0.381]\n\
+tensor(tokens 2 × headDim 4) [-5.245, 1.264, 1.446, 0.803]\n",
+    );
+}

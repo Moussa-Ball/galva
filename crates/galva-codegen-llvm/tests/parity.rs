@@ -1081,3 +1081,43 @@ fn objects_nested_in_objects_byte_exact() {
         "4\nblock\n42\n",
     );
 }
+
+/// `concat` joins along the named axis — non-leading included — with the
+/// oracle's values, and the scalar-side tensor powers mirror the evaluator's
+/// two own rules.
+#[test]
+fn concat_and_tensor_powers_byte_exact() {
+    assert_output(
+        "concatpow",
+        "a = tensor([[1, 2, 3], [4, 5, 6]], axes: [rows: 2, cols: 3])\n\
+b = tensor([[7], [8]], axes: [rows: 2, cols: 1])\n\
+print(concat(a, b, over: cols))\n\
+print(concat(a, a, over: rows))\n\
+print(2.0 ** tensor([1, 2, 3], axes: [n: 3]))\n\
+print(tensor([2, 3], axes: [n: 2]) ** 2)\n",
+        "tensor(rows 2 × cols 4) [1.000, 2.000, 3.000, 7.000]\n\
+tensor(rows 4 × cols 3) [1.000, 2.000, 3.000, 4.000]\n\
+tensor(n 3) [2.000, 4.000, 8.000]\n\
+tensor(n 2) [4.000, 9.000]\n",
+    );
+}
+
+/// `int`/`float` compile the oracle's conversions — truncation toward zero,
+/// booleans as 0/1, trimmed text — and the tensor math vocabulary grows sin
+/// and cos.
+#[test]
+fn scalar_conversions_and_sin_cos_byte_exact() {
+    assert_output(
+        "converts",
+        "print(int(3.99))\n\
+print(int(-3.99))\n\
+print(int(true))\n\
+print(int(false))\n\
+print(int(\"  42  \"))\n\
+print(float(7))\n\
+print(float(2.5))\n\
+print(sin(tensor([0.0], axes: [n: 1])))\n\
+print(cos(tensor([0.0], axes: [n: 1])))\n",
+        "3\n-3\n1\n0\n42\n7\n2.5\n0.0000\n1.0000\n",
+    );
+}

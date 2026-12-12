@@ -679,6 +679,30 @@ unary!(galva_rt_tanh, tanh);
 unary!(galva_rt_relu, relu);
 unary!(galva_rt_sigmoid, sigmoid);
 unary!(galva_rt_neg, neg);
+unary!(galva_rt_sin, sin);
+unary!(galva_rt_cos, cos);
+
+// `concat(x, y, over)` — the axis exists in both, every other axis matches
+// by name and size; galva-tensor carries the rule, both engines share it.
+export!(galva_rt_concat(x: *const Handle, y: *const Handle, over: *const c_char) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    let y = unsafe { read(y) };
+    match galva_tensor::ops::concat(x, y, &parse_one(over)) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+// `int(text)` — the oracle's conversion: trimmed, plain base-ten, the same
+// message when the text is not a whole number.
+export!(galva_rt_text_to_int(text: *const StrHandle) -> c_longlong = {
+    let text = unsafe { read_str(text) };
+    let trimmed = text.trim();
+    match trimmed.parse::<i64>() {
+        Ok(i) => i,
+        Err(_) => fatal(&format!("`{trimmed}` is not a whole number")),
+    }
+});
 
 /// One axis name as a string — `over` for single-axis ops.
 fn parse_one(spec: *const c_char) -> String {
@@ -687,6 +711,14 @@ fn parse_one(spec: *const c_char) -> String {
         .unwrap_or_else(|_| fatal("axis name is not valid utf-8"))
         .to_string()
 }
+
+export!(galva_rt_pow_base(base: c_double, x: *const Handle) -> *mut Handle = {
+    let x = unsafe { read(x) };
+    match galva_tensor::ops::pow_base(base as f32, x) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
 
 export!(galva_rt_pow_const(x: *const Handle, exponent: c_double) -> *mut Handle = {
     let x = unsafe { read(x) };

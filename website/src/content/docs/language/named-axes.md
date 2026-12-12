@@ -70,7 +70,7 @@ second = tensor([4, 5], axes: [tokens])
 joined = concat(first, second, over: tokens)   // [tokens: 5] — 1, 2, 3, 4, 5
 ```
 
-`concat` runs in the interpreter today; native compilation lands with the M5 compiler work.
+`concat` runs in the interpreter and compiles natively, byte-exact in both.
 
 ## Rotary position embedding with `rope`
 
@@ -83,4 +83,4 @@ headDim = 64
 qRot = rope(q, tokens, headDim)
 ```
 
-Position 0 is the identity rotation; position `p` rotates pair `i` by the angle `p · theta^(−2i/headDim)`. The implementation is ordinary arithmetic — `iota`, broadcasting, `sin`/`cos`, `narrow`, `concat` — because progressive power is the rule: no hidden magic. It runs in the interpreter today.
+Position 0 is the identity rotation; position `p` rotates pair `i` by the angle `p · theta^(−2i/headDim)`. The implementation is ordinary arithmetic — `iota`, broadcasting, `sin`/`cos`, `narrow`, `concat` — because progressive power is the rule: no hidden magic. It runs in the interpreter and compiles natively, byte-exact in both.
