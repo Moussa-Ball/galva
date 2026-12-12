@@ -17,3 +17,4 @@ llvm-sys = { version = "180", features = ["prefer-dynamic"] }
 
 [dev-dependencies]
 galva-runtime-native = { version = "0.1.0", path = "../galva-runtime-native" }
+galva-types = { version = "0.1.0", path = "../galva-types" }

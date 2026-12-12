@@ -103,6 +103,7 @@ dependencies = [
  "galva-diagnostics",
  "galva-runtime-native",
  "galva-syntax",
+ "galva-types",
  "inkwell",
  "llvm-sys",
 ]

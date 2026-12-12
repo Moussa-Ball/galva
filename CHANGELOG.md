@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Fixed — the compiler never crashes on malformed text tokens (M5 polish)
+
+- Full-pipeline fuzzing (`galva-codegen-llvm/tests/fuzz.rs`): mutated valid
+  programs travel the exact CLI road — parse, check, compile — and any panic
+  anywhere fails the target. Reach measured, not assumed: 35% of mutations
+  parse clean, 23% reach codegen. The fuzzer found two real parser crashes
+  in its first seconds that five years of parser fuzzing had not: a lone
+  unterminated quote panicked the text slicing (`byte range starts at 1 but
+  ends at 0`), and a degenerate token ending inside a multi-byte character
+  panicked on the UTF-8 boundary. Both fixed at the root — text delimiters
+  are now stripped with `.get`, never by indexing.
+- `AGENTS.md` converged with reality (rule 9): the crate layout names the
+  real crates (`galva-eval`, `galva-tensor`, `galva-tokenizer`,
+  `galva-runtime-native`), the technology table records the choices actually
+  made (hand-rolled diagnostics, finite-difference gradchecks, shell
+  benchmarks), `status.json`'s real path, and §5 now writes down the
+  internal-invariant exception whose proof is the fuzzer.
+
 ### Added — deep native errors carry source locations (M5 polish)
 
 - Errors raised deep in the compiler's shaping machinery — type mismatches,

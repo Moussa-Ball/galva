@@ -317,10 +317,7 @@ impl Parser<'_> {
         let start = self.advance().span; // `use`
         let path = if self.at(TokenKind::Text) {
             let token = self.advance();
-            UsePath::File(
-                unescape(&token.text(self.source)[1..token.text(self.source).len() - 1]),
-                token.span,
-            )
+            UsePath::File(unescape(strip_quotes(token.text(self.source))), token.span)
         } else {
             let mut parts = Vec::new();
             while self.at(TokenKind::Ident) {
@@ -1038,10 +1035,7 @@ impl Parser<'_> {
             TokenKind::Text => {
                 self.advance();
                 let raw = token.text(self.source);
-                Expr::new(
-                    ExprKind::Text(unescape(&raw[1..raw.len().saturating_sub(1)])),
-                    token.span,
-                )
+                Expr::new(ExprKind::Text(unescape(strip_quotes(raw))), token.span)
             }
             TokenKind::TextStart => self.text_interp(),
             TokenKind::KwRepeat => self.repeat_expr(),
@@ -1245,7 +1239,7 @@ impl Parser<'_> {
     fn text_interp(&mut self) -> Expr {
         let start_token = self.advance(); // TextStart
         let mut parts = Vec::new();
-        let first = strip_text_part(start_token.text(self.source), TextPart::Start);
+        let first = strip_text_part(start_token.text(self.source));
         if !first.is_empty() {
             parts.push(InterpPart::Text(first));
         }
@@ -1257,7 +1251,7 @@ impl Parser<'_> {
                 TokenKind::TextMiddle => {
                     let token = self.advance();
                     end_span = token.span;
-                    let text = strip_text_part(token.text(self.source), TextPart::Middle);
+                    let text = strip_text_part(token.text(self.source));
                     if !text.is_empty() {
                         parts.push(InterpPart::Text(text));
                     }
@@ -1265,7 +1259,7 @@ impl Parser<'_> {
                 TokenKind::TextEnd => {
                     let token = self.advance();
                     end_span = token.span;
-                    let text = strip_text_part(token.text(self.source), TextPart::End);
+                    let text = strip_text_part(token.text(self.source));
                     if !text.is_empty() {
                         parts.push(InterpPart::Text(text));
                     }
@@ -1363,30 +1357,20 @@ impl Parser<'_> {
     }
 }
 
-/// Which slice of a text token is literal content.
-enum TextPart {
-    Start,
-    Middle,
-    End,
+/// Strip the opening and closing delimiter of a text token, defensively:
+/// a token from unterminated text can be a single byte, and slicing must
+/// never panic — the lexer already reported the real error.
+fn strip_quotes(raw: &str) -> &str {
+    // `.get` rather than indexing: a degenerate token can end in the middle
+    // of a multi-byte character, and slicing must never panic.
+    raw.get(1..raw.len().saturating_sub(1)).unwrap_or("")
 }
 
-/// Extract and unescape the literal portion of a text token.
-fn strip_text_part(raw: &str, part: TextPart) -> String {
-    // Tokens from unterminated text can be missing their closing delimiter, so
-    // strip defensively: a degenerate token has no content at all.
-    let inner = if raw.len() >= 2 {
-        match part {
-            // `"content{` — strip the opening quote and the trailing brace.
-            TextPart::Start => &raw[1..raw.len() - 1],
-            // `}content{` — strip both braces.
-            TextPart::Middle => &raw[1..raw.len() - 1],
-            // `}content"` — strip the leading brace and the closing quote.
-            TextPart::End => &raw[1..raw.len() - 1],
-        }
-    } else {
-        ""
-    };
-    unescape(inner)
+/// Extract and unescape the literal portion of a text token. Every part
+/// strips exactly one delimiter byte each side — `"content{`, `}content{`
+/// and `}content"` all reduce to their content.
+fn strip_text_part(raw: &str) -> String {
+    unescape(strip_quotes(raw))
 }
 
 /// Resolve `\` escapes in text content.
