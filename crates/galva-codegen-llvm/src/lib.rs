@@ -1282,6 +1282,19 @@ impl<'ctx> Compiler<'ctx> {
     }
 
     fn stmt(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
+        self.stmt_inner(stmt).map_err(|e| {
+            if e.span.is_none() {
+                CompileError {
+                    message: e.message,
+                    span: Some(stmt.span),
+                }
+            } else {
+                e
+            }
+        })
+    }
+
+    fn stmt_inner(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
         match &stmt.kind {
             StmtKind::Assign { targets, op, value } => {
                 // Compound assignment desugars exactly like the oracle:
@@ -2446,6 +2459,22 @@ impl<'ctx> Compiler<'ctx> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Result<Val<'ctx>, CompileError> {
+        self.expr_inner(expr).map_err(|e| {
+            // The deep funnel: an error that knows its tighter span keeps it —
+            // a bare error from anywhere below learns at least which
+            // expression it happened inside.
+            if e.span.is_none() {
+                CompileError {
+                    message: e.message,
+                    span: Some(expr.span),
+                }
+            } else {
+                e
+            }
+        })
+    }
+
+    fn expr_inner(&mut self, expr: &Expr) -> Result<Val<'ctx>, CompileError> {
         match &expr.kind {
             ExprKind::Int(raw) => {
                 let cleaned: String = raw.chars().filter(|c| *c != '_').collect();
@@ -5139,14 +5168,16 @@ impl<'ctx> Compiler<'ctx> {
                 .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         }
         match &decl.body {
-            FnBody::Block(block) => self
-                .block(block)
-                .map_err(|e| CompileError::bare(format!("in `{name}`: {}", e.message)))?,
+            FnBody::Block(block) => self.block(block).map_err(|e| CompileError {
+                message: format!("in `{name}`: {}", e.message),
+                span: e.span,
+            })?,
             FnBody::Expr(e) => {
                 // `fn f(x) = expr` is exactly `fn f(x) { return expr }`.
-                let v = self
-                    .expr(e)
-                    .map_err(|e| CompileError::bare(format!("in `{name}`: {}", e.message)))?;
+                let v = self.expr(e).map_err(|e| CompileError {
+                    message: format!("in `{name}`: {}", e.message),
+                    span: e.span,
+                })?;
                 let ty = match v {
                     Val::Int(_) => ScalarTy::Int,
                     Val::Float(_) => ScalarTy::Float,

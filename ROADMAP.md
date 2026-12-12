@@ -10,7 +10,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M2 | Checking: names, types, named axes, units | done |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | done |
-| M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); polish so far: composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers; remaining: spans on the deep (non-dispatch) native errors, `concat`/RoPE in native, then the IR fusion slice — sequenced after M2 per §13 |
+| M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); polish so far: composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers, `concat`/`rope` and the int/float conversions compile byte-exact, deep native errors carry source locations; remaining: the IR fusion slice — sequenced after M2 per §13 |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |

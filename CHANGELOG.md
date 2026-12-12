@@ -5,6 +5,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — deep native errors carry source locations (M5 polish)
+
+- Errors raised deep in the compiler's shaping machinery — type mismatches,
+  subset boundaries, `every` outside loops, `break` outside loops — now
+  render with the exact source position instead of bare text. One funnel
+  change covers everything: `expr`/`stmt` attach the tightest span to any
+  error that does not already carry a tighter one, so user-facing errors
+  point at the offending subexpression, and errors inside a function body
+  point inside the body — the `in \`f\`` prefix travels with the span
+  instead of destroying it.
+
+
 ### Added — concat, rope and the scalar conversions compile (M5)
 
 - `concat(x, y, over: dim)` compiles byte-exact along any axis, leading or
