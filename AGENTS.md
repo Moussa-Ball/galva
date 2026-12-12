@@ -83,28 +83,37 @@ galva/
 │   ├── galva-syntax/      # lexer, parser, AST, source spans
 │   ├── galva-diagnostics/ # error/warning model and human-friendly rendering
 │   ├── galva-types/       # name resolution, type, shape, unit and device checking
-│   ├── galva-ir/          # tensor IR (graph with named axes), lowering from AST
-│   ├── galva-autodiff/    # reverse-mode differentiation on the IR
-│   ├── galva-opt/         # fusion, constant folding, memory planning, KV-cache derivation
-│   ├── galva-interp/      # reference CPU interpreter (correctness oracle)
+│   ├── galva-tensor/      # the shared tensor engine: storage, kernels, autodiff tape —
+│   │                      # one implementation, used by the interpreter AND linked into
+│   │                      # every compiled binary, so both engines are exact by construction
+│   ├── galva-eval/        # the reference interpreter (correctness oracle) — named `eval`
+│   │                      # rather than the originally planned `interp`
+│   ├── galva-tokenizer/   # the trainable BPE tokenizer engine, shared by both sides
 │   ├── galva-codegen-llvm/# native CPU code generation
-│   ├── galva-codegen-cuda/# PTX generation, cuBLAS/cuDNN dispatch
-│   ├── galva-runtime/     # memory, devices, scheduling, checkpoints, data loading
-│   ├── galva-debug/       # watch, nan trace, replay, explain
-│   ├── galva-lsp/         # language server
-│   └── galva-cli/         # the `galva` binary
+│   ├── galva-runtime-native/ # the runtime linked into compiled executables: tensors,
+│   │                      # lists, objects, closures, printing — ownership-exact
+│   ├── galva-cli/         # the `galva` binary
+│   ├── galva-ir/          # planned (M5 fusion): tensor IR, lowering from AST
+│   ├── galva-opt/         # planned (M5 fusion): cross-op fusion, memory planning
+│   ├── galva-codegen-cuda/# planned (M6): PTX generation, cuBLAS/cuDNN dispatch
+│   ├── galva-debug/       # planned (M7): watch, nan trace, replay, explain
+│   └── galva-lsp/         # planned (M8): language server
 ├── std/                   # the standard library, written in Galva (.gva)
 ├── examples/              # runnable examples, each one covered by the test suite
 ├── tests/                 # cross-crate and end-to-end tests (golden files)
 ├── benches/               # reproducible benchmarks
-├── fuzz/                  # cargo-fuzz targets (parser, type checker)
+├── fuzz/                  # planned: cargo-fuzz targets — parser fuzzing exists today as the
+│   │                      # procedural never-panic fuzzer in crates/galva-syntax/tests/fuzz.rs
 ├── editors/vscode/        # syntax highlighting + LSP client
 ├── docs/adr/              # Architecture Decision Records: NNNN-short-title.md
 └── website/               # Astro site: landing, docs (EN + FR), blog, playground later
 ```
 
 Dependency direction is strictly downward:
-`cli → debug/runtime/codegen → opt → autodiff → ir → types → syntax → diagnostics`.
+`cli → codegen/eval → types → syntax → diagnostics`, with `galva-tensor` and
+`galva-tokenizer` as leaf crates shared by both engines (they depend on nothing Galva).
+`galva-runtime-native` wraps `galva-tensor`/`galva-tokenizer` with the ownership layer and
+is linked into compiled programs — it is not a cargo dependency of `galva-cli` (see §10).
 No cycles. No crate depends on `galva-cli`.
 
 ## 4. Technology choices
@@ -114,10 +123,10 @@ No cycles. No crate depends on `galva-cli`.
 | Compiler and runtime | Rust, stable channel, pinned in `rust-toolchain.toml` | Edition 2024 |
 | CPU code generation | LLVM through `inkwell` | Pin one LLVM major version, document it in README |
 | GPU | CUDA driver API (loaded dynamically), cuBLAS/cuDNN for dense ops, generated PTX for fused ops | ROCm, Metal, Vulkan later behind the same backend trait |
-| Diagnostics rendering | `ariadne` or `codespan-reporting` (choose once, record an ADR) | |
+| Diagnostics rendering | hand-rolled in `galva-diagnostics` — the deliberate choice: the rendering style is a product surface (SPEC §16) and neither `ariadne` nor `codespan-reporting` matched it exactly; snapshot-tested with `insta` | |
 | Snapshot tests | `insta` | Parser output, diagnostics, `explain` output |
-| Property tests | `proptest` | Shape algebra, autodiff |
-| Benchmarks | `criterion` | |
+| Gradient/shape verification | finite-difference gradchecks (`galva-tensor/tests/gradcheck.rs`) and byte-exact oracle parity | The deliberate choice over `proptest`: correctness is verified against measured ground truth, not algebraic properties — `proptest` remains available if the shape algebra grows beyond what parity covers |
+| Benchmarks | reproducible shell harnesses in `benches/` (`/usr/bin/time`, fixed workloads) — the deliberate choice over `criterion`: the claims are end-to-end wall-time and memory of real programs, which shell harnesses measure directly and transparently | |
 | Website | Astro + Starlight for docs, custom pages for landing | i18n EN (default) + FR |
 
 Dependency policy:
@@ -137,6 +146,12 @@ Dependency policy:
 - Library crates: no `unwrap()`, `expect()`, `panic!` or `todo!` on user-reachable paths.
   Errors are typed (`thiserror`) and user errors become diagnostics, never panics.
   A compiler crash on any input is a bug; the fuzzers exist to find them.
+  Internal invariants are the one honest exception: `expect("inside a function")` is correct
+  when the compiler's own state machine guarantees the condition — the panic then means a
+  compiler bug, never a user error, and the message names the broken invariant. The proof
+  that user input cannot reach them is the fuzzer, not the reading: parse, check and codegen
+  are all covered by never-panic fuzz targets (`galva-syntax/tests/fuzz.rs`,
+  `galva-codegen-llvm/tests/fuzz.rs`), and every panic they find is fixed at the root.
 - `unsafe` only in `galva-runtime`, `galva-codegen-*` and FFI modules. Every `unsafe` block
   has a `// SAFETY:` comment explaining why it is sound.
 - Public items have doc comments. Modules start with a `//!` paragraph saying what they do.
@@ -218,7 +233,7 @@ step, so that at any moment it shows exactly what Galva can do today.
   - *Standard library reference*: generated from doc comments in `std/`.
   - *Diagnostics*: one page per error code.
   - *Debugging learning*: watch, NaN trace, replay, explain.
-- **Roadmap** page rendered from `website/src/data/status.json`.
+- **Roadmap** page rendered from `website/public/status.json`.
 - **Changelog** page rendered from `CHANGELOG.md`.
 - **Blog** for milestone announcements (only when the milestone is truly done).
 
@@ -231,7 +246,7 @@ step, so that at any moment it shows exactly what Galva can do today.
 - Every page states the status of what it describes: `Available`, `Experimental` or `Planned`.
 - Every code sample on the site is a real file checked by the workspace tests (`examples/` or doc tests).
   A sample that does not compile with the current compiler must be marked `Planned`.
-- `website/src/data/status.json` is updated whenever a roadmap item changes state.
+- `website/public/status.json` is updated whenever a roadmap item changes state.
 - SEO: unique title and description per page and language, one `h1`, canonical URLs,
   `hreflang` alternates EN↔FR, sitemap, Open Graph image per page type.
 
@@ -322,7 +337,7 @@ A change is done when **all** of these are true:
 - [ ] `fmt`, `clippy -D warnings`, `test`, `deny` pass; website builds if touched.
 - [ ] Diagnostics added or changed are snapshot-tested and documented.
 - [ ] Docs updated in English **and** French; examples compile; status labels honest.
-- [ ] `website/src/data/status.json` and `CHANGELOG.md` updated if user-visible.
+- [ ] `website/public/status.json` and `CHANGELOG.md` updated if user-visible.
 - [ ] No invented claim anywhere; every number has a reproducible source.
 - [ ] Focused Conventional Commits, no attribution footers, nothing pushed or deployed
       without approval.

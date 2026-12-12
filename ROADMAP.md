@@ -25,7 +25,7 @@ criteria pass in the local verification suite. Website and documentation work ru
   CI existed at M0 and was removed in December 2026 — verification is local and complete,
   see AGENTS.md §10; it returns when the project wants it, with the LLVM setup it needs.)
 - Astro + Starlight website with EN/FR i18n, design tokens, landing page, docs skeleton,
-  roadmap page fed by `website/src/data/status.json`.
+  roadmap page fed by `website/public/status.json`.
 
 **Exit:** CI green on an empty workspace; website builds in both languages with Lighthouse ≥ 95.
 
