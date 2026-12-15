@@ -2,12 +2,12 @@
   "project": "galva",
   "version": "0.0.0",
   "phase": "early-development",
-  "updated": "2026-12-10",
+  "updated": "2026-12-15",
   "milestones": {
     "M0": {
       "title": "Foundations",
       "state": "done",
-      "note": "Workspace, CI, EN/FR website, diagnostics style"
+      "note": "Workspace, CI, EN/FR website, diagnostics style — Lighthouse 100/100/100/100 (EN) measured on the production build"
     },
     "M1": {
       "title": "Syntax",
@@ -31,8 +31,8 @@
     },
     "M5": {
       "title": "Native CPU compiler",
-      "state": "building",
-      "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter (diff-verified, MNIST loss and accuracy digit-for-digit). The compiled subset covers layers end-to-end, closures capturing by reference across every boundary (objects included), objects nested and as layer members with shapes extending on write, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), and the train construct itself — train-xor trains 400 epochs through nested library layers byte-identical to the interpreter. 95/95 parity tests. concat, rope (with sin/cos, scalar**tensor and the int/float conversions) compile byte-exact. Remaining gaps: spans on the deep native errors, then the IR fusion campaign."
+      "state": "done",
+      "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter. The compiled subset covers layers end-to-end, closures capturing by reference across every boundary, objects nested and as layer members, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), the train construct itself, concat, rope, the int/float conversions — 97/97 parity tests byte-exact, deep native errors carry source locations, and the full pipeline (parse, check, compile) is fuzz-hardened against panics. The fusion campaign is done, measured to completion (ADR 0016): 2.1× kernel fusion on both sides, row-parallel contraction above the measured wash point, backward graph overhead measured at zero — the compiler-level tensor IR is sequenced to M6 where fusion into GPU kernels is the dominant lever."
     },
     "M6": {
       "title": "CUDA backend",

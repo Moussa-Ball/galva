@@ -10,7 +10,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M2 | Checking: names, types, named axes, units | done |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | done |
-| M5 | Native CPU compiler (LLVM), `galva build` | exit met (M4 programs run natively byte-exact, benchmarks in `benches/`); polish so far: composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers, `concat`/`rope` and the int/float conversions compile byte-exact, deep native errors carry source locations; remaining: the IR fusion slice — sequenced after M2 per §13 |
+| M5 | Native CPU compiler (LLVM), `galva build` | done — M4 programs run natively byte-exact, benchmarks in `benches/`; composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers, `concat`/`rope` and the int/float conversions compile byte-exact, deep native errors carry source locations; the fusion campaign is measured to completion (ADR 0016): the compiler-level tensor IR is sequenced to M6, where fusion into GPU kernels is the dominant lever |
 | M6 | CUDA backend | planned |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
@@ -178,7 +178,7 @@ example suite guards what does compile).
 
 **Exit:** a small GPT trains on a small text corpus and generates text, all in Galva.
 
-## M5 — Native CPU compiler 🔨
+## M5 — Native CPU compiler ✅
 
 - LLVM code generation, operation fusion, memory planning, `galva build` executables.
 
@@ -217,12 +217,22 @@ each validated by parity against the interpreter:
    objects with compile-time member shapes, the corpus builtins. tiny-gpt
    trains natively byte-identical to the interpreter — the M5 exit criterion —
    45/45 parity tests.
-8. The fusion campaign — **first round done, 2.1× on both sides**: the op
-   census (`GALVA_TENSOR_CENSUS=1`) showed contraction at 46.5% of wall time,
-   not the elementwise chains ADR 0002 expected; the vectorized matmul inner
-   loop carried the win, bit-exact. Compiler-level IR fusion (the tensor IR
-   of decision 2, cross-op fusion, memory planning) remains untouched — the
-   compiled pipeline is still direct AST→LLVM without the IR.
+8. The fusion campaign — **done, measured to completion** (ADR 0016). First
+   round: 2.1× on both sides — the op census (`GALVA_TENSOR_CENSUS=1`) showed
+   contraction at 46.5% of wall time, not the elementwise chains ADR 0002
+   expected; the vectorized matmul inner loop carried the win, bit-exact.
+   Second round: the census gained forward/backward splitting and decided the
+   campaign — backward's graph machinery costs nothing measurable (38% is
+   almost entirely leaf kernels), so compiler-level IR fusion of the backward
+   pass has no CPU upside left; row-parallel contraction shipped behind a
+   measured 2²²-MAC cutoff (1.8–2.1× above the wash point, bit-exact by
+   construction and test-pinned — capability for large models, neutral on
+   tiny-gpt by design). Three negative results documented rather than hidden:
+   in-place accumulation, per-row parallel tasks, and the strided-copy
+   elimination that measured 20% slower — the canonicalization copy is the
+   optimization, not the overhead. The compiler-level tensor IR is sequenced
+   to M6, where fusion into GPU kernels is the dominant lever and the same
+   IR serves optimizer and CUDA backend — measurement, not preference.
 9. Layers compile — **done** (ADR 0004): instantiation with constructor
    specialization, `run` dispatch through the hidden instance word, member
    reads and persistent writes, nested composition, external member
