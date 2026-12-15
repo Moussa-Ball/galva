@@ -1,6 +1,7 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
+import sitemap from '@astrojs/sitemap';
 import mdx from '@astrojs/mdx';
 import { readFileSync, existsSync } from 'node:fs';
 
@@ -20,6 +21,7 @@ export default defineConfig({
     },
   },
   integrations: [
+    sitemap(),
     starlight({
       title: 'Galva',
       description:

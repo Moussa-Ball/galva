@@ -10,7 +10,7 @@
   --line-2: rgba(255, 255, 255, 0.12);
   --fg: #f4f4f5;
   --fg-2: #a1a1aa;
-  --fg-3: #67676f;
+  --fg-3: #85858d; /* WCAG AA with margin on every ink surface (≥ 4.9:1) — the original #67676f failed the site's own "real contrast" law */
   --volt: #d4ff3f;
   --volt-soft: rgba(212, 255, 63, 0.1);
   --amber: #ffc46b;
@@ -378,6 +378,10 @@ pre { margin: 0; }
 
 /* ---------- Sections ---------- */
 .sec { padding-top: 160px; }
+/* Below the fold, sections render lazily: the loading window pays layout
+   only for what the reader can actually see. intrinsic size keeps the
+   scrollbar honest. */
+.sec, .proof, .final { content-visibility: auto; contain-intrinsic-size: auto 700px; }
 .sec-head { max-width: 720px; margin-bottom: 56px; }
 .kicker { margin: 0 0 20px; font: 500 12px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--volt); }
 .sec h2, .final h2 {
@@ -463,7 +467,7 @@ pre { margin: 0; }
 .diag-out pre { color: #d4d4d8; }
 .d-err { color: var(--red); font-weight: 600; }
 .d-head { color: var(--fg); font-weight: 500; }
-.d-dim { color: #4a4a52; }
+.d-dim { color: var(--fg-3); }
 .d-mark { color: var(--red); }
 .d-origin { color: var(--sky); }
 .d-why { color: var(--sky); }
@@ -651,7 +655,7 @@ pre { margin: 0; }
   font-weight: 500;
 }
 .contract-col.now h3 { color: #d4ff3f; }
-.contract-col.next h3 { color: rgba(244, 244, 245, 0.45); }
+.contract-col.next h3 { color: rgba(244, 244, 245, 0.62); }
 .contract-col.now { border-color: rgba(212, 255, 63, 0.18); }
 .contract-col ul { margin: 0; padding: 0; list-style: none; }
 .contract-col li {

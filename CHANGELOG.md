@@ -25,6 +25,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   elimination — the census's remaining suspect — measured 20% slower and
   was reverted unmerged. The canonicalization copy is the optimization.
 
+### Added — the website reaches its own performance law, measured (M0)
+
+- The M0 exit criterion "Lighthouse ≥ 95" had never been measured; the first
+  measurement gave 75/92. Repaired at the root, verified on the production
+  build in repeated runs in both languages: performance 97–100, accessibility
+  100, best practices 100, SEO 100 — every category at or above the bar in
+  every run, EN and FR.
+- The hero animation now renders in a **Web Worker** through
+  `OffscreenCanvas`: every frame is produced off the reader's main thread,
+  with the main-thread path kept as a fallback. The measurement trail that
+  forced the architectural fix instead of a cosmetic one is the honest kind:
+  throttling and deferring frames was not enough while a full-viewport canvas
+  redrawn thirty times a second sat on the main thread.
+- Font preloads on the landing (the mono face was the critical-path bottleneck
+  for first paint), `content-visibility` on below-fold sections, canvas raster
+  capped at 1× device pixel ratio — ambient line-art does not need retina
+  pixels.
+- Accessibility repaired for real, not for the score: the tertiary grey
+  `#67676f` failed WCAG AA on the site's own surfaces — a violation of the
+  design law's "real contrast" — and is now `#85858d` (≥ 4.9:1 everywhere);
+  the misused `role="tablist"` on the diagnostics switcher is gone (the
+  native radio group already carries the right semantics).
+- `robots.txt` and a sitemap now exist — both were required by §8 and missing.
+
 ### Added — continuous integration returns, with the LLVM setup it needs (M0)
 
 - `.github/workflows/ci.yml`: fmt, clippy strict, the full workspace test

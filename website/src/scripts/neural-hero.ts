@@ -11,10 +11,29 @@ const LEARN = 1.5;
 
 interface Pulse { l: number; i: number; j: number; t: number; v: number }
 
-export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, string>, words: string[]) {
-  const ctx = canvas.getContext('2d');
+export interface HeroHost {
+  reduced: boolean;
+  // CSS-pixel size of the canvas, kept current by the host.
+  width: number;
+  height: number;
+  // Pointer position in canvas CSS pixels; negative when absent.
+  pointerX: number;
+  pointerY: number;
+  onResize(cb: () => void): void;
+  schedule(cb: (now: number) => void): void;
+}
+
+export const heroControl = { pause: (_paused: boolean) => {} };
+
+export function startNeuralHero(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+  host: HeroHost,
+  labels: Record<Mode, string>,
+  words: string[],
+) {
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
   if (!ctx) return;
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduced = host.reduced;
   const layers = [6, 9, 9, 4];
   let W = 0, H = 0, dpr = 1;
   const rnd = mulberry(7);
@@ -35,12 +54,9 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
   const noise = Array.from({ length: 16 * 12 }, () => rnd());
 
   // The network notices the visitor: nodes near the pointer wake up.
-  let mx = -9999, my = -9999, smx = -9999, smy = -9999;
-  canvas.addEventListener('pointermove', (e) => {
-    const r = canvas.getBoundingClientRect();
-    mx = e.clientX - r.left; my = e.clientY - r.top;
-  });
-  canvas.addEventListener('pointerleave', () => { mx = -9999; my = -9999; });
+  // The host keeps the coordinates current — DOM events on the main thread,
+  // messages in the worker.
+  let smx = -9999, smy = -9999;
 
   const pos = (l: number, i: number) => {
     const x0 = W * 0.06, x1 = W * 0.47;
@@ -52,9 +68,10 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
   };
 
   function resize() {
-    const r = canvas.getBoundingClientRect();
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    W = r.width; H = r.height;
+    // Ambient glow line-art does not need retina pixels; capping at 1 quarters
+    // the raster cost of every frame on high-dpi screens.
+    dpr = 1;
+    W = host.width; H = host.height;
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     ctx!.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (!running || reduced) draw((performance.now() - start) / 1000, 0.016);
@@ -65,6 +82,12 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
   let running = true;
 
   function frame(now: number) {
+    // Throttled to ~30fps: ambient motion reads exactly the same and the
+    // producing thread keeps the other half of every second. The threshold
+    // sits a hair under the worker's 33ms timer so no frame is skipped
+    // to scheduling jitter.
+    if (running && !reduced) host.schedule(frame);
+    if (now - last < 31) return;
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     const time = (now - start) / 1000;
@@ -73,7 +96,6 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
     } catch {
       // A transient zero-size layout must never kill the loop.
     }
-    if (running && !reduced) requestAnimationFrame(frame);
   }
 
   function draw(time: number, dt: number) {
@@ -138,8 +160,8 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
       c.fillStyle = `rgba(255,255,255,${s.v})`; c.beginPath(); c.arc(x, y, 1.3, 0, Math.PI * 2); c.fill();
     }
 
-    smx += (mx - smx) * Math.min(1, dt * 7);
-    smy += (my - smy) * Math.min(1, dt * 7);
+    smx += (host.pointerX - smx) * Math.min(1, dt * 7);
+    smy += (host.pointerY - smy) * Math.min(1, dt * 7);
 
     // Nodes
     for (let l = 0; l < layers.length; l++) {
@@ -359,18 +381,23 @@ export function mountNeuralHero(canvas: HTMLCanvasElement, labels: Record<Mode, 
   }
 
   resize();
-  new ResizeObserver(resize).observe(canvas);
+  host.onResize(resize);
   if (reduced) {
     start = performance.now() - (CYCLE + LEARN + 2.6) * 1000;
     draw((performance.now() - start) / 1000, 0.016);
     return;
   }
-  new IntersectionObserver(([e]) => {
+  heroControl.pause = (paused) => {
     const was = running;
-    running = e.isIntersecting;
-    if (running && !was) { last = performance.now(); requestAnimationFrame(frame); }
-  }).observe(canvas);
-  requestAnimationFrame(frame);
+    running = !paused;
+    if (running && !was) { last = performance.now(); host.schedule(frame); }
+  };
+  // Motion is decorative: it starts when the browser is idle, never in the
+  // loading window where it would tax the main thread the content needs.
+  draw(0, 0.016);
+  // Frames are produced wherever the host lives — in the worker they never
+  // touch the reader's main thread, so the motion starts right away.
+  host.schedule(frame);
 }
 
 function grid(n: number, m: number, f: (i: number, j: number) => number) {

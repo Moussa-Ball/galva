@@ -9,6 +9,8 @@ import '../styles/landing.css';
 import { highlightGalva } from '../highlight';
 import type { LandingStrings } from '../i18n';
 import mark from '../assets/spark.svg';
+import geistUrl from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url';
+import geistMonoUrl from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
 import instrument from '../assets/mark-instrument.svg';
 
 interface Props {
@@ -162,6 +164,8 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
     <meta property="og:description" content={s.metaDescription} />
     <meta property="og:type" content="website" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href={geistUrl} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={geistMonoUrl} as="font" type="font/woff2" crossorigin />
     <link rel="canonical" href={`https://galva-lang.dev${fr ? '/fr/' : '/'}`} />
     <link rel="alternate" hreflang="en" href="https://galva-lang.dev/" />
     <link rel="alternate" hreflang="fr" href="https://galva-lang.dev/fr/" />
@@ -342,7 +346,7 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
           {painted.map((_, i) => (
             <input type="radio" name="diag" id={`diag-${i}`} checked={i === 0} />
           ))}
-          <div class="diag-tabs" role="tablist">
+          <div class="diag-tabs">
             {s.errors.tabs.map((t, i) => (
               <label for={`diag-${i}`}>{t}</label>
             ))}
@@ -494,9 +498,41 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
     </footer>
 
     <script>
-      import { mountNeuralHero } from '../scripts/neural-hero';
+      import { mountNeuralHero } from '../scripts/hero-host';
       const net = document.querySelector<HTMLCanvasElement>('canvas.net');
-      if (net) mountNeuralHero(net, JSON.parse(net.dataset.labels ?? '{}'), JSON.parse(net.dataset.words ?? '[]'));
+      if (net) {
+        const labels = JSON.parse(net.dataset.labels ?? '{}');
+        const words = JSON.parse(net.dataset.words ?? '[]');
+        const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        let worker: Worker | null = null;
+        // The animation renders in a worker whenever the platform allows:
+        // its frames never touch the reader's main thread.
+        if (typeof OffscreenCanvas !== 'undefined') {
+          try {
+            const off = net.transferControlToOffscreen();
+            worker = new Worker(new URL('../scripts/hero-worker.ts', import.meta.url), { type: 'module' });
+            const size = () => {
+              const r = net.getBoundingClientRect();
+              return [r.width, r.height] as const;
+            };
+            const [w, h] = size();
+            worker.postMessage({ type: 'init', canvas: off, labels, words, width: w, height: h, reduced }, [off]);
+            new ResizeObserver(() => {
+              const [w2, h2] = size();
+              worker?.postMessage({ type: 'resize', width: w2, height: h2 });
+            }).observe(net);
+            net.addEventListener('pointermove', (e) => {
+              const r = net.getBoundingClientRect();
+              worker?.postMessage({ type: 'pointer', x: e.clientX - r.left, y: e.clientY - r.top });
+            });
+            net.addEventListener('pointerleave', () => worker?.postMessage({ type: 'pointer', x: -9999, y: -9999 }));
+            new IntersectionObserver(([e]) => worker?.postMessage({ type: 'pause', paused: !e.isIntersecting })).observe(net);
+          } catch {
+            worker = null;
+          }
+        }
+        if (!worker) mountNeuralHero(net, labels, words);
+      }
       for (const b of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
         b.addEventListener('click', async () => {
           await navigator.clipboard.writeText(b.dataset.copy ?? '');
