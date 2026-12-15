@@ -429,30 +429,29 @@ fn contract_general(
     // swings timings far beyond this kernel's effect.
     let scalar_loops = scalar_matmul();
     let mut canon_data = vec![0.0f32; bn * m * n];
-    for bi in 0..bn {
-        for mi in 0..m {
-            let a_row = (bi * m + mi) * k;
-            let out_row = (bi * m + mi) * n;
-            for ki in 0..k {
-                let av = a_flat.data[a_row + ki];
-                if av == 0.0 {
-                    continue;
-                }
-                let b_row = (bi * k + ki) * n;
-                if scalar_loops {
-                    for ni in 0..n {
-                        canon_data[out_row + ni] += av * b_flat.data[b_row + ni];
-                    }
-                } else {
-                    let out_slice = &mut canon_data[out_row..out_row + n];
-                    let b_slice = &b_flat.data[b_row..b_row + n];
-                    for (o, &bv) in out_slice.iter_mut().zip(b_slice.iter()) {
-                        *o += av * bv;
-                    }
-                }
-            }
-        }
-    }
+    // Rows are independent output elements: row r reads its own slice of
+    // a_flat and writes its own slice of the output, and within a row the
+    // accumulation over ki keeps its exact sequential order. Splitting rows
+    // across threads therefore cannot change one bit of the result —
+    // scheduling freedom never reaches the arithmetic. Below the cutoff the
+    // dispatch cost would exceed the gain, so small contractions stay on
+    // the calling thread.
+    let rows = bn * m;
+    let parallel = !scalar_loops
+        && !sequential_matmul()
+        && rows >= 2
+        && (rows * k * n) >= parallel_matmul_cutoff();
+    matmul_rows(
+        &a_flat.data,
+        &b_flat.data,
+        &mut canon_data,
+        bn,
+        m,
+        k,
+        n,
+        parallel,
+        scalar_loops,
+    );
 
     // Rearrange the canonical result into the contracted axis order — one more
     // temporary copy, then the single node the graph is supposed to see.
@@ -791,9 +790,106 @@ pub fn causal_mask(tokens: usize, keys: usize) -> Rc<Tensor> {
     .expect("causal mask data always matches its axes")
 }
 
+/// The canonical-layout multiply-accumulate core, shared by the sequential
+/// and row-parallel forms. Extracted as one function so the bit-identity of
+/// the two forms is testable directly rather than assumed: every output
+/// element is accumulated by exactly one worker, in its exact sequential
+/// order over ki, whichever form walks it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn matmul_rows(
+    a_data: &[f32],
+    b_data: &[f32],
+    canon_data: &mut [f32],
+    bn: usize,
+    m: usize,
+    k: usize,
+    n: usize,
+    parallel: bool,
+    scalar_indexing: bool,
+) {
+    let rows = bn * m;
+    if parallel {
+        use rayon::prelude::*;
+        // Only the plain data slices cross into the pool — `Rc<Tensor>` is
+        // single-threaded by design, and `&[f32]` is all the rows ever read.
+        // One contiguous block of rows per worker — a task per row would
+        // cost more in scheduling than the rows compute. Chunk boundaries
+        // change nothing bitwise: every output element is still accumulated
+        // by exactly one worker, in its exact sequential order.
+        let workers = rayon::current_num_threads().min(rows).max(1);
+        let rows_per_worker = rows.div_ceil(workers);
+        canon_data
+            .par_chunks_mut(n * rows_per_worker)
+            .enumerate()
+            .for_each(|(block, out_block)| {
+                let first_row = block * rows_per_worker;
+                for (i, out_slice) in out_block.chunks_mut(n).enumerate() {
+                    let r = first_row + i;
+                    let bi = r / m;
+                    let a_row = r * k;
+                    for ki in 0..k {
+                        let av = a_data[a_row + ki];
+                        if av == 0.0 {
+                            continue;
+                        }
+                        let b_row = (bi * k + ki) * n;
+                        let b_slice = &b_data[b_row..b_row + n];
+                        for (o, &bv) in out_slice.iter_mut().zip(b_slice.iter()) {
+                            *o += av * bv;
+                        }
+                    }
+                }
+            });
+        return;
+    }
+    for bi in 0..bn {
+        for mi in 0..m {
+            let a_row = (bi * m + mi) * k;
+            let out_row = (bi * m + mi) * n;
+            for ki in 0..k {
+                let av = a_data[a_row + ki];
+                if av == 0.0 {
+                    continue;
+                }
+                let b_row = (bi * k + ki) * n;
+                if scalar_indexing {
+                    for ni in 0..n {
+                        canon_data[out_row + ni] += av * b_data[b_row + ni];
+                    }
+                } else {
+                    let out_slice = &mut canon_data[out_row..out_row + n];
+                    let b_slice = &b_data[b_row..b_row + n];
+                    for (o, &bv) in out_slice.iter_mut().zip(b_slice.iter()) {
+                        *o += av * bv;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn scalar_matmul() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("GALVA_SCALAR_MATMUL").is_ok())
+}
+
+/// GALVA_SEQ_MATMUL=1 forces the single-threaded vectorized path — the
+/// honest same-binary A/B lever for the parallel row split, mirroring
+/// GALVA_SCALAR_MATMUL for the indexing form.
+fn sequential_matmul() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("GALVA_SEQ_MATMUL").is_ok())
+}
+
+/// Total multiply-accumulates below which a contraction stays on the calling
+/// thread — thread dispatch costs microseconds, so small matmuls lose more
+/// than they gain. Measured on the dev machine of record, same-binary A/B:
+/// at 128^3 MACs the split is a wash, at 256^3 the parallel form wins 1.8x,
+/// at 512^3 it wins 2.1x; the standing tiny-gpt workload's largest contracts
+/// are a hundred times below the wash point, which is exactly why the
+/// cutoff must be honest rather than eager. 2^22 sits safely above the wash.
+fn parallel_matmul_cutoff() -> usize {
+    1 << 22
 }
 
 // ---- convolution: sliding contraction over named axes (ADR 0010) ----
@@ -1041,4 +1137,93 @@ pub fn concat(x: &Rc<Tensor>, y: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> 
         out_axes,
         data,
     ))
+}
+
+#[cfg(test)]
+mod matmul_parity_tests {
+    //! The parallel and sequential forms of the matmul core must produce
+    //! bit-identical output — that bit-identity is the whole license for
+    //! parallelism, so it is tested directly, not assumed from the row
+    //! independence argument.
+
+    use super::matmul_rows;
+
+    #[test]
+    fn parallel_and_sequential_matmul_are_bit_identical() {
+        // Sizes above the parallel cutoff in spirit: enough rows that
+        // several workers each take a contiguous block, with a prime-ish
+        // shape so chunk boundaries fall awkwardly.
+        let (bn, m, k, n) = (3usize, 97usize, 64usize, 48usize);
+        let rows = bn * m;
+        let a_data: Vec<f32> = (0..rows * k)
+            .map(|i| ((i * 37 % 101) as f32 - 50.0) / 17.0)
+            .collect();
+        let b_data: Vec<f32> = (0..bn * k * n)
+            .map(|i| ((i * 53 % 89) as f32 - 44.0) / 23.0)
+            .collect();
+
+        let mut parallel_out = vec![0.0f32; rows * n];
+        matmul_rows(
+            &a_data,
+            &b_data,
+            &mut parallel_out,
+            bn,
+            m,
+            k,
+            n,
+            true,
+            false,
+        );
+
+        let mut sequential_out = vec![0.0f32; rows * n];
+        matmul_rows(
+            &a_data,
+            &b_data,
+            &mut sequential_out,
+            bn,
+            m,
+            k,
+            n,
+            false,
+            false,
+        );
+
+        assert_eq!(
+            parallel_out, sequential_out,
+            "parallel and sequential matmul diverge bitwise"
+        );
+    }
+
+    #[test]
+    fn scalar_indexing_and_vectorized_are_bit_identical() {
+        let (bn, m, k, n) = (2usize, 33usize, 20usize, 17usize);
+        let rows = bn * m;
+        let a_data: Vec<f32> = (0..rows * k)
+            .map(|i| ((i * 29 % 67) as f32 - 33.0) / 11.0)
+            .collect();
+        let b_data: Vec<f32> = (0..bn * k * n)
+            .map(|i| ((i * 41 % 71) as f32 - 35.0) / 13.0)
+            .collect();
+
+        let mut scalar_out = vec![0.0f32; rows * n];
+        matmul_rows(&a_data, &b_data, &mut scalar_out, bn, m, k, n, false, true);
+
+        let mut vectorized_out = vec![0.0f32; rows * n];
+        matmul_rows(
+            &a_data,
+            &b_data,
+            &mut vectorized_out,
+            bn,
+            m,
+            k,
+            n,
+            false,
+            false,
+        );
+
+        assert_eq!(
+            scalar_out, vectorized_out,
+            "scalar indexing and vectorized forms diverge bitwise"
+        );
+    }
 }

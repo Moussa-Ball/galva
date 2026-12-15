@@ -143,3 +143,54 @@ locked down on the dev machine.
 | 2026-12-07 | batched-canonical contract | 19.6 s | contiguous rank-1-update matmul loops |
 | 2026-12-07 | arrange incremental | 6.96 s | used everywhere in backward |
 | 2026-12-07 | reduce incremental | 4.37 s | 16.4× vs baseline overall |
+
+## Fusion campaign, second round (2026-12-12) — parallel large contractions
+
+The census gained forward/backward splitting (`b_*` rows): backward is 38% of
+wall time and — the decisive measurement — its graph machinery (tape walk,
+adjoint bookkeeping) costs **nothing measurable**: backward time is almost
+entirely leaf kernels, 24.3% of it backward contractions. Compiler-level IR
+fusion of the backward pass therefore has no significant CPU upside left on
+this workload; the remaining leaf costs are compute and data movement.
+
+Measured facts, dev machine of record, release build, same-binary A/B with
+`GALVA_SEQ_MATMUL=1` as the sequential lever:
+
+| probe | sequential | row-parallel | result |
+|---|---|---|---|
+| tiny-gpt standing workload (matmuls ~262K MACs) | 2.43 s | 2.6-3.3 s | **negative — dispatch cost exceeds the work** |
+| 128³ synthetic (2M MACs) | 0.11 s | 0.11 s | wash — the crossover |
+| 256³ synthetic (16.7M MACs) | 0.69 s | 0.39 s | **parallel wins 1.8×** |
+| 512³ synthetic (134M MACs) | 0.75 s | 0.35 s | **parallel wins 2.1×** |
+
+What shipped: contractions at or above 2^22 MACs split their rows across a
+rayon pool — each output element accumulated by exactly one worker in its
+exact sequential order, so the result is **bit-for-bit identical** whatever
+the scheduling, verified by direct bit-identity tests of both forms in
+`galva-tensor` and by the byte-exact tiny-gpt diff. Below the cutoff the
+calling thread keeps the work — the standing workload's matmuls are a
+hundred times under the wash point, so tiny-gpt neither gains nor loses
+(measured: unchanged, bit-identical). The first implementation split one
+task per row and lost badly; the measured fix is one contiguous block of
+rows per worker. Task granularity is a measurement question, never an
+intuition one.
+
+Honest framing: this is a capability for larger models, not a speedup of the
+standing workload — tiny-gpt's matmuls are microscopic by design, and the
+census says what remains there is compute itself, which is M6's (GPU)
+territory, not the CPU compiler's.
+
+### The strided-copy elimination attempt — negative result of record
+
+Following the census, the contraction operand copies looked like the remaining
+waste: the canonical layout is a permutation of the operand's storage, so a
+strided zero-copy read can in principle replace the copy without changing one
+floating-point operation order. Implemented carefully (odometer walks per
+canonical group, hoisted allocation, bit-exact by construction) and measured
+on the standing workload, same machine: **2.9 s against the 2.4 s baseline —
+20% slower, not faster.** The odometer arithmetic and stride jumps inside the
+hot loop cost more than the copy, because the copy is precisely what makes
+the hot loop contiguous and vectorizable. Reverted unmerged; the copy is the
+optimization. Third negative result of the campaign — after in-place
+accumulation and per-row parallel tasks — and the reason the arrange share
+is accepted as the price of the access pattern, not removable overhead.

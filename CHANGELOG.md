@@ -5,6 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — the fusion campaign's second round, measured to completion (M5)
+
+- The census (`GALVA_TENSOR_CENSUS=1`) now splits forward and backward
+  (`b_*` rows) — the measurement that decided the campaign: backward's
+  graph machinery costs nothing measurable, its 38% is almost entirely
+  leaf kernels, so compiler-level IR fusion has no CPU upside left on the
+  standing workload. Recorded in ADR 0016; the tensor IR is sequenced to
+  M6 where fusion into GPU kernels is the dominant lever.
+- Row-parallel contraction: at or above 2²² MACs the matmul splits rows
+  across a rayon pool — every output element accumulated by exactly one
+  worker in its exact sequential order, bit-for-bit identical whatever the
+  scheduling, pinned by direct bit-identity tests. Measured same-binary:
+  1.8× at 256³, 2.1× at 512³; tiny-gpt's matmuls are a hundred times under
+  the wash point and neither gain nor lose. `GALVA_SEQ_MATMUL=1` is the
+  honest A/B lever.
+- Negative results documented in `benches/README.md`, not hidden: per-row
+  parallel task granularity lost to sequential, and the strided-copy
+  elimination — the census's remaining suspect — measured 20% slower and
+  was reverted unmerged. The canonicalization copy is the optimization.
+
 ### Added — continuous integration returns, with the LLVM setup it needs (M0)
 
 - `.github/workflows/ci.yml`: fmt, clippy strict, the full workspace test

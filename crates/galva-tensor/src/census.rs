@@ -77,6 +77,25 @@ pub(crate) struct TimedOp {
 }
 
 pub(crate) fn time_op(name: &'static str, elems: usize) -> TimedOp {
+    // Leaf ops inside a backward pass record under a suffixed name, so the
+    // report separates forward work from backward work exactly — without it
+    // `t_backward_all` (which contains its nested ops) cannot be disjointed.
+    let name = if crate::in_backward() {
+        match name {
+            "t_arrange" => "b_arrange",
+            "t_contract" => "b_contract",
+            "t_unary" => "b_unary",
+            "t_reduce" => "b_reduce",
+            "t_softmax" => "b_softmax",
+            "t_add" => "b_add",
+            "t_mul" => "b_mul",
+            "t_div" => "b_div",
+            "t_sub" => "b_sub",
+            other => other,
+        }
+    } else {
+        name
+    };
     TimedOp {
         name,
         elems,
