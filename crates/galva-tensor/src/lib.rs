@@ -210,6 +210,19 @@ impl Tensor {
         })
     }
 
+    /// A device-resident tensor from an existing CUDA allocation — crate-internal:
+    /// callers are op implementations moving canonical buffers, never user code.
+    /// No graph node: intermediates are not the operation, the final produced_cuda is.
+    pub(crate) fn raw_cuda(axes: Vec<Axis>, buf: galva_cuda::CudaBuffer) -> Rc<Tensor> {
+        Rc::new(Tensor {
+            id: next_id(),
+            axes,
+            storage: Storage::Cuda(buf),
+            grad: RefCell::new(None),
+            node: None,
+        })
+    }
+
     /// A leaf tensor of zeros.
     pub fn zeros(axes: Vec<Axis>) -> Rc<Tensor> {
         let len: usize = axes.iter().map(|a| a.size).product();
@@ -622,6 +635,11 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
         }));
     }
     let _t = crate::census::time_op("t_arrange", 0);
+    // Residency decides who moves the data (ADR 0017) — the identity fast path
+    // above is storage-agnostic already; the copy has a device twin.
+    if tensor.on_cuda() {
+        return cuda::arrange_cuda(tensor, axes);
+    }
     // Map each output position back to the input. Every stride and position
     // is resolved once; the walk itself is incremental carries, like binary.
     let in_strides = tensor.strides();

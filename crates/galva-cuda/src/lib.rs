@@ -17,7 +17,7 @@
 pub mod ffi;
 pub mod kernels;
 
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::fmt;
 use std::rc::Rc;
 
@@ -450,6 +450,82 @@ impl CudaKernel<'_> {
             )
         }
     }
+}
+
+/// Row-major batched matrix product through cuBLAS: `C[b] = A[b] · B[b]` with
+/// A as m×k, B as k×n, C as m×n, each contiguous and batch-strided. cuBLAS is
+/// column-major; the classic duality — row-major C equals column-major Cᵀ, and
+/// (A·B)ᵀ = Bᵀ·Aᵀ — turns the call into B-first order with no transposition
+/// ever materialized. Deterministic per cuBLAS's own contract: same inputs,
+/// same hardware and library — same bits. Tensor-level callers hold the node
+/// semantics; this is the raw linear algebra, nothing else.
+///
+/// # Safety-free contract: every pointer must be a device allocation of at
+/// least the implied size — enforced at the tensor layer, which computes the
+/// canonical layouts this function trusts.
+/// The shape of a batched matrix product, in elements — grouped because the
+/// four numbers mean nothing apart from each other.
+pub struct GemmShape {
+    pub m: usize,
+    pub n: usize,
+    pub k: usize,
+    pub batch: usize,
+}
+
+pub fn sgemm_batched_row_major(
+    device: &CudaDevice,
+    shape: GemmShape,
+    a: &CudaBuffer,
+    b: &CudaBuffer,
+    c: &CudaBuffer,
+) -> Result<()> {
+    let GemmShape { m, n, k, batch } = shape;
+    device.make_current()?;
+    let fns = ffi::cublas()?;
+    // SAFETY: the handle is created for this call and destroyed before return;
+    // pointers and leading dimensions are the canonical-layout contract above,
+    // alpha/beta point at valid host constants for the duration of the call.
+    // cuBLAS computes on the device — synchronization is the caller's, through
+    // the same stream-0 discipline as every kernel here.
+    unsafe {
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        if (fns.cublasCreate_v2)(&mut handle) != 0 || handle.is_null() {
+            return Err(CudaError {
+                message: "cublasCreate failed".into(),
+                what: "creating a cuBLAS handle",
+            });
+        }
+        let alpha: f32 = 1.0;
+        let beta: f32 = 0.0;
+        let code = (fns.cublasSgemmStridedBatched)(
+            handle,
+            0,
+            0,
+            n as c_int,
+            m as c_int,
+            k as c_int,
+            &alpha,
+            b.device_ptr(),
+            n as c_int,
+            (k * n) as i64,
+            a.device_ptr(),
+            k as c_int,
+            (m * k) as i64,
+            &beta,
+            c.device_ptr(),
+            n as c_int,
+            (m * n) as i64,
+            batch as c_int,
+        );
+        (fns.cublasDestroy_v2)(handle);
+        if code != 0 {
+            return Err(CudaError {
+                message: format!("cuBLAS sgemm error {code}"),
+                what: "cublasSgemmStridedBatched",
+            });
+        }
+    }
+    Ok(())
 }
 
 /// cuBLAS handle owner, process-bound like everything else here. Slice 1 only

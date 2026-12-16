@@ -271,6 +271,9 @@ fn reduce(x: &Rc<Tensor>, over: &[String], divide_by_count: bool, op: Op) -> Res
     for name in over {
         count *= x.axis(name).map_or(1, |a| a.size);
     }
+    if x.on_cuda() {
+        return crate::cuda::reduce_cuda(x, over, divide_by_count, op);
+    }
     // Walk every input cell once, adding into its output cell. The output
     // stride of every input axis is resolved once; the walk is incremental
     // carries — no division, no lookups in the loop.
@@ -333,6 +336,15 @@ pub fn mean(x: &Rc<Tensor>, over: &[String]) -> Result<Rc<Tensor>> {
 /// are batch dimensions; axes unique to one side pass through. This is named
 /// tensor multiplication — matrix multiplication is the special case.
 pub fn contract(a: &Rc<Tensor>, b: &Rc<Tensor>, over: &[String]) -> Result<Rc<Tensor>> {
+    match (&a.storage, &b.storage) {
+        (Storage::Cuda(_), Storage::Cuda(_)) | (Storage::Cpu(_), Storage::Cpu(_)) => {}
+        _ => {
+            return err(
+                "one operand lives on the GPU and the other on the CPU — operations                  never transfer silently (ADR 0017)"
+                    .to_string(),
+            );
+        }
+    }
     for name in over {
         let (Some(x), Some(y)) = (a.axis(name), b.axis(name)) else {
             return err(format!(
@@ -435,6 +447,38 @@ fn contract_general(
     let k = size_of(&over_axes);
     let n = size_of(&b_only);
 
+    // Device path: the canonical flats are already device-resident — the arrange
+    // dispatch moved them without a host round-trip — so contraction is one
+    // cuBLAS call and a canonical reorder, all on-device. The node is Contract,
+    // exactly as below: backward never learns which hardware did the math.
+    let canon_axes: Vec<Axis> = batch_axes
+        .iter()
+        .chain(a_only.iter())
+        .chain(b_only.iter())
+        .cloned()
+        .collect();
+
+    if a_flat.on_cuda() && b_flat.on_cuda() {
+        let canon_buf = crate::cuda::sgemm_canonical(&a_flat, &b_flat, bn, m, k, n)?;
+        // The canonical product reorders into the output axis order on-device —
+        // the same gather as the CPU path, never through the host — and the
+        // identity case moves no data at all, mirroring the CPU fast path.
+        let out_buf = if canon_axes == out_axes {
+            canon_buf
+        } else {
+            let canon_tensor = Tensor::raw_cuda(canon_axes, canon_buf);
+            crate::cuda::arrange_cuda_buffer(&canon_tensor, out_axes)?
+        };
+        return Ok(crate::produced_cuda(
+            Op::Contract {
+                over: over.to_vec(),
+            },
+            vec![a.clone(), b.clone()],
+            out_axes.to_vec(),
+            out_buf,
+        ));
+    }
+
     // Canonical output layout [batch, a-only, b-only]: the inner loop is a
     // rank-1 update — contiguous in the b-only dimension for both the b reads
     // and the output writes. The slice-zip form lets LLVM drop every bounds
@@ -472,12 +516,6 @@ fn contract_general(
 
     // Rearrange the canonical result into the contracted axis order — one more
     // temporary copy, then the single node the graph is supposed to see.
-    let canon_axes: Vec<Axis> = batch_axes
-        .iter()
-        .chain(a_only.iter())
-        .chain(b_only.iter())
-        .cloned()
-        .collect();
     // When the canonical layout already is the requested output order — the
     // common case, [batch, a-only, b-only] with no reordering — the data moves
     // straight into the output tensor. The detour through arrange used to

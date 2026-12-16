@@ -66,6 +66,17 @@ driver_fn!(CublasFns,
     cublasCreate_v2: (*mut *mut c_void) -> CuResult,
     cublasGetVersion_v2: (*mut c_void, *mut c_int) -> CuResult,
     cublasDestroy_v2: (*mut c_void) -> CuResult,
+    cublasSgemmStridedBatched: (
+        *mut c_void,            // handle
+        c_int, c_int,           // transa, transb (0 = none)
+        c_int, c_int, c_int,    // m, n, k
+        *const f32,             // alpha (host)
+        u64, c_int, i64,        // A device ptr, lda, strideA
+        u64, c_int, i64,        // B device ptr, ldb, strideB
+        *const f32,             // beta (host)
+        u64, c_int, i64,        // C device ptr, ldc, strideC
+        c_int                   // batchCount
+    ) -> CuResult,
 );
 
 struct Loaded {

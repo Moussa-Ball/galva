@@ -371,7 +371,20 @@ convolutions). Work proceeds in slices, parity green at every step:
    refuse in plain words; 8/8 engine parity tests on the GTX 1650. Found in the
    doing: PTX hex float literals take a `0f` prefix — the driver JIT rejects
    anything less exact, exactly as it should.
-4. cuBLAS contraction and PTX reductions — the census's dominant costs.
+4. cuBLAS contraction and PTX reductions — **done**. Data movement first:
+   `arrange` runs on-device as a monomorphized gather kernel (transpose,
+   expansion through zero strides, size-one axes — bit-exact trivially, a copy
+   is a copy). Contraction canonicalizes on-device — the gather does it without
+   a host round-trip — then one strided-batched cuBLAS `sgemm` through the
+   transpose duality; within-documented-tolerance against the CPU oracle
+   (cross-device ordering is real here, exactly as the ADR anticipated) and
+   run-to-run byte-exact, because cuBLAS determinism is pinned, not assumed.
+   Reductions are bit-exact *even cross-device*: canonicalize reduced-axes-last
+   (the gather again), then one thread per output element summing its now
+   contiguous fiber in the CPU's own addition order — the proof that
+   canonicalization preserves exactly that order is written in the source,
+   and the interleaved-axes case is the test that pins it. 19/19 engine tests
+   on the GTX 1650.
 5. Coverage of the training surface measured from tiny-gpt's op census —
    softmax, gather, crossEntropy, the data-movement family — backward included
    (it rides the same ops) with device-side gradchecks.

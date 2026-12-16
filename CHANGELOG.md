@@ -49,6 +49,27 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   native radio group already carries the right semantics).
 - `robots.txt` and a sitemap now exist — both were required by §8 and missing.
 
+### Added — contraction and reductions run on device (M6, slice 4)
+
+- `arrange` — transpose, expansion, size-one movement — is a generated gather
+  kernel on CUDA tensors: data movement without a host round-trip, bit-exact
+  by construction. This is the enabler for everything else: contraction's
+  canonicalization now happens on-device.
+- `contract` dispatches to strided-batched cuBLAS `sgemm` through the
+  column-major transpose duality — no transposition ever materialized.
+  Cross-device parity inside the documented tolerance (accumulation order is
+  genuinely the library's own), run-to-run byte-exact, batched and
+  transpose-heavy layouts included.
+- `sum`/`mean` are byte-exact even across devices — the strongest result of
+  the slice: arrange reduced-axes-last on device, then one thread per output
+  element sums the contiguous fiber in the CPU's exact addition order. The
+  proof that canonicalization preserves the reduced axes' accumulation order
+  is written in `cuda.rs`, and the interleaved `[a, r1, b, r2]` case is the
+  test that would catch a violation.
+- PTX lessons recorded: hex float literals take the `0f` prefix, register
+  range declarations are assembler-law not memory — `ptxas` rejects both
+  mistakes offline, which is why every kernel shape passes through it.
+
 ### Added — the first real math runs on the GPU (M6, slice 3)
 
 - Elementwise binary ops — `+ − × ÷` and all six comparisons — execute on
