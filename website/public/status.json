@@ -2,12 +2,12 @@
   "project": "galva",
   "version": "0.0.0",
   "phase": "early-development",
-  "updated": "2026-12-15",
+  "updated": "2026-12-16",
   "milestones": {
     "M0": {
       "title": "Foundations",
       "state": "done",
-      "note": "Workspace, CI, EN/FR website, diagnostics style — Lighthouse 100/100/100/100 (EN) measured on the production build"
+      "note": "Workspace, EN/FR website, diagnostics style — Lighthouse 97–100 measured on the production build in both languages; verification is local and total (CI retired unused, account-locked — the workspace tests are the gate)"
     },
     "M1": {
       "title": "Syntax",

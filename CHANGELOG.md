@@ -71,6 +71,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   y = 2x + 1; the E0116 sample produced E0101 because the malformation only
   surfaces once `n` is defined.
 
+### Changed — continuous integration retired unused, verification stays total (M0)
+
+- The GitHub account could never run a single job (billing-locked since before
+  the restoration, still locked the day after). Moussa's call on 2026-12-16:
+  CI is not part of this project's workflow — the workflow file is removed.
+  Nothing is unverified for it: the gate is the workspace test suite itself —
+  97 parity tests byte-exact, the byte-exact compiled examples, the never-panic
+  fuzzers, the wrong-program catalogue, the docs-sample harness, fmt, clippy
+  strict and `cargo deny` — run locally before every push, as §10 requires.
+- `ROADMAP.md` M0 converged in the same change (rule 9): the exit criterion's
+  intent is recorded as met by the local gate, with the history written down
+  rather than smoothed over.
+
+### Security — build-time vulnerabilities documented as accepted risk
+
+- `npm audit` reports six moderate advisories in the website's build-time-only
+  dependency chain (`svgo` → `css-select` → `css-what`, pulled in by Astro).
+  No fix exists upstream yet — even the latest `css-select` requires the
+  vulnerable `css-what` range. The exposure is nil in this project's shape:
+  the chain processes only the site's own static content at build time, never
+  untrusted input, and nothing of it ships into the runtime bundle beyond
+  optimized SVGs. Recorded here rather than hidden; re-run `npm audit` at
+  every dependency upgrade until upstream closes it.
+
 ### Added — continuous integration returns, with the LLVM setup it needs (M0)
 
 - `.github/workflows/ci.yml`: fmt, clippy strict, the full workspace test

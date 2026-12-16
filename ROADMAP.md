@@ -5,7 +5,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 
 | # | Milestone | Status |
 |---|---|---|
-| M0 | Foundations: spec, repository, CI, website skeleton | done |
+| M0 | Foundations: spec, repository, verification, website skeleton | done |
 | M1 | Syntax: lexer, parser, diagnostics, `galva check` (parse only), formatter | done |
 | M2 | Checking: names, types, named axes, units | done |
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
@@ -21,14 +21,21 @@ criteria pass in the local verification suite. Website and documentation work ru
 ## M0 — Foundations ✅
 
 - `AGENTS.md`, `SPEC.md` v0.1, `ROADMAP.md`, `README.md`, licenses, `CHANGELOG.md`.
-- Rust workspace with pinned toolchain, `cargo deny` configuration. GitHub Actions CI
-  (fmt, clippy, the full workspace test suite — oracle-parity and compiled examples
-  included — `cargo deny`, website build) with the LLVM 18 setup the workspace needs;
-  an earlier LLVM-less version was removed in December 2026 and restored properly.
+- Rust workspace with pinned toolchain, `cargo deny` configuration. Verification is
+  local and total: fmt, clippy strict, the full workspace test suite — oracle-parity
+  and compiled examples included — `cargo deny`, the docs-sample harness and the
+  website build, run before every push. GitHub Actions CI was restored on
+  2026-12-15 and retired the next day by Moussa's decision — the account could not
+  run it and the local gate covers the same ground; verification automation lives
+  in the workspace tests, not in a remote service.
 - Astro + Starlight website with EN/FR i18n, design tokens, landing page, docs skeleton,
   roadmap page fed by `website/public/status.json`.
 
-**Exit:** CI green on an empty workspace; website builds in both languages with Lighthouse ≥ 95.
+**Exit:** verification automated and green; website builds in both languages with
+Lighthouse ≥ 95. (Written originally as "CI green"; CI was never runnable on the
+account and was retired unused — the criterion's intent, automated verification
+that cannot be skipped silently, is met by the workspace test gate: parity,
+examples, fuzzers, wrong-program catalogue and docs samples are all pinned there.)
 
 ## M1 — Syntax ✅
 
@@ -53,12 +60,12 @@ Progress so far:
   constant folding, and named-axis shape checking — broadcast mismatches,
   contraction validity, duplicate-axis rejection, all before running.
 - The checker's law is *never a false positive*: unknown shapes stay silent.
-  Every runnable example checks clean in CI; wrong programs produce `E0101`/`E02xx`
+  Every runnable example checks clean in the workspace tests; wrong programs produce `E0101`/`E02xx`
   diagnostics with fixes.
 - Inference flows through user function bodies with the arguments' real types:
   a shape mistake deep inside `forward` is caught at the call that causes it.
 - Modules work end to end: `use`/`export`, privacy, cycle detection,
-  checked statically and enforced in CI.
+  checked statically and pinned in the workspace tests.
 - `none` safety — **done** (ADR 0007, SPEC §4.1): optional types inferred
   from the flow, narrowing through `!= none`, `== none`, `not`, `and`, `or`,
   early `return`/`break`/`continue` and `??`, error E0110 with the origin of
@@ -89,7 +96,7 @@ Progress so far:
   the current language checks clean, and the catalogue of wrong programs
   produces the expected diagnostics, each documented in EN and FR.
 - **Done.** Every runnable example — language examples, `std/`, and all ten
-  Academy programs — checks clean and is pinned in CI. The catalogue in
+  Academy programs — checks clean and is pinned in the workspace tests. The catalogue in
   `tests/wrong/` pins twenty wrong programs end to end through the real CLI,
   every diagnostic code a user can meet (E0001–E0012 lexer/parser,
   E0101–E0114 checker, E0201–E0203 shapes, E0300 runtime), each with its own

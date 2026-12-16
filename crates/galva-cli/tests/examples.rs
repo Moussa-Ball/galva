@@ -1,7 +1,7 @@
 //! Example regression tests: every example in the compiled subset must build
 //! and print byte-exactly what the interpreter prints. A regression here is
 //! what the shadowing bug did to mlp-std — invisible until someone ran the
-//! example by hand (AGENTS.md §6: examples build and run in CI).
+//! example by hand (AGENTS.md §6: examples build and run in the workspace tests).
 
 use std::process::Command;
 use std::sync::Mutex;
