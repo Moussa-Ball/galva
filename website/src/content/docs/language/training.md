@@ -5,6 +5,7 @@ description: train() is the manual loop written once — backward, detached upda
 
 **Available** — `train` runs today, and it is exactly what it looks like: the manual training loop, written once, in the open. Nothing magical happens inside it.
 
+<!-- galva: fragment -->
 ```galva
 use galva.optim
 
@@ -25,12 +26,24 @@ train(model, data, epochs: 400, optimizer: AdamW(0.1, weightDecay: 0.0), loss: m
 Everything `train` does, you can write yourself — the same machinery, line by line:
 
 ```galva
+use galva.nn
+
+batch = 4
+dimIn = 1
+dim = 1
+inputs  = tensor([[0], [1], [2], [3]], axes: [batch, dimIn])
+targets = tensor([[1], [3], [5], [7]], axes: [batch, dim])
+w = randn([dimIn, dim], seed: 1) * 0.5
+b = zeros([dim])
+
 for step in 1..400 {
   pred = linear(inputs, w) + b
   loss = mseLoss(pred, targets)
   loss.backward()
   w = w.descend(0.05)
+  b = b.descend(0.05)
 }
+print(linear(inputs, w) + b)   // [1, 3, 5, 7] — y = 2x + 1 recovered
 ```
 
 `backward()` fills `.grad` on every leaf, `descend` returns a fresh detached leaf, and optimizer arithmetic in `galva.optim` detaches for the same reason: an update must never join the autodiff graph, or training cost goes quadratic. This is written in the open in the library — the promise of progressive power is that you can read it, copy it, and change it.

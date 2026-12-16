@@ -13,6 +13,7 @@ Composition in Galva is built from two keywords: `layer` for a piece of a networ
 > helpers the example below uses (`top`, `pick`, `swiglu`). The examples show the full
 > design, and the parts that are not implemented yet say so when reached.
 
+<!-- galva: planned -->
 ```galva
 layer Experts(dim, hidden, experts, expertsPerToken) {
   norm   = RMSNorm(dim)
@@ -35,6 +36,7 @@ layer Experts(dim, hidden, experts, expertsPerToken) {
 
 ## Models are the same, one level up
 
+<!-- galva: planned -->
 ```galva
 model GptOss(config) {
   embed  = Embedding(config.vocab, config.dim)
@@ -62,12 +64,18 @@ The complete file — attention, experts, model — is about sixty lines and par
 ```galva
 use galva.nn
 
+dimIn  = 3
+hidden = 4
+vocab  = 5
+dim    = 6
+
 lin = Linear(dimIn, hidden, seed: 1)    // y = x · w + b — w and b train
 emb = Embedding(vocab, dim, seed: 2)    // the vocabulary case of gather — the table trains
 ```
 
 `Linear` consumes the `dimIn` axis and produces `dim` — the residual stream's name. Chaining layers is one honest rename at the boundary, exactly the line attention writes internally:
 
+<!-- galva: fragment -->
 ```galva
 return second(first(x).rename(dim, dimIn))
 ```

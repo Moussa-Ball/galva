@@ -49,6 +49,28 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   native radio group already carries the right semantics).
 - `robots.txt` and a sitemap now exist — both were required by §8 and missing.
 
+### Added — every docs code sample is now machine-verified, and the rot it found is repaired (M0/M2)
+
+- `crates/galva-cli/tests/docs_samples.rs`: every `galva` block in the website
+  documentation — English and French, classification parity enforced — is
+  extracted and checked in the workspace tests. Complete programs must check
+  clean; intentional errors must produce exactly their documented diagnostic
+  code (runtime ones through `galva run`); fragments may be partial but never
+  ungrammatical; samples marked `<!-- galva: planned -->` must *not* compile —
+  so the test itself forces re-verification the day the feature lands. AGENTS.md
+  §8's rule "every code sample is checked by the workspace tests" is now
+  mechanical instead of aspirational.
+- The harness's first run found real rot, repaired in both languages in this
+  same change: `named-axes` taught a comma-separated multi-assignment that
+  exists in neither SPEC nor the implementation (one honest rename per line
+  now, prose included); the `concat` sample used bare axis names that the
+  constructor rejects, where the sized form `axes: [tokens: 3]` is the real
+  syntax; the `rope` and standard-library-layers samples referenced names no
+  reader can define — both are complete runnable programs now; the manual
+  training loop in `training` is a full program that provably recovers
+  y = 2x + 1; the E0116 sample produced E0101 because the malformation only
+  surfaces once `n` is defined.
+
 ### Added — continuous integration returns, with the LLVM setup it needs (M0)
 
 - `.github/workflows/ci.yml`: fmt, clippy strict, the full workspace test

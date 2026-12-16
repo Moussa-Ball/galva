@@ -7,6 +7,7 @@ description: text() and images() read real files into named-axis tensors — bat
 
 ## Text
 
+<!-- galva: fragment -->
 ```galva
 corpus = text("shakespeare.txt")   // one stream on the tokens axis
 print(corpus.shape)                // tokens 1115394
@@ -16,6 +17,7 @@ print(corpus.shape)                // tokens 1115394
 
 ## Images
 
+<!-- galva: fragment -->
 ```galva
 imgs = images("mnist/train/")      // [batch, height, width, channels]
 ```
@@ -24,6 +26,7 @@ imgs = images("mnist/train/")      // [batch, height, width, channels]
 
 ## Batching and shuffling
 
+<!-- galva: fragment -->
 ```galva
 batches = examples.batched(32)     // groups 32 consecutive examples
 shuffled = examples.shuffled(seed: 7)
@@ -39,6 +42,7 @@ A missing file, an unreadable image, a glob that matches nothing — each is an 
 
 **Available** — a tokenizer is not a fixed table handed down from outside: it is a small model trained on your corpus, and Galva treats it exactly that way (ADR 0013, SPEC §6.6):
 
+<!-- galva: fragment -->
 ```galva
 tok    = trainTokenizer("corpus/*.txt", vocab: 2000)
 ids    = tok.encode("to be or not to be")   // [tokens] — piece ids

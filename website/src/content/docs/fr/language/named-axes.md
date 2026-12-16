@@ -11,6 +11,7 @@ Dans la plupart du code IA, un tenseur est une liste de dimensions anonymes. Est
 
 ## Comment les noms réparent ça
 
+<!-- galva: fragment -->
 ```galva
 q, k, v = qkv(norm(x)).split(
   q: [kvHeads, heads / kvHeads, headDim],
@@ -21,6 +22,7 @@ q, k, v = qkv(norm(x)).split(
 
 Chaque tenseur intermédiaire sait ce que ses axes signifient. Les opérations disent sur quels axes elles travaillent :
 
+<!-- galva: fragment -->
 ```galva
 scores  = dot(q, k, over: headDim) / sqrt(headDim)
 weights = softmax(scores, over: keys)
@@ -33,16 +35,19 @@ Lisez une fois et vous savez exactement ce qui se passe : la contraction court 
 
 Quand deux tenseurs partagent une position d’axe mais pas son sens — les requêtes attentent *sur les clés*, ce n’est pas le même axe — vous le dites explicitement :
 
+<!-- galva: fragment -->
 ```galva
-k, v = k.rename(tokens, keys), v.rename(tokens, keys)
+k = k.rename(tokens, keys)
+v = v.rename(tokens, keys)
 ```
 
-Le coût est une ligne honnête ; la récompense est que chaque incohérence ultérieure est interceptée avant l’exécution.
+Le coût est une ligne honnête par tenseur ; la récompense est que chaque incohérence ultérieure est interceptée avant l’exécution.
 
 ## Les convolutions glissent par nom
 
 **Disponible** — une convolution, c’est la même idée en mouvement : les axes de la fenêtre du noyau partagent les noms des axes spatiaux de l’entrée qu’ils parcourent, `over:` nomme l’axe de canaux contracté, et le seul axe du noyau que l’entrée n’a pas devient les canaux de sortie :
 
+<!-- galva: fragment -->
 ```galva
 chan = 3
 width = 32
@@ -54,6 +59,7 @@ y = conv1d(image, filt, over: chan)
 
 L’axe `width` du noyau fait 5 de large alors que celui de l’entrée fait 32 — même nom, tailles différentes, donc la fenêtre *glisse* le long de `width`. La sortie garde les noms d’axes spatiaux de l’entrée avec leurs tailles calculées, si bien que tout ce qui suit se compose sans réapprendre la forme. `stride:` fait avancer la fenêtre par pas, et `padding: same` ajoute du remplissage (asymétrique si nécessaire) pour que la longueur de sortie soit `ceil(n / stride)` :
 
+<!-- galva: fragment -->
 ```galva
 y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 ```
@@ -65,8 +71,8 @@ y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 **Disponible** — `concat(x, y, over: tokens)` joint deux tenseurs le long d’un axe nommé. Les entrées doivent porter les mêmes axes dans le même ordre ; l’axe concaténé peut différer en taille, et la taille de l’axe de sortie est la somme. Le gradient se redécoupe le long du même axe, donc les jointures à l’intérieur d’un modèle apprennent :
 
 ```galva
-first  = tensor([1, 2, 3], axes: [tokens])
-second = tensor([4, 5], axes: [tokens])
+first  = tensor([1, 2, 3], axes: [tokens: 3])
+second = tensor([4, 5], axes: [tokens: 2])
 joined = concat(first, second, over: tokens)   // [tokens: 5] — 1, 2, 3, 4, 5
 ```
 
@@ -80,6 +86,7 @@ joined = concat(first, second, over: tokens)   // [tokens: 5] — 1, 2, 3, 4, 5
 use galva.nn
 tokens = 128
 headDim = 64
+q = randn([tokens, headDim], seed: 0)
 qRot = rope(q, tokens, headDim)
 ```
 

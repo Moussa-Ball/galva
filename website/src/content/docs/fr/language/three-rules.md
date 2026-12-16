@@ -9,6 +9,7 @@ Galva est volontairement petit. Il ajoute exactement trois idées propres ; tou
 
 Une dimension porte le nom de la variable qui donne sa taille. Avec `heads = 64`, l’axe s’appelle `heads` — partout, automatiquement.
 
+<!-- galva: fragment -->
 ```galva
 scores = dot(q, k, over: headDim) / sqrt(headDim)
 ```
@@ -19,6 +20,7 @@ Vous n’écrivez plus jamais `-1`, ne comptez plus les positions d’axes, ne d
 
 `->` envoie une valeur dans la fonction suivante : `a -> f(b)` veut dire `f(a, b)`.
 
+<!-- galva: planned -->
 ```galva
 return tokens -> embed -> blocks -> norm -> output
 ```
@@ -29,6 +31,7 @@ Le code se lit dans l’ordre où les données bougent, comme un schéma au tabl
 
 Passer un objet à une couche remplit chaque paramètre du même nom :
 
+<!-- galva: fragment -->
 ```galva
 config = { dim: 2880, heads: 64, kvHeads: 8, headDim: 64 }
 attention = Attention(config, sliding: true)

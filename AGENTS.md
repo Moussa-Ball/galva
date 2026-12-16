@@ -190,7 +190,8 @@ Snapshot-test every diagnostic. A diagnostic change is a user-visible change (§
 | Gradient checks | `galva-autodiff` | every differentiable op, against finite differences |
 | Backend parity | `tests/parity/` | every op on every backend vs the interpreter |
 | Examples | `examples/` | every example builds and runs in the workspace tests (small sizes) |
-| Fuzzing | `fuzz/` | parser and type checker must never panic |
+| Docs samples | `crates/galva-cli/tests/docs_samples.rs` | every `galva` block in the website docs, EN and FR: complete programs check clean, intentional errors produce exactly their documented code, fragments stay grammatical, planned samples must not compile — the marker is removed when the feature lands |
+| Fuzzing | `crates/galva-syntax/tests/fuzz.rs`, `crates/galva-codegen-llvm/tests/fuzz.rs` | parser, type checker and codegen must never panic — mutated valid programs travel parse → check → compile |
 | Benchmarks | `benches/` | any performance claim |
 
 Bug fixes start with a failing test that reproduces the bug.

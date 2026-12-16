@@ -36,6 +36,7 @@ the milestones are converging on — it parses today and runs as they land.
 
 ## The shape of a Galva program
 
+<!-- galva: planned -->
 ```galva
 use galva
 

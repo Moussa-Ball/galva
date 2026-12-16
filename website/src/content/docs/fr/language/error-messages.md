@@ -41,6 +41,7 @@ Essayez vous-même après [compilation depuis les sources](/fr/getting-started/i
 
 En Galva, `none` est la seule absence de valeur. Si une variable peut encore valoir `none` là où vous l’utilisez, le vérificateur vous arrête avant l’exécution et vous montre la ligne d’où vient ce `none` :
 
+<!-- galva: error E0110 -->
 ```galva
 ready = true
 lr = none
@@ -74,6 +75,7 @@ Le vérificateur suit chaque chemin à travers les `if`, les boucles, `and` et `
 
 Les nombres peuvent porter des unités physiques — `20ms`, `-65mV`, `16kHz`, `5Nm`. Le vérificateur sait ce qu’elles signifient, donc une erreur est attrapée avant l’exécution, pas quand elle atteint le matériel :
 
+<!-- galva: error E0112 -->
 ```galva
 tau = 20ms
 rest = -65mV
@@ -103,6 +105,7 @@ Une limite actuelle : les unités sont vérifiées, pas encore exécutées — 
 
 Les annotations de type sont optionnelles en Galva — mais quand vous en écrivez une, c’est un contrat. Les appelants doivent l’honorer, et le corps de la fonction peut s’y fier. Une erreur est attrapée avant l’exécution :
 
+<!-- galva: error E0113 -->
 ```galva
 fn decay(dt: ms) = dt
 step = decay(5mV)
@@ -126,6 +129,7 @@ Les annotations ne coûtent rien à l’exécution : aucun des deux moteurs ne 
 
 La toute première chose que fait le lexer, c’est lire des caractères. Quand l’un d’eux ne peut commencer aucun token Galva — un opérateur d’un autre langage, un symbole perdu — il est signalé exactement là où il se trouve :
 
+<!-- galva: error E0001 -->
 ```galva
 x = 1
 ~
@@ -145,6 +149,7 @@ error[E0001]: unexpected character `~`
 
 Une chaîne ouverte avec `"` doit être fermée sur la même ligne. Si la ligne finit d’abord, le lexer s’arrête là plutôt que de deviner :
 
+<!-- galva: error E0002 -->
 ```galva
 x = "the string never closes
 ```
@@ -163,6 +168,7 @@ error[E0002]: this text is never closed
 
 `//` finit à la ligne, mais `/* … */` doit être fermé. Si le fichier finit d’abord, l’erreur pointe toute la portée non fermée :
 
+<!-- galva: error E0003 -->
 ```galva
 x = 1 /* this comment never closes
 ```
@@ -181,6 +187,7 @@ error[E0003]: this comment is never closed
 
 `!`, `&` et `|` sont des réflexes des langages de la famille C. Galva utilise des mots — `not`, `and`, `or` — et le lexer le dit au lieu de simplement échouer :
 
+<!-- galva: error E0004 -->
 ```galva
 x = !true
 ```
@@ -199,6 +206,7 @@ error[E0004]: unexpected `!` — in Galva, write `not` instead
 
 `export` rend une déclaration visible hors de son module, et les annotations déclarent des types. Les deux n’ont de sens que sur une déclaration (`fn`, `const`, une liaison de module) — placés ailleurs, le parseur explique pourquoi :
 
+<!-- galva: error E0010 -->
 ```galva
 export x = 1
 ```
@@ -217,6 +225,7 @@ error[E0010]: `export` and annotations only apply to declarations
 
 Le parseur lit une ligne et attend une certaine forme — un nom, une valeur, un opérateur. Quand le token suivant ne peut pas être ce qu’il doit, il dit ce qu’il attendait et ce qu’il a trouvé à la place :
 
+<!-- galva: error E0011 -->
 ```galva
 x = = 2
 ```
@@ -235,6 +244,7 @@ error[E0011]: expected a value, but found `=`
 
 Un point-virgule n’est pas une faute à gronder — c’est une habitude à rattraper. Galva termine les instructions à la ligne, donc le compilateur pointe le `;` et vous dit de l’enlever :
 
+<!-- galva: error E0012 -->
 ```galva
 x = 1;
 ```
@@ -253,6 +263,7 @@ error[E0012]: semicolons are not needed in Galva — remove the `;`
 
 Utiliser un nom jamais défini est l’erreur la plus courante dans tous les langages. Le vérificateur la signale — et quand un nom défini s’en rapproche, il le suggère :
 
+<!-- galva: error E0101 -->
 ```galva
 volts = 9
 print(vlot)
@@ -274,6 +285,7 @@ error[E0101]: there is no `vlot` in scope
 
 Quand deux tenseurs se rencontrent dans une opération — une contraction de produit scalaire, une diffusion — le vérificateur compare les axes nommés avant toute exécution. Si le même nom d’axe veut dire deux tailles différentes, c’est l’erreur :
 
+<!-- galva: error E0201 -->
 ```galva
 tokens = 2
 dimIn = 3
@@ -299,6 +311,7 @@ Parce que l’axe a un nom, le message nomme le désaccord — plus besoin de co
 
 Les réductions — `mean`, `sum`, `dot` — consomment un axe par son nom. En nommer un que le tenseur n’a pas est intercepté avant l’exécution :
 
+<!-- galva: error E0202 -->
 ```galva
 tokens = 2
 x = randn([tokens: 2])
@@ -319,6 +332,7 @@ error[E0202]: this tensor has no `bogus` axis
 
 Dans Galva le nom *est* l’axe — deux directions appelées `dim` rendent toute référence ultérieure ambiguë, donc le vérificateur refuse la forme elle-même et suggère la correction qu’il faut :
 
+<!-- galva: error E0203 -->
 ```galva
 dim = 2
 x = randn([dim: 2, dim: 3])
@@ -342,6 +356,7 @@ Chaque programme ci-dessus vit dans `tests/wrong/`, où la suite de tests éping
 
 Les chemins `use` se résolvent statiquement — un module manquant est donc une erreur de compilation, jamais du silence, jamais une surprise à l’exécution :
 
+<!-- galva: error E0115 -->
 ```galva
 use galva.convolucion
 ```
@@ -365,7 +380,9 @@ error[E0115]: there is no module `convolucion`
 
 `tensor(values, axes: …)` est entièrement vérifiable statiquement — un appel mal formé n’atteint jamais l’exécution :
 
+<!-- galva: error E0116 -->
 ```galva
+n = 2
 grid = tensor([[1, 2]], axes: [n + 1])
 ```
 
@@ -388,6 +405,7 @@ Les arguments sont nommés en Galva — le constructeur prend un argument de don
 
 La loi du vérificateur, c’est *jamais de faux positif* : quand une forme ou une valeur est réellement inconnue avant l’exécution, il se tait à `galva check`. Le prix de cette honnêteté, c’est que quelques erreurs ne peuvent être interceptées qu’en lançant — et elles arrivent avec la même forme que tous les autres diagnostics :
 
+<!-- galva: run-error E0300 -->
 ```galva
 x = 1 / 0
 print(x)

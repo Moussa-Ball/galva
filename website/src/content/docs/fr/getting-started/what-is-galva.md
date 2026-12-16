@@ -37,6 +37,7 @@ est le cap vers lequel les étapes convergent — il parse aujourd’hui et tour
 
 ## La forme d’un programme Galva
 
+<!-- galva: planned -->
 ```galva
 use galva
 

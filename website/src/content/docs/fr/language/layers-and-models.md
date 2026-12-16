@@ -15,6 +15,7 @@ La composition dans Galva repose sur deux mots-clés : `layer` pour un morceau 
 > `swiglu`). Les exemples montrent le design complet, et les parties non encore implémentées
 > le disent clairement lorsqu’on les atteint.
 
+<!-- galva: planned -->
 ```galva
 layer Experts(dim, hidden, experts, expertsPerToken) {
   norm   = RMSNorm(dim)
@@ -37,6 +38,7 @@ layer Experts(dim, hidden, experts, expertsPerToken) {
 
 ## Les modèles sont pareils, un niveau au-dessus
 
+<!-- galva: planned -->
 ```galva
 model GptOss(config) {
   embed  = Embedding(config.vocab, config.dim)
@@ -64,12 +66,18 @@ Le fichier complet — attention, experts, modèle — fait environ soixante lig
 ```galva
 use galva.nn
 
+dimIn  = 3
+hidden = 4
+vocab  = 5
+dim    = 6
+
 lin = Linear(dimIn, hidden, seed: 1)    // y = x · w + b — w et b s’entraînent
 emb = Embedding(vocab, dim, seed: 2)    // le cas vocabulaire de gather — la table s’entraîne
 ```
 
 `Linear` consomme l’axe `dimIn` et produit `dim` — le nom du flux résiduel. Le chaînage des couches est un honnête `rename` à la frontière, exactement la ligne que l’attention écrit en interne :
 
+<!-- galva: fragment -->
 ```galva
 return second(first(x).rename(dim, dimIn))
 ```
