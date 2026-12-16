@@ -93,8 +93,8 @@ galva/
 │   ├── galva-runtime-native/ # the runtime linked into compiled executables: tensors,
 │   │                      # lists, objects, closures, printing — ownership-exact
 │   ├── galva-cli/         # the `galva` binary
-│   ├── galva-ir/          # planned (M5 fusion): tensor IR, lowering from AST
-│   ├── galva-opt/         # planned (M5 fusion): cross-op fusion, memory planning
+│   ├── galva-ir/          # planned (M6, per ADR 0016): tensor IR serving optimizer and CUDA backend
+│   ├── galva-opt/         # planned (M6, per ADR 0016): cross-op fusion into GPU kernels, memory planning
 │   ├── galva-codegen-cuda/# planned (M6): PTX generation, cuBLAS/cuDNN dispatch
 │   ├── galva-debug/       # planned (M7): watch, nan trace, replay, explain
 │   └── galva-lsp/         # planned (M8): language server
@@ -188,7 +188,7 @@ Snapshot-test every diagnostic. A diagnostic change is a user-visible change (§
 | Snapshot tests | `insta` | parser, diagnostics, `galva explain`, IR dumps |
 | Golden end-to-end tests | `tests/` | every language feature: `.gva` input → expected output or diagnostic |
 | Gradient checks | `galva-autodiff` | every differentiable op, against finite differences |
-| Backend parity | `tests/parity/` | every op on every backend vs the interpreter |
+| Backend parity | `crates/galva-codegen-llvm/tests/parity.rs` | every compiled feature byte-exact vs the interpreter oracle (97 programs) |
 | Examples | `examples/` | every example builds and runs in the workspace tests (small sizes) |
 | Docs samples | `crates/galva-cli/tests/docs_samples.rs` | every `galva` block in the website docs, EN and FR: complete programs check clean, intentional errors produce exactly their documented code, fragments stay grammatical, planned samples must not compile — the marker is removed when the feature lands |
 | Fuzzing | `crates/galva-syntax/tests/fuzz.rs`, `crates/galva-codegen-llvm/tests/fuzz.rs` | parser, type checker and codegen must never panic — mutated valid programs travel parse → check → compile |
@@ -323,10 +323,9 @@ Update this section when a new command becomes part of the standard checks.
 - Linux, NVIDIA GeForce GTX 1650 (4 GB, compute capability 7.5 / sm_75), driver 595.x,
   CUDA toolkit 12.0. GPU tests and examples must fit in 4 GB at their test size.
 - Node 22, npm 10.
-- Rust: `rustup` is installed but has no default toolchain. Pin the toolchain in
-  `rust-toolchain.toml`; rustup will install it on first use.
-- LLVM is not installed. The LLVM version chosen for `inkwell` must be documented in the README
-  with install instructions; do not assume it exists until it is installed.
+- Rust: toolchain pinned in `rust-toolchain.toml`; a `stable` default also exists for tooling.
+- LLVM 18 is installed (Ubuntu noble `llvm-18-dev` packages) and documented in the README;
+  `inkwell` links the system library.
 - Never use `sudo` from an agent. If a system package is needed, ask Moussa to install it.
 
 ## 12. Definition of done
