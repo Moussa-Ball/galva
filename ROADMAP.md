@@ -423,8 +423,24 @@ convolutions). Work proceeds in slices, parity green at every step:
    launches and per-operation allocations dominate. `auto` therefore does
    not flip: the measured policy is CPU-first until the fusion and memory
    slices move the crossover, which is exactly what they are for.
-7. IR-driven fusion of elementwise chains into single PTX kernels — the upside
-   ADR 0016 sequenced here — measured, landed only if the measurement says so.
+7. Fusion — measured first, exactly as the slice demands, and the measurement
+   rewrote the plan in the open. The census on device showed contraction at
+   63.7% of wall time, not elementwise chains; a microbenchmark isolated the
+   root cause to one line — the cuBLAS handle was created and destroyed per
+   contraction, ~230 microseconds of heuristics against microseconds of math.
+   Caching it per thread made tiny contractions 23x faster and tiny-gpt
+   end-to-end 4.5x faster: 48.6 s to 10.7 s, which is 2x faster than the CPU
+   oracle (21.9 s) — the crossover the auto policy was waiting for, reached
+   without any fusion at all. The caching allocator landed the same day.
+   Elementwise-chain fusion was then measured honestly against the new
+   distribution: the chains total about 18% of op time while launch overhead
+   itself — roughly 3 microseconds times ~1240 kernel launches per step —
+   is the dominant cost of the whole run. Fusing the chains would attack the
+   smaller term; the structural lever is reducing launches wholesale
+   (CUDA Graph capture of the static training step), which is its own
+   careful engineering. The IR-fusion slice is therefore resequenced behind
+   the graphs question, measurement in hand — not silently dropped: this
+   paragraph is the record of why.
 
 **Exit:** the M4 GPT trains on the GTX 1650 dev machine; parity with the interpreter within
 documented tolerances (cross-device relative 1e-5, absolute 1e-6 near zero — within-device

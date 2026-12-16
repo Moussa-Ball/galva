@@ -5,6 +5,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Performance — M6: the crossover, reached by measurement
+
+- The cuBLAS handle is cached per thread instead of created per contraction:
+  tiny contractions 23x faster (233 us to 10 us at tiny-gpt shapes),
+  tiny-gpt end-to-end on CUDA 48.6 s to 10.7 s — 2x faster than the CPU
+  oracle, which takes 21.9 s. Device memory allocation is cached in buckets
+  and recycled per step instead of synchronizing the stream per operation.
+- The measurement discipline held both ways: elementwise-kernel fusion was
+  analyzed and honestly deferred — launch count, not elementwise chains,
+  dominates the remaining runtime (ROADMAP M6 slice 7 records the numbers).
+
 ### Added — M6 slice 6: device semantics at the language level
 
 - `galva run --device cpu|cuda` selects where tensors are created for the

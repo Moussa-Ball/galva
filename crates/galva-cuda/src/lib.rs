@@ -99,10 +99,40 @@ struct DeviceInner {
     context: ffi::CuContext,
     name: String,
     compute_capability: (i32, i32),
+    /// The caching allocator's free lists, by bucket size in bytes. Driver
+    /// allocation is expensive — tens of microseconds against the kernel's few
+    /// — and `cuMemFree` synchronizes the legacy stream, serializing work that
+    /// could overlap. Training is steady-state: the same sizes cycle every
+    /// step, so freed blocks return to their bucket and are reused. Memory is
+    /// held at the high-water mark until the device drops — the deliberate
+    /// policy, PyTorch's own, because device memory is not shared with other
+    /// processes and returning it would only buy the next step's reallocations.
+    pool: std::cell::RefCell<std::collections::HashMap<usize, Vec<ffi::CuDevicePtr>>>,
+}
+
+/// Round a request up to its bucket: powers of two above 256 bytes, so small
+/// tensors — the common case — share buckets densely while large ones waste
+/// at most half a bucket, briefly.
+fn bucket_of(bytes: usize) -> usize {
+    let bytes = bytes.max(256);
+    bytes.next_power_of_two()
 }
 
 impl Drop for DeviceInner {
     fn drop(&mut self) {
+        // Every pooled block returns to the driver here — the one place memory
+        // is truly released. Buffers still alive at this point cannot exist:
+        // they hold an Rc to this inner, so the drop order proves them gone.
+        if let Ok(fns) = ffi::driver() {
+            unsafe {
+                (fns.cuCtxSetCurrent)(self.context);
+                for ptrs in self.pool.borrow().values() {
+                    for &ptr in ptrs {
+                        (fns.cuMemFree_v2)(ptr);
+                    }
+                }
+            }
+        }
         if let Ok(fns) = ffi::driver() {
             // SAFETY: the context was retained once in CudaDevice::open and is
             // released exactly once here; device is the same ordinal.
@@ -169,6 +199,7 @@ impl CudaDevice {
                     context,
                     name,
                     compute_capability: (major, minor),
+                    pool: std::cell::RefCell::new(std::collections::HashMap::new()),
                 }),
             })
         }
@@ -210,13 +241,33 @@ impl CudaDevice {
         self.make_current()?;
         let fns = ffi::driver()?;
         let bytes = bytes.max(4);
-        // SAFETY: ptr written on success; freed exactly once in CudaBuffer::drop.
+        let bucket = bucket_of(bytes);
+        // The cache first: a block the same size was freed a step ago, almost
+        // certainly. Only the first generation ever reaches the driver.
+        let cached = self
+            .inner
+            .pool
+            .borrow_mut()
+            .entry(bucket)
+            .or_default()
+            .pop();
+        if let Some(ptr) = cached {
+            return Ok(CudaBuffer {
+                ptr,
+                bytes,
+                bucket,
+                device: self.inner.clone(),
+            });
+        }
+        // SAFETY: ptr written on success; freed exactly once, at device teardown,
+        // because drops return blocks to the pool rather than the driver.
         unsafe {
             let mut ptr: ffi::CuDevicePtr = 0;
-            ffi::check(fns, (fns.cuMemAlloc_v2)(&mut ptr, bytes), "cuMemAlloc")?;
+            ffi::check(fns, (fns.cuMemAlloc_v2)(&mut ptr, bucket), "cuMemAlloc")?;
             Ok(CudaBuffer {
                 ptr,
                 bytes,
+                bucket,
                 device: self.inner.clone(),
             })
         }
@@ -315,6 +366,7 @@ impl std::fmt::Debug for CudaBuffer {
 pub struct CudaBuffer {
     ptr: ffi::CuDevicePtr,
     bytes: usize,
+    bucket: usize,
     device: Rc<DeviceInner>,
 }
 
@@ -377,14 +429,16 @@ impl CudaBuffer {
 
 impl Drop for CudaBuffer {
     fn drop(&mut self) {
-        if let Ok(fns) = ffi::driver() {
-            // SAFETY: ptr was allocated once in CudaDevice::alloc and freed only here;
-            // the device handle inside the buffer keeps the context alive.
-            unsafe {
-                (fns.cuCtxSetCurrent)(self.device.context);
-                (fns.cuMemFree_v2)(self.ptr);
-            }
-        }
+        // The block returns to its bucket, never to the driver: freeing is
+        // expensive and synchronizes the stream, while the next operation of
+        // this size is never more than a step away. Device teardown is where
+        // memory is actually released, in bulk.
+        self.device
+            .pool
+            .borrow_mut()
+            .entry(self.bucket)
+            .or_default()
+            .push(self.ptr);
     }
 }
 
@@ -530,19 +584,18 @@ pub fn sgemm_batched_row_major(
     let GemmShape { m, n, k, batch } = shape;
     device.make_current()?;
     let fns = ffi::cublas()?;
-    // SAFETY: the handle is created for this call and destroyed before return;
-    // pointers and leading dimensions are the canonical-layout contract above,
-    // alpha/beta point at valid host constants for the duration of the call.
-    // cuBLAS computes on the device — synchronization is the caller's, through
-    // the same stream-0 discipline as every kernel here.
+    // The handle is cached per thread — creating one costs hundreds of
+    // microseconds of heuristics and workspace setup, which at tiny-gpt sizes
+    // was the entire cost of every contraction, measured before this comment
+    // existed. One handle per thread is the correct scoping: the engine is
+    // single-threaded by construction, and cuBLAS handles are not shareable
+    // across threads anyway.
+    let handle = cached_cublas_handle()?;
+    // SAFETY: the handle outlives the call; pointers and leading dimensions are
+    // the canonical-layout contract above, alpha/beta point at valid host
+    // constants for the duration of the call. cuBLAS computes on the device —
+    // synchronization is the caller's, through the stream-0 discipline here.
     unsafe {
-        let mut handle: *mut c_void = std::ptr::null_mut();
-        if (fns.cublasCreate_v2)(&mut handle) != 0 || handle.is_null() {
-            return Err(CudaError {
-                message: "cublasCreate failed".into(),
-                what: "creating a cuBLAS handle",
-            });
-        }
         let alpha: f32 = 1.0;
         let beta: f32 = 0.0;
         let code = (fns.cublasSgemmStridedBatched)(
@@ -565,7 +618,6 @@ pub fn sgemm_batched_row_major(
             (m * n) as i64,
             batch as c_int,
         );
-        (fns.cublasDestroy_v2)(handle);
         if code != 0 {
             return Err(CudaError {
                 message: format!("cuBLAS sgemm error {code}"),
@@ -574,6 +626,45 @@ pub fn sgemm_batched_row_major(
         }
     }
     Ok(())
+}
+
+/// The per-thread cached cuBLAS handle. Destroyed at thread exit — `Drop` on
+/// thread-locals runs then, which is exactly the lifetime truth here.
+struct CublasHandle(*mut c_void);
+
+impl Drop for CublasHandle {
+    fn drop(&mut self) {
+        if let Ok(fns) = ffi::cublas() {
+            // SAFETY: created once in cached_cublas_handle, destroyed only here.
+            unsafe {
+                (fns.cublasDestroy_v2)(self.0);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static CUBLAS: std::cell::RefCell<Option<CublasHandle>> = const { std::cell::RefCell::new(None) };
+}
+
+fn cached_cublas_handle() -> Result<*mut c_void> {
+    if let Some(handle) = CUBLAS.with(|c| c.borrow().as_ref().map(|h| h.0)) {
+        return Ok(handle);
+    }
+    let fns = ffi::cublas()?;
+    // SAFETY: handle stored in the thread-local and destroyed exactly once,
+    // at thread exit, by CublasHandle::drop.
+    unsafe {
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        if (fns.cublasCreate_v2)(&mut handle) != 0 || handle.is_null() {
+            return Err(CudaError {
+                message: "cublasCreate failed".into(),
+                what: "creating a cuBLAS handle",
+            });
+        }
+        CUBLAS.with(|c| *c.borrow_mut() = Some(CublasHandle(handle)));
+        Ok(handle)
+    }
 }
 
 /// cuBLAS handle owner, process-bound like everything else here. Slice 1 only

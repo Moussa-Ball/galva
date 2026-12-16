@@ -37,7 +37,7 @@
   "M6": {
    "title": "CUDA backend",
    "state": "in-progress",
-   "note": "Device semantics live: `galva run --device cuda` and `GALVA_DEVICE=cuda` — tiny-gpt trains end-to-end on the GTX 1650, loss 4.17 → 2.10 over 2000 steps. Elementwise, reductions and argmax bit-exact against the CPU oracle; contractions through cuBLAS and transcendentals within documented tolerances; backward differentiates on device with deterministic (atomics-free) kernels. Measured honestly: at tiny-gpt's size the CPU still wins (21.9 s vs 46.2 s) — fusion and memory work are next, and the automatic policy stays CPU-first until they move the crossover."
+   "note": "Device semantics live: `galva run --device cuda` and `GALVA_DEVICE=cuda` — tiny-gpt trains end-to-end on the GTX 1650 and, after the measured cuBLAS-handle fix, 1.5x faster than the CPU oracle on the standing benchmark (benches/device-times.sh). Elementwise, reductions and argmax bit-exact against the oracle; backward differentiates on device with deterministic kernels. Remaining before the milestone closes: the launch-count question (CUDA Graphs vs IR fusion, measurement recorded in ROADMAP slice 7)."
   },
   "M7": {
    "title": "Learning debugger",

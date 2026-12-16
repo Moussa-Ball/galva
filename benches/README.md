@@ -18,6 +18,25 @@ Hardware of record for the numbers published so far: the dev machine in
 AGENTS.md §11 (Linux, GTX 1650 — though this workload is pure CPU), rustc
 pinned in `rust-toolchain.toml`, `--release` build.
 
+## `device-times.sh` — CPU vs CUDA on the fixed tiny-gpt workload (M6)
+
+```bash
+bash benches/device-times.sh
+```
+
+Measured on the dev machine of record (GTX 1650, driver 595.112.07, CUDA 12.0
+toolchain), release build, 200-step workload — the M6 crossover evidence:
+
+| device | wall (best of 2) |
+|---|---|
+| cpu | 2.14 s |
+| cuda | 1.41 s |
+
+CUDA is 1.5x faster at tiny-gpt's size after the cuBLAS handle caching fix
+(before it: 2x slower — the handle was created per contraction, ~230 us of
+heuristics against microseconds of math). The remaining runtime is dominated
+by kernel-launch count, not arithmetic; see ROADMAP M6 slice 7.
+
 ## `fib` — native vs interpreter (M5 slice 1)
 
 `fib32.gva` is the standing scalar microbenchmark: recursive fibonacci, the
