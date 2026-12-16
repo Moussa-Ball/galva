@@ -386,7 +386,7 @@ convolutions). Work proceeds in slices, parity green at every step:
    and the interleaved-axes case is the test that pins it. 19/19 engine tests
    on the GTX 1650.
 5. Coverage of the training surface measured from tiny-gpt's op census —
-   **forward done, backward in progress**. The census was re-measured on a
+   **forward and backward done on device**. The census was re-measured on a
    2-step probe rather than trusted from memory: every forward op it names is
    on device — unary math (exact members byte-exact, transcendentals on the
    hardware approximation units with measured tolerances), softmax as a fiber
@@ -396,10 +396,17 @@ convolutions). Work proceeds in slices, parity green at every step:
    composed through the bit-exact reduction. 37/37 engine tests. Deliberately
    not here: `iota`/`causal_mask` are creation ops — placement is the next
    slice's policy question, not this one's — and `conv` belongs to vision,
-   never exercised by the transformer. Remaining: the backward half — the
-   fused CPU gradient kernels (`fused_unary_backward`, the Div fast path,
-   softmax/cross-entropy backward, gather's scatter) need device variants,
-   because backward reads data directly where the forward never did.
+   never exercised by the transformer. The backward half is done too — the
+   harder half, because backward read data directly where the forward never
+   did: unary rules as generated ternary kernels in the CPU's exact arithmetic
+   order, softmax backward fiber-for-fiber, cross-entropy backward, gather's
+   scatter scanning in the CPU's exact accumulation order (bit-exact; atomics
+   refused — determinism is the law), movement backward sharing allocations,
+   the tape seeding itself on the loss's device. One placement decision
+   landed here because backward could not run without it: a rank-0 CPU scalar
+   is a pure value, not a placement — it promotes across the bus, one word,
+   documented in the dispatch. 41/41 engine tests; attention-shaped backward
+   completes end-to-end on device.
 6. Device semantics at the language level — explicit selection first
    (`--device cuda`), `device: auto`'s policy measured before it flips, SPEC
    updated in the same change.
