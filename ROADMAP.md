@@ -386,8 +386,20 @@ convolutions). Work proceeds in slices, parity green at every step:
    and the interleaved-axes case is the test that pins it. 19/19 engine tests
    on the GTX 1650.
 5. Coverage of the training surface measured from tiny-gpt's op census —
-   softmax, gather, crossEntropy, the data-movement family — backward included
-   (it rides the same ops) with device-side gradchecks.
+   **forward done, backward in progress**. The census was re-measured on a
+   2-step probe rather than trusted from memory: every forward op it names is
+   on device — unary math (exact members byte-exact, transcendentals on the
+   hardware approximation units with measured tolerances), softmax as a fiber
+   kernel in the CPU's accumulation order, gather/narrow/concat through one
+   three-block decomposition insight, split_axis sharing the allocation
+   outright, argmax with the CPU's exact tie-breaking, fused cross-entropy
+   composed through the bit-exact reduction. 37/37 engine tests. Deliberately
+   not here: `iota`/`causal_mask` are creation ops — placement is the next
+   slice's policy question, not this one's — and `conv` belongs to vision,
+   never exercised by the transformer. Remaining: the backward half — the
+   fused CPU gradient kernels (`fused_unary_backward`, the Div fast path,
+   softmax/cross-entropy backward, gather's scatter) need device variants,
+   because backward reads data directly where the forward never did.
 6. Device semantics at the language level — explicit selection first
    (`--device cuda`), `device: auto`'s policy measured before it flips, SPEC
    updated in the same change.
