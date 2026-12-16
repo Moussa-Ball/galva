@@ -158,12 +158,32 @@ pub enum Op {
     Scalar,
 }
 
+/// Where a tensor's numbers live — ADR 0017: device residency is the only
+/// design that wins. CPU tensors are plain vectors, exactly as before; CUDA
+/// tensors own a device allocation whose host access goes through exactly one
+/// transfer function, so every PCIe crossing in the engine greps to one place.
+#[derive(Debug)]
+pub enum Storage {
+    Cpu(Vec<f32>),
+    Cuda(galva_cuda::CudaBuffer),
+}
+
+impl Storage {
+    /// Byte length of the payload (f32 counts × 4).
+    pub fn bytes(&self) -> usize {
+        match self {
+            Storage::Cpu(v) => v.len() * 4,
+            Storage::Cuda(b) => b.bytes(),
+        }
+    }
+}
+
 /// A dense f32 tensor with named axes.
 #[derive(Debug)]
 pub struct Tensor {
     pub id: u64,
     pub axes: Vec<Axis>,
-    pub data: Vec<f32>,
+    pub storage: Storage,
     /// Gradient written by [`backward`] for leaf tensors. Interior mutability is
     /// contained here: it is written exactly once per backward pass.
     pub grad: RefCell<Option<Box<Tensor>>>,
@@ -183,7 +203,7 @@ impl Tensor {
         Rc::new(Tensor {
             id: next_id(),
             axes,
-            data,
+            storage: Storage::Cpu(data),
             grad: RefCell::new(None),
             node: None,
         })
@@ -221,6 +241,45 @@ impl Tensor {
         Tensor::raw(Vec::new(), vec![value])
     }
 
+    // ---- storage access (ADR 0017) ----
+
+    /// The CPU payload as a slice. Kernels call this only after dispatching on
+    /// storage: reaching it with a device-resident tensor is a dispatch bug in
+    /// the engine itself, which is what the panic names — never user input.
+    pub fn cpu(&self) -> &[f32] {
+        match &self.storage {
+            Storage::Cpu(v) => v,
+            Storage::Cuda(_) => panic!(
+                "cpu() reached with a CUDA-resident tensor — the op dispatch above                  failed to route by storage; this is an engine bug, not user input"
+            ),
+        }
+    }
+
+    /// The tensor's numbers on the host, wherever they live — **the** transfer
+    /// point of the engine. CPU tensors clone; CUDA tensors cross the bus here
+    /// and nowhere else. Printing, indexing and data export go through this.
+    pub fn host_copy(&self) -> Result<Vec<f32>> {
+        match &self.storage {
+            Storage::Cpu(v) => Ok(v.clone()),
+            Storage::Cuda(buf) => {
+                let bytes = buf.copy_to_host().map_err(|e| {
+                    TensorError(format!("reading a tensor back from the GPU failed — {e}"))
+                })?;
+                Ok(bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| f32::from_le_bytes(*c))
+                    .collect())
+            }
+        }
+    }
+
+    /// True when the tensor's numbers live on a CUDA device.
+    pub fn on_cuda(&self) -> bool {
+        matches!(self.storage, Storage::Cuda(_))
+    }
+
     /// A leaf tensor from explicit data (row-major in axis order).
     pub fn from_data(axes: Vec<Axis>, data: Vec<f32>) -> Result<Rc<Tensor>> {
         for (i, axis) in axes.iter().enumerate() {
@@ -249,11 +308,11 @@ impl Tensor {
     }
 
     pub fn len(&self) -> usize {
-        self.data.len()
+        self.cpu().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.cpu().is_empty()
     }
 
     pub fn axis(&self, name: &str) -> Option<&Axis> {
@@ -301,7 +360,7 @@ impl Tensor {
         Ok(Rc::new(Tensor {
             id: next_id(),
             axes,
-            data: self.data.clone(),
+            storage: Storage::Cpu(self.cpu().to_vec()),
             grad: RefCell::new(None),
             node: Some(Node {
                 op: Op::Rename {
@@ -349,7 +408,7 @@ impl Tensor {
         Ok(Rc::new(Tensor {
             id: next_id(),
             axes,
-            data: moved.data.clone(),
+            storage: Storage::Cpu(moved.cpu().to_vec()),
             grad: RefCell::new(None),
             node: Some(Node {
                 op: Op::Flat {
@@ -415,7 +474,7 @@ pub(crate) fn produced(
     Rc::new(Tensor {
         id: next_id(),
         axes,
-        data,
+        storage: Storage::Cpu(data),
         grad: RefCell::new(None),
         node,
     })
@@ -502,7 +561,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
         return Ok(Rc::new(Tensor {
             id: next_id(),
             axes: axes.to_vec(),
-            data: tensor.data.clone(),
+            storage: Storage::Cpu(tensor.cpu().to_vec()),
             grad: RefCell::new(None),
             node: Some(Node {
                 op: Op::Arrange {
@@ -528,7 +587,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
     let mut in_index = 0usize;
     let mut coords = vec![0usize; axes.len()];
     for flat_index in 0..out_len {
-        data[flat_index] = tensor.data[in_index];
+        data[flat_index] = tensor.cpu()[in_index];
         for pos in (0..axes.len()).rev() {
             coords[pos] += 1;
             in_index += step[pos];
@@ -553,7 +612,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
     Ok(Rc::new(Tensor {
         id: next_id(),
         axes: axes.to_vec(),
-        data,
+        storage: Storage::Cpu(data),
         grad: RefCell::new(None),
         node,
     }))
@@ -593,5 +652,66 @@ impl SmallRng {
         let u1 = self.uniform().max(1e-7);
         let u2 = self.uniform();
         (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+    }
+}
+
+// The storage abstraction is honest only if both variants are exercised.
+// CPU semantics are proven by the whole suite above; CUDA residency is proven
+// here, skipping cleanly where no device exists (AGENTS.md §6).
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_tensors_expose_their_payload_as_a_slice() {
+        let t = Tensor::from_data(vec![Axis::new("n", 2)], vec![1.0, 2.0]).unwrap();
+        assert_eq!(t.cpu(), &[1.0, 2.0]);
+        assert!(!t.on_cuda());
+        assert_eq!(t.host_copy().unwrap(), vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn cuda_storage_round_trips_through_the_one_transfer_point() {
+        if !galva_cuda::is_available() {
+            eprintln!("skipping — no CUDA device on this machine");
+            return;
+        }
+        let device = galva_cuda::CudaDevice::open(0).expect("device opens");
+        let values = vec![1.5f32, -2.5, 3.25, 42.0];
+        let bytes: Vec<u8> = values.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let buf = device.alloc(bytes.len()).expect("allocation");
+        buf.copy_from_host(&bytes).expect("copy in");
+        let t = Tensor {
+            id: next_id(),
+            axes: vec![Axis::new("n", 4)],
+            storage: Storage::Cuda(buf),
+            grad: RefCell::new(None),
+            node: None,
+        };
+        assert!(t.on_cuda());
+        assert_eq!(
+            t.host_copy().expect("the one transfer point reads back"),
+            values,
+            "CUDA-resident numbers cross the bus exactly, bit for bit"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "engine bug")]
+    fn cpu_accessor_refuses_cuda_residency_in_plain_words() {
+        if !galva_cuda::is_available() {
+            eprintln!("skipping — no CUDA device on this machine");
+            return;
+        }
+        let device = galva_cuda::CudaDevice::open(0).expect("device opens");
+        let buf = device.alloc(4).expect("allocation");
+        let t = Tensor {
+            id: next_id(),
+            axes: vec![Axis::new("n", 1)],
+            storage: Storage::Cuda(buf),
+            grad: RefCell::new(None),
+            node: None,
+        };
+        let _ = t.cpu();
     }
 }

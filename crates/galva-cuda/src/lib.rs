@@ -247,6 +247,15 @@ impl CudaDevice {
 }
 
 /// A device-memory allocation. Freed exactly once, when the last handle drops.
+///
+/// Debug shows the handle, never the contents — reading device memory is a
+/// transfer, and a formatting hook must not silently cross the bus.
+impl std::fmt::Debug for CudaBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CudaBuffer({} bytes at {:#x})", self.bytes, self.ptr)
+    }
+}
+
 pub struct CudaBuffer {
     ptr: ffi::CuDevicePtr,
     bytes: usize,

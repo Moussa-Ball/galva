@@ -9,3 +9,4 @@ repository.workspace = true
 
 [dependencies]
 rayon = "1.12.0"
+galva-cuda = { path = "../galva-cuda", version = "0.1.0" }

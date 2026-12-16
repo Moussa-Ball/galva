@@ -169,11 +169,11 @@ impl Value {
             Value::Tokenizer(tok) => format!("<tokenizer of {} pieces>", tok.pieces.len()),
             Value::Tensor(t) => {
                 // A scalar prints as the number itself — `loss` reads like a loss.
-                if t.data.len() == 1 {
-                    return format!("{:.4}", t.data[0]);
+                if t.cpu().len() == 1 {
+                    return format!("{:.4}", t.cpu()[0]);
                 }
                 let preview: Vec<String> =
-                    t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
+                    t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
                 format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
             }
         }
@@ -2427,7 +2427,7 @@ impl Interpreter {
                 let Some(Value::Tensor(ids)) = values.first() else {
                     return Err(RuntimeError::new(span, "`decode` needs an id tensor"));
                 };
-                let raw: Vec<u32> = ids.data.iter().map(|v| *v as u32).collect();
+                let raw: Vec<u32> = ids.cpu().iter().map(|v| *v as u32).collect();
                 let text = tok.decode(&raw).map_err(|e| RuntimeError::new(span, e))?;
                 Ok(Some(Value::Text(Rc::new(text))))
             }

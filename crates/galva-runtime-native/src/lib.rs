@@ -200,7 +200,7 @@ export!(galva_rt_tokenizer_encode_file(tok_handle: *const TokHandle, path_handle
 export!(galva_rt_tokenizer_decode(tok_handle: *const TokHandle, ids_handle: *const Handle) -> *mut StrHandle = {
     let tok = unsafe { read_tok(tok_handle) };
     let ids = unsafe { read(ids_handle) };
-    let raw: Vec<u32> = ids.data.iter().map(|v| *v as u32).collect();
+    let raw: Vec<u32> = ids.cpu().iter().map(|v| *v as u32).collect();
     match tok.decode(&raw) {
         Ok(text) => wrap_str(Rc::new(text)),
         Err(e) => fatal(&e),
@@ -255,7 +255,7 @@ export!(galva_rt_weights(names: *const c_char, sizes: *const c_longlong, count: 
     let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
     let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
     let base = Tensor::randn(axes.clone(), seed as u64);
-    let data: Vec<f32> = base.data.iter().map(|v| v * scale).collect();
+    let data: Vec<f32> = base.cpu().iter().map(|v| v * scale).collect();
     match Tensor::from_data(axes, data) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -322,11 +322,11 @@ binop!(galva_rt_cmp_not_eq, cmp_not_eq);
 
 export!(galva_rt_print(handle: *const Handle) -> i32 = {
     let t = unsafe { read(handle) };
-    if t.data.len() == 1 {
-        println!("{:.4}", t.data[0]);
+    if t.cpu().len() == 1 {
+        println!("{:.4}", t.cpu()[0]);
     } else {
         let preview: Vec<String> =
-            t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
+            t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
         println!("tensor({}) [{}]", t.shape_words(), preview.join(", "));
     }
     0
@@ -443,7 +443,7 @@ export!(galva_rt_grad(x: *const Handle) -> *mut Handle = {
     match borrowed.as_ref() {
         Some(g) => {
             let axes = g.axes.clone();
-            let data = g.data.clone();
+            let data = g.cpu().to_vec();
             drop(borrowed);
             match Tensor::from_data(axes, data) {
                 Ok(t) => wrap(t),
@@ -464,9 +464,9 @@ export!(galva_rt_descend(x: *const Handle, lr: c_double) -> *mut Handle = {
             Some(g) => g,
             None => fatal("`descend` — no gradient here; call `loss.backward()` first"),
         };
-        x.data
+        x.cpu()
             .iter()
-            .zip(grad.data.iter())
+            .zip(grad.cpu().iter())
             .map(|(w, g)| w - (lr as f32) * g)
             .collect()
     };
@@ -479,7 +479,7 @@ export!(galva_rt_descend(x: *const Handle, lr: c_double) -> *mut Handle = {
 export!(galva_rt_detach(x: *const Handle) -> *mut Handle = {
     let x = unsafe { read(x) };
     // A leaf copy: the value without the history — the evaluator's exact semantics.
-    match Tensor::from_data(x.axes.clone(), x.data.clone()) {
+    match Tensor::from_data(x.axes.clone(), x.cpu().to_vec()) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
     }
@@ -492,10 +492,10 @@ export!(galva_rt_zeros_like(x: *const Handle) -> *mut Handle = {
 
 export!(galva_rt_item(x: *const Handle) -> c_double = {
     let x = unsafe { read(x) };
-    if x.data.len() != 1 {
+    if x.cpu().len() != 1 {
         fatal("`.item()` needs a single number — this tensor has more");
     }
-    x.data[0] as c_double
+    x.cpu()[0] as c_double
 });
 
 // `tensor(data, axes:)` — flat row-major data plus the axes spec.
@@ -524,10 +524,10 @@ export!(galva_rt_from_data(names: *const c_char, sizes: *const c_longlong, count
 // (bit-cast in the word), 2 bool, 3 tensor, 4 text — and a nested list of
 // kind k is 10 + k, so depth-two printing recurses with kind − 10.
 fn format_tensor_inline(t: &Tensor) -> String {
-    if t.data.len() == 1 {
-        format!("{:.4}", t.data[0])
+    if t.cpu().len() == 1 {
+        format!("{:.4}", t.cpu()[0])
     } else {
-        let preview: Vec<String> = t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
+        let preview: Vec<String> = t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
         format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
     }
 }
@@ -1186,11 +1186,11 @@ export!(galva_rt_str_from_bool(v: c_longlong) -> *mut StrHandle = {
 // tensors as shape plus preview.
 export!(galva_rt_str_from_tensor(handle: *const Handle) -> *mut StrHandle = {
     let t = unsafe { read(handle) };
-    let text = if t.data.len() == 1 {
-        format!("{:.4}", t.data[0])
+    let text = if t.cpu().len() == 1 {
+        format!("{:.4}", t.cpu()[0])
     } else {
         let preview: Vec<String> =
-            t.data.iter().take(4).map(|v| format!("{v:.3}")).collect();
+            t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
         format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
     };
     wrap_str(Rc::new(text))
@@ -1394,18 +1394,18 @@ export!(galva_rt_accuracy(logits_handle: *const Handle, targets_handle: *const H
     let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner;
-    if targets.data.len() != cells {
+    if targets.cpu().len() != cells {
         fatal("targets and logits disagree on the number of examples");
     }
     let mut correct = 0usize;
-    for (cell, target) in targets.data.iter().enumerate() {
+    for (cell, target) in targets.cpu().iter().enumerate() {
         let o = cell / inner;
         let i = cell % inner;
         let base = (o * size) * inner + i;
         let mut best = 0usize;
         let mut bestv = f32::NEG_INFINITY;
         for c in 0..size {
-            let v = logits.data[base + c * inner];
+            let v = logits.cpu()[base + c * inner];
             if v > bestv {
                 bestv = v;
                 best = c;
@@ -1528,7 +1528,7 @@ export!(galva_rt_detokenize(ids_handle: *const Handle, path_handle: *const StrHa
     vocab.dedup();
     let ids = unsafe { read(ids_handle) };
     let mut out = String::new();
-    for raw in ids.data.iter() {
+    for raw in ids.cpu().iter() {
         let idx = *raw as usize;
         if idx < vocab.len() {
             out.push(vocab[idx]);

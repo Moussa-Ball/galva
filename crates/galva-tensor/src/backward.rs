@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ops::*;
-use crate::{Axis, Op, Result, Tensor, arrange, err};
+use crate::{Axis, Op, Result, Storage, Tensor, arrange, err};
 
 /// Compute the gradients of `loss` (a scalar) with respect to every leaf tensor
 /// it was built from. Gradients land in each leaf's `grad` cell.
@@ -89,7 +89,7 @@ impl Tensor {
         Tensor {
             id: self.id,
             axes: self.axes.clone(),
-            data: self.data.clone(),
+            storage: Storage::Cpu(self.cpu().to_vec()),
             grad: std::cell::RefCell::new(None),
             node: None,
         }
@@ -111,9 +111,9 @@ fn fused_unary_backward(
     // coordinates in all three tensors — no index arithmetic at all.
     debug_assert_eq!(input.axes, output.axes);
     debug_assert_eq!(output.axes, grad_out.axes);
-    let mut data = Vec::with_capacity(input.data.len());
-    for i in 0..input.data.len() {
-        data.push(f(input.data[i], output.data[i], grad_out.data[i]));
+    let mut data = Vec::with_capacity(input.cpu().len());
+    for i in 0..input.cpu().len() {
+        data.push(f(input.cpu()[i], output.cpu()[i], grad_out.cpu()[i]));
     }
     Tensor::from_data(input.axes.clone(), data)
 }
@@ -152,10 +152,10 @@ fn backward_node(
             // bit-for-bit identical: ga = g / b; t1 = b*b; t2 = g*a; gb = -(t2/t1).
             if inputs[0].axes == inputs[1].axes && inputs[0].axes == grad_out.axes {
                 let (a, b) = (&inputs[0], &inputs[1]);
-                let mut ga_data = Vec::with_capacity(a.data.len());
-                let mut gb_data = Vec::with_capacity(a.data.len());
-                for i in 0..a.data.len() {
-                    let (av, bv, g) = (a.data[i], b.data[i], grad_out.data[i]);
+                let mut ga_data = Vec::with_capacity(a.cpu().len());
+                let mut gb_data = Vec::with_capacity(a.cpu().len());
+                for i in 0..a.cpu().len() {
+                    let (av, bv, g) = (a.cpu()[i], b.cpu()[i], grad_out.cpu()[i]);
                     ga_data.push(g / bv);
                     let t1 = bv * bv;
                     let t2 = g * av;
@@ -257,9 +257,9 @@ fn backward_node(
             )?)])
         }
         Op::Relu => {
-            let mut data = vec![0.0f32; inputs[0].data.len()];
-            for (i, &v) in inputs[0].data.iter().enumerate() {
-                data[i] = if v > 0.0 { grad_out.data[i] } else { 0.0 };
+            let mut data = vec![0.0f32; inputs[0].cpu().len()];
+            for (i, &v) in inputs[0].cpu().iter().enumerate() {
+                data[i] = if v > 0.0 { grad_out.cpu()[i] } else { 0.0 };
             }
             Ok(vec![Some(Tensor::from_data(inputs[0].axes.clone(), data)?)])
         }
@@ -301,17 +301,17 @@ fn backward_node(
             let size = y.axes[pos].size;
             let inner: usize = y.axes[pos + 1..].iter().map(|a| a.size).product();
             let outer: usize = y.axes[..pos].iter().map(|a| a.size).product();
-            let mut data = vec![0.0f32; y.data.len()];
+            let mut data = vec![0.0f32; y.cpu().len()];
             for o in 0..outer {
                 for i in 0..inner {
                     let base = o * size * inner + i;
                     let mut dot = 0.0f32;
                     for k in 0..size {
-                        dot += grad_out.data[base + k * inner] * y.data[base + k * inner];
+                        dot += grad_out.cpu()[base + k * inner] * y.cpu()[base + k * inner];
                     }
                     for k in 0..size {
                         let idx = base + k * inner;
-                        data[idx] = y.data[idx] * (grad_out.data[idx] - dot);
+                        data[idx] = y.cpu()[idx] * (grad_out.cpu()[idx] - dot);
                     }
                 }
             }
@@ -334,11 +334,11 @@ fn backward_node(
             let mut data = vec![0.0f32; input.len()];
             for o in 0..outer {
                 for j in 0..idx_count {
-                    let idx = indices.data[j] as usize;
+                    let idx = indices.cpu()[j] as usize;
                     let dst = (o * size + idx) * inner;
                     let src = (o * idx_count + j) * inner;
                     for i in 0..inner {
-                        data[dst + i] += grad_out.data[src + i];
+                        data[dst + i] += grad_out.cpu()[src + i];
                     }
                 }
             }
@@ -359,12 +359,12 @@ fn backward_node(
             let size = input.axes[pos].size;
             let inner: usize = input.axes[pos + 1..].iter().map(|a| a.size).product();
             let outer: usize = input.axes[..pos].iter().map(|a| a.size).product();
-            let mut data = vec![0.0f32; input.data.len()];
+            let mut data = vec![0.0f32; input.cpu().len()];
             for o in 0..outer {
                 let dst = o * size * inner + start * inner;
                 let src = o * len * inner;
                 data[dst..dst + len * inner]
-                    .copy_from_slice(&grad_out.data[src..src + len * inner]);
+                    .copy_from_slice(&grad_out.cpu()[src..src + len * inner]);
             }
             let leaf = Tensor::from_data(input.axes.clone(), data)?;
             Ok(vec![Some(leaf)])
@@ -415,8 +415,8 @@ fn backward_node(
             let win_sizes: Vec<usize> = slide.iter().map(|(wi, _)| w.axes[*wi].size).collect();
             let n_win: usize = win_sizes.iter().product();
 
-            let mut gx = vec![0.0f32; x.data.len()];
-            let mut gw = vec![0.0f32; w.data.len()];
+            let mut gx = vec![0.0f32; x.cpu().len()];
+            let mut gw = vec![0.0f32; w.cpu().len()];
 
             for b in 0..n_batch {
                 let mut b_pos = vec![0usize; batch_axis_count];
@@ -453,7 +453,7 @@ fn backward_node(
                             spos[i] = rem % out_sizes[i];
                             rem /= out_sizes[i];
                         }
-                        let g = grad_out.data[go_out_offset + sp];
+                        let g = grad_out.cpu()[go_out_offset + sp];
                         if g == 0.0 {
                             continue;
                         }
@@ -478,8 +478,8 @@ fn backward_node(
                                     w_off += ki * w_strides[slide[i].0];
                                 }
                                 if inside {
-                                    gx[x_off] += g * w.data[w_off];
-                                    gw[w_off] += g * x.data[x_off];
+                                    gx[x_off] += g * w.cpu()[w_off];
+                                    gw[w_off] += g * x.cpu()[x_off];
                                 }
                             }
                         }
@@ -497,8 +497,8 @@ fn backward_node(
             let right = grad_out.axes[grad_out.axis_index(over).unwrap()].size - left;
             let grad_x = crate::ops::narrow(grad_out, over, 0, *left)?;
             let grad_y = crate::ops::narrow(grad_out, over, *left, right)?;
-            let leaf_x = Tensor::from_data(inputs[0].axes.clone(), grad_x.data.clone())?;
-            let leaf_y = Tensor::from_data(inputs[1].axes.clone(), grad_y.data.clone())?;
+            let leaf_x = Tensor::from_data(inputs[0].axes.clone(), grad_x.cpu().to_vec())?;
+            let leaf_y = Tensor::from_data(inputs[1].axes.clone(), grad_y.cpu().to_vec())?;
             Ok(vec![Some(leaf_x), Some(leaf_y)])
         }
         Op::Scalar => Ok(vec![None]),
@@ -660,16 +660,16 @@ fn backward_cross_entropy(
     let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner;
-    let mut data = probs.data.clone();
+    let mut data = probs.cpu().to_vec();
     for cell in 0..cells {
         let o = cell / inner;
         let i = cell % inner;
-        let target = targets.data[cell] as usize;
+        let target = targets.cpu()[cell] as usize;
         let base = o * size * inner + i;
         data[base + target * inner] -= 1.0;
     }
     // Mean reduction divides by the number of cells; scale by the loss gradient.
-    let scale = grad_out.data[0] / cells as f32;
+    let scale = grad_out.cpu()[0] / cells as f32;
     for v in &mut data {
         *v *= scale;
     }
@@ -702,7 +702,7 @@ fn backward_movement(
                     axes[pos].name = to.clone();
                 }
             }
-            let relabeled = Tensor::from_data(axes, grad_out.data.clone())?;
+            let relabeled = Tensor::from_data(axes, grad_out.cpu().to_vec())?;
             arrange_shapeless(&relabeled, &input.axes).map(|g| vec![Some(g)])
         }
         Op::Arrange { .. } => arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)]),
@@ -710,7 +710,7 @@ fn backward_movement(
             // Forward keeps the data exactly where it is — only axis meaning
             // changes — so backward is the same relabeling in reverse.
             let _ = output;
-            Tensor::from_data(input.axes.clone(), grad_out.data.clone()).map(|g| vec![Some(g)])
+            Tensor::from_data(input.axes.clone(), grad_out.cpu().to_vec()).map(|g| vec![Some(g)])
         }
         _ => unreachable!(),
     }

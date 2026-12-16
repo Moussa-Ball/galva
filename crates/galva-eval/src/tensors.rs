@@ -96,7 +96,7 @@ impl Interpreter {
                         let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
                         let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
                         let base = Tensor::randn(axes.clone(), seed);
-                        let data: Vec<f32> = base.data.iter().map(|v| v * scale).collect();
+                        let data: Vec<f32> = base.cpu().iter().map(|v| v * scale).collect();
                         Tensor::from_data(axes, data).map_err(|e| RuntimeError::new(span, e.0))?
                     }
                     _ => {
@@ -407,7 +407,7 @@ impl Interpreter {
                 let mut data = Vec::with_capacity(batches * n * inner);
                 for b in 0..batches {
                     let start = b * n * inner;
-                    data.extend_from_slice(&tensor.data[start..start + n * inner]);
+                    data.extend_from_slice(&tensor.cpu()[start..start + n * inner]);
                 }
                 let mut axes = vec![Axis::new("batch", batches), Axis::new(lead.name.clone(), n)];
                 axes.extend(tensor.axes[1..].iter().cloned());
@@ -443,10 +443,10 @@ impl Interpreter {
                     order.swap(i, j);
                 }
                 let inner: usize = tensor.axes[1..].iter().map(|a| a.size).product();
-                let mut data = vec![0.0f32; tensor.data.len()];
+                let mut data = vec![0.0f32; tensor.cpu().len()];
                 for (dst, src) in order.iter().enumerate() {
                     data[dst * inner..(dst + 1) * inner]
-                        .copy_from_slice(&tensor.data[src * inner..(src + 1) * inner]);
+                        .copy_from_slice(&tensor.cpu()[src * inner..(src + 1) * inner]);
                 }
                 let out = Tensor::from_data(tensor.axes.clone(), data)
                     .map_err(|e| RuntimeError::new(span, e.0))?;
@@ -480,9 +480,9 @@ impl Interpreter {
                         ));
                     }
                     tensor
-                        .data
+                        .cpu()
                         .iter()
-                        .zip(grad.data.iter())
+                        .zip(grad.cpu().iter())
                         .map(|(w, g)| w - lr * g)
                         .collect()
                 };
@@ -510,12 +510,12 @@ impl Interpreter {
                         ),
                     ));
                 }
-                Ok(Some(Value::Float(tensor.data[0] as f64)))
+                Ok(Some(Value::Float(tensor.cpu()[0] as f64)))
             }
             "detach" => {
                 // A leaf copy: the value without the history. Optimizer updates
                 // must detach, or the graph would grow through every step.
-                let leaf = Tensor::from_data(tensor.axes.clone(), tensor.data.clone())
+                let leaf = Tensor::from_data(tensor.axes.clone(), tensor.cpu().to_vec())
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(leaf)))
             }
@@ -580,7 +580,7 @@ impl Interpreter {
                             "no gradient here yet — call `loss.backward()` first",
                         )
                     })?;
-                    Tensor::from_data(grad.axes.clone(), grad.data.clone())
+                    Tensor::from_data(grad.axes.clone(), grad.cpu().to_vec())
                         .map_err(|e| RuntimeError::new(span, e.0))?
                 };
                 Ok(Some(Value::Tensor(copy)))
@@ -919,13 +919,13 @@ impl Interpreter {
                     let mut best = 0usize;
                     let mut bestv = f32::NEG_INFINITY;
                     for c in 0..size {
-                        let v = logits.data[base + c * inner];
+                        let v = logits.cpu()[base + c * inner];
                         if v > bestv {
                             bestv = v;
                             best = c;
                         }
                     }
-                    if targets.data[cell] as usize == best {
+                    if targets.cpu()[cell] as usize == best {
                         correct += 1;
                     }
                 }
@@ -983,7 +983,7 @@ impl Interpreter {
                 };
                 let chars = vocab_of(path, span)?;
                 let mut out = String::new();
-                for raw in ids.data.iter() {
+                for raw in ids.cpu().iter() {
                     let idx = *raw as usize;
                     if idx < chars.len() {
                         out.push(chars[idx]);

@@ -62,20 +62,20 @@ fn binary(
     // coordinates on both sides, so no index arithmetic at all.
     if a.axes == b.axes {
         let data: Vec<f32> = a
-            .data
+            .cpu()
             .iter()
-            .zip(b.data.iter())
+            .zip(b.cpu().iter())
             .map(|(x, y)| f(*x, *y))
             .collect();
         return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
     }
     // Fast path — a plain scalar on either side.
     if b.len() == 1 {
-        let data: Vec<f32> = a.data.iter().map(|x| f(*x, b.data[0])).collect();
+        let data: Vec<f32> = a.cpu().iter().map(|x| f(*x, b.cpu()[0])).collect();
         return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
     }
     if a.len() == 1 {
-        let data: Vec<f32> = b.data.iter().map(|y| f(a.data[0], *y)).collect();
+        let data: Vec<f32> = b.cpu().iter().map(|y| f(a.cpu()[0], *y)).collect();
         return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
     }
 
@@ -104,7 +104,7 @@ fn binary(
     let (mut ai, mut bi) = (0usize, 0usize);
     let mut coords = vec![0usize; rank];
     for flat in 0..len {
-        data[flat] = f(a.data[ai], b.data[bi]);
+        data[flat] = f(a.cpu()[ai], b.cpu()[bi]);
         // Increment coordinates, last axis fastest (row-major). A wrapped
         // axis returns to zero, so its accumulated stride contribution is
         // subtracted back — no division, no modulo, no lookups.
@@ -176,7 +176,7 @@ pub fn div(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
 
 fn unary(x: &Rc<Tensor>, op: Op, f: impl Fn(f32) -> f32) -> Result<Rc<Tensor>> {
     let _t = crate::census::time_op("t_unary", 0);
-    let data = x.data.iter().map(|&v| f(v)).collect();
+    let data = x.cpu().iter().map(|&v| f(v)).collect();
     Ok(produced(op, vec![x.clone()], x.axes.clone(), data))
 }
 
@@ -266,7 +266,7 @@ fn reduce(x: &Rc<Tensor>, over: &[String], divide_by_count: bool, op: Op) -> Res
     }
     let mut out_index = 0usize;
     let mut coords = vec![0usize; x.axes.len()];
-    for &value in &x.data {
+    for &value in x.cpu() {
         data[out_index] += value;
         for pos in (0..x.axes.len()).rev() {
             coords[pos] += 1;
@@ -442,8 +442,8 @@ fn contract_general(
         && rows >= 2
         && (rows * k * n) >= parallel_matmul_cutoff();
     matmul_rows(
-        &a_flat.data,
-        &b_flat.data,
+        a_flat.cpu(),
+        b_flat.cpu(),
         &mut canon_data,
         bn,
         m,
@@ -483,7 +483,7 @@ fn contract_general(
         },
         vec![a.clone(), b.clone()],
         out_axes.to_vec(),
-        ordered.data.clone(),
+        ordered.cpu().to_vec(),
     ))
 }
 
@@ -500,7 +500,7 @@ pub fn softmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
     let strides = x.strides();
     let stride = strides[pos];
     let size = axis.size;
-    let mut data = vec![0.0f32; x.data.len()];
+    let mut data = vec![0.0f32; x.cpu().len()];
     // For each fiber along the axis: subtract the max, exponentiate, normalize.
     let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
     let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
@@ -509,11 +509,11 @@ pub fn softmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
             let base = o * size * inner + i;
             let mut max = f32::NEG_INFINITY;
             for k in 0..size {
-                max = max.max(x.data[base + k * inner]);
+                max = max.max(x.cpu()[base + k * inner]);
             }
             let mut total = 0.0f32;
             for k in 0..size {
-                let e = (x.data[base + k * inner] - max).exp();
+                let e = (x.cpu()[base + k * inner] - max).exp();
                 data[base + k * inner] = e;
                 total += e;
             }
@@ -572,7 +572,7 @@ pub fn cross_entropy(
     let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner;
     for cell in 0..cells {
-        let target = targets.data[cell] as usize;
+        let target = targets.cpu()[cell] as usize;
         if target >= size {
             return err(format!(
                 "target class {target} does not exist — the `{classes}` axis has {size} classes"
@@ -586,14 +586,14 @@ pub fn cross_entropy(
         let base = o * size * inner + i;
         let mut max = f32::NEG_INFINITY;
         for k in 0..size {
-            max = max.max(logits.data[base + k * inner]);
+            max = max.max(logits.cpu()[base + k * inner]);
         }
         let mut sum_exp = 0.0f32;
         for k in 0..size {
-            sum_exp += (logits.data[base + k * inner] - max).exp();
+            sum_exp += (logits.cpu()[base + k * inner] - max).exp();
         }
-        let target = targets.data[cell] as usize;
-        loss += -(logits.data[base + target * inner] - max) + sum_exp.ln();
+        let target = targets.cpu()[cell] as usize;
+        loss += -(logits.cpu()[base + target * inner] - max) + sum_exp.ln();
     }
     let mean = loss / cells as f32;
     Ok(produced(
@@ -627,7 +627,7 @@ pub fn narrow(x: &Rc<Tensor>, over: &str, start: usize, len: usize) -> Result<Rc
     let mut data = Vec::with_capacity(outer * len * inner);
     for o in 0..outer {
         let base = o * size * inner + start * inner;
-        data.extend_from_slice(&x.data[base..base + len * inner]);
+        data.extend_from_slice(&x.cpu()[base..base + len * inner]);
     }
     let mut axes = x.axes.clone();
     axes[pos] = Axis::new(over, len);
@@ -658,7 +658,7 @@ pub fn gather(x: &Rc<Tensor>, indices: &Rc<Tensor>, over: &str) -> Result<Rc<Ten
     let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
     let idx_count = indices.len();
-    for (j, raw) in indices.data.iter().enumerate() {
+    for (j, raw) in indices.cpu().iter().enumerate() {
         let idx = *raw;
         if idx < 0.0 || idx as usize >= size || idx.fract() != 0.0 {
             return err(format!(
@@ -670,9 +670,9 @@ pub fn gather(x: &Rc<Tensor>, indices: &Rc<Tensor>, over: &str) -> Result<Rc<Ten
     let mut data = Vec::with_capacity(outer * idx_count * inner);
     for o in 0..outer {
         for j in 0..idx_count {
-            let idx = indices.data[j] as usize;
+            let idx = indices.cpu()[j] as usize;
             let base = (o * size + idx) * inner;
-            data.extend_from_slice(&x.data[base..base + inner]);
+            data.extend_from_slice(&x.cpu()[base..base + inner]);
         }
     }
     let mut axes: Vec<Axis> = x.axes[..pos].to_vec();
@@ -720,7 +720,7 @@ pub fn split_axis(x: &Rc<Tensor>, axis: &str, into: Vec<Axis>) -> Result<Rc<Tens
         },
         vec![x.clone()],
         axes,
-        x.data.clone(),
+        x.cpu().to_vec(),
     ))
 }
 
@@ -745,7 +745,7 @@ pub fn argmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
         let mut best = 0usize;
         let mut bestv = f32::NEG_INFINITY;
         for c in 0..size {
-            let v = x.data[base + c * inner];
+            let v = x.cpu()[base + c * inner];
             if v > bestv {
                 bestv = v;
                 best = c;
@@ -1057,7 +1057,7 @@ pub fn conv(
                             w_off += ki * w_strides[slide[i].0];
                         }
                         if inside {
-                            acc += x.data[x_off] * w.data[w_off];
+                            acc += x.cpu()[x_off] * w.cpu()[w_off];
                         }
                     }
                 }
@@ -1125,8 +1125,8 @@ pub fn concat(x: &Rc<Tensor>, y: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> 
     out_axes[xo] = Axis::new(over, xs + ys);
     let mut data = Vec::with_capacity(outer * (xs + ys) * inner);
     for o in 0..outer {
-        data.extend_from_slice(&x.data[o * xs * inner..(o + 1) * xs * inner]);
-        data.extend_from_slice(&y.data[o * ys * inner..(o + 1) * ys * inner]);
+        data.extend_from_slice(&x.cpu()[o * xs * inner..(o + 1) * xs * inner]);
+        data.extend_from_slice(&y.cpu()[o * ys * inner..(o + 1) * ys * inner]);
     }
     Ok(produced(
         Op::Concat {

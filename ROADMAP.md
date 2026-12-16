@@ -353,9 +353,14 @@ convolutions). Work proceeds in slices, parity green at every step:
    1-D with by-value marshalling. The proof kernel fills 1000 floats on the
    GTX 1650 byte-exact; invalid PTX is rejected with the driver's own words;
    6/6 tests, GPU-skip clean, zero `unsafe` outside the FFI module.
-2. The storage refactor — `Tensor.data` becomes a `Cpu`/`Cuda` enum, ~100
-   access sites migrated, CPU behavior byte-identical (the full parity suite
-   is the acceptance test).
+2. The storage refactor — **done**: `Tensor.storage` is the `Cpu`/`Cuda` enum
+   of ADR 0017, ~100 access sites migrated compiler-driven, the one transfer
+   point (`host_copy`) in place and unit-tested on real hardware — CUDA-resident
+   numbers round-trip bit-exact, and the CPU accessor refuses device residency
+   with a message naming the engine bug. Acceptance exactly as written: 97/97
+   parity byte-identical, zero kernel change. (The run surfaced the documented
+   §10 trap again — a stale runtime-native archive linked old symbols; archives
+   rebuilt in both profiles, full examples suite re-verified.)
 3. Elementwise ops on device-resident tensors, host transfers through exactly
    one greppable function.
 4. cuBLAS contraction and PTX reductions — the census's dominant costs.

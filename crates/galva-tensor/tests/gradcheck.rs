@@ -16,7 +16,7 @@ fn axes(pairs: &[(&str, usize)]) -> Vec<Axis> {
 
 fn randt(pairs: &[(&str, usize)], seed: u64) -> Rc<Tensor> {
     // tame positive-ish values: stable for finite differences and valid for log
-    let mut data = Tensor::randn(axes(pairs), seed).data.clone();
+    let mut data = Tensor::randn(axes(pairs), seed).cpu().to_vec();
     for v in &mut data {
         *v = v.abs() * 0.5 + 0.75;
     }
@@ -39,15 +39,15 @@ fn check(inputs: &[Rc<Tensor>], graph: impl Fn(&[Rc<Tensor>]) -> Rc<Tensor>, lab
             .borrow()
             .as_ref()
             .expect("grad written")
-            .data
-            .clone();
-        for i in 0..input.data.len() {
+            .cpu()
+            .to_vec();
+        for i in 0..input.cpu().len() {
             let mut plus = inputs.to_vec();
             let mut minus = inputs.to_vec();
             plus[slot] = perturbed(input, i, EPS);
             minus[slot] = perturbed(input, i, -EPS);
-            let lp = graph(&plus).data[0];
-            let lm = graph(&minus).data[0];
+            let lp = graph(&plus).cpu()[0];
+            let lm = graph(&minus).cpu()[0];
             let numerical = (lp - lm) / (2.0 * EPS);
             let a = analytical[i];
             let diff = (a - numerical).abs();
@@ -60,7 +60,7 @@ fn check(inputs: &[Rc<Tensor>], graph: impl Fn(&[Rc<Tensor>]) -> Rc<Tensor>, lab
 }
 
 fn perturbed(x: &Rc<Tensor>, index: usize, amount: f32) -> Rc<Tensor> {
-    let mut data = x.data.clone();
+    let mut data = x.cpu().to_vec();
     data[index] += amount;
     Tensor::from_data(x.axes.clone(), data).unwrap()
 }
@@ -194,10 +194,10 @@ fn check_cross_entropy() {
     let graph = |l: &Rc<Tensor>| cross_entropy(l, &targets, "classes").unwrap();
     let loss = graph(&logits);
     backward(&loss).unwrap();
-    let analytical = logits.grad.borrow().as_ref().unwrap().data.clone();
-    for i in 0..logits.data.len() {
-        let lp = graph(&perturbed(&logits, i, EPS)).data[0];
-        let lm = graph(&perturbed(&logits, i, -EPS)).data[0];
+    let analytical = logits.grad.borrow().as_ref().unwrap().cpu().to_vec();
+    for i in 0..logits.cpu().len() {
+        let lp = graph(&perturbed(&logits, i, EPS)).cpu()[0];
+        let lm = graph(&perturbed(&logits, i, -EPS)).cpu()[0];
         let numerical = (lp - lm) / (2.0 * EPS);
         assert!(
             (analytical[i] - numerical).abs() < TOL,
@@ -253,21 +253,21 @@ fn check_full_mlp_step() {
     let loss = graph(&[w1.clone(), w2.clone()]);
     backward(&loss).unwrap();
 
-    for i in 0..w1.data.len() {
-        let plus = graph(&[perturbed(&w1, i, EPS), w2.clone()]).data[0];
-        let minus = graph(&[perturbed(&w1, i, -EPS), w2.clone()]).data[0];
+    for i in 0..w1.cpu().len() {
+        let plus = graph(&[perturbed(&w1, i, EPS), w2.clone()]).cpu()[0];
+        let minus = graph(&[perturbed(&w1, i, -EPS), w2.clone()]).cpu()[0];
         let numerical = (plus - minus) / (2.0 * EPS);
-        let analytical = w1.grad.borrow().as_ref().unwrap().data[i];
+        let analytical = w1.grad.borrow().as_ref().unwrap().cpu()[i];
         assert!(
             (analytical - numerical).abs() < TOL,
             "w1[{i}]: {analytical} vs {numerical}"
         );
     }
-    for i in 0..w2.data.len() {
-        let plus = graph(&[w1.clone(), perturbed(&w2, i, EPS)]).data[0];
-        let minus = graph(&[w1.clone(), perturbed(&w2, i, -EPS)]).data[0];
+    for i in 0..w2.cpu().len() {
+        let plus = graph(&[w1.clone(), perturbed(&w2, i, EPS)]).cpu()[0];
+        let minus = graph(&[w1.clone(), perturbed(&w2, i, -EPS)]).cpu()[0];
         let numerical = (plus - minus) / (2.0 * EPS);
-        let analytical = w2.grad.borrow().as_ref().unwrap().data[i];
+        let analytical = w2.grad.borrow().as_ref().unwrap().cpu()[i];
         assert!(
             (analytical - numerical).abs() < TOL,
             "w2[{i}]: {analytical} vs {numerical}"
@@ -312,7 +312,7 @@ fn check_gather_backward() {
             let prod = mul(&g, &weights).unwrap();
             sum(&prod, &["batch".into(), "tokens".into(), "dim".into()])
                 .unwrap()
-                .data[0]
+                .cpu()[0]
         };
         let numerical = (loss_of(plus) - loss_of(minus)) / (2.0 * eps);
 
@@ -326,7 +326,7 @@ fn check_gather_backward() {
         let prod = mul(&g, &weights).unwrap();
         let loss = sum(&prod, &["batch".into(), "tokens".into(), "dim".into()]).unwrap();
         backward(&loss).unwrap();
-        let analytical = table.grad.borrow().as_ref().unwrap().data[flat];
+        let analytical = table.grad.borrow().as_ref().unwrap().cpu()[flat];
         assert!(
             (analytical - numerical).abs() < 1e-2,
             "gather grad at {flat}: analytical {analytical} vs numerical {numerical}"
@@ -357,7 +357,7 @@ fn check_split_backward() {
             let prod = mul(&s, &w).unwrap();
             sum(&prod, &["tokens".into(), "heads".into(), "headDim".into()])
                 .unwrap()
-                .data[0]
+                .cpu()[0]
         };
         let mut plus = data.clone();
         plus[flat] += eps;
@@ -384,7 +384,7 @@ fn check_split_backward() {
         let prod = mul(&s, &w).unwrap();
         let loss = sum(&prod, &["tokens".into(), "heads".into(), "headDim".into()]).unwrap();
         backward(&loss).unwrap();
-        let analytical = x.grad.borrow().as_ref().unwrap().data[flat];
+        let analytical = x.grad.borrow().as_ref().unwrap().cpu()[flat];
         assert!(
             (analytical - numerical).abs() < 1e-2,
             "split grad at {flat}: analytical {analytical} vs numerical {numerical}"
@@ -452,7 +452,7 @@ fn check_attention_composite_backward() {
         plus[flat] += eps;
         let mut minus = x_data.clone();
         minus[flat] -= eps;
-        let numerical = (build(plus).data[0] - build(minus).data[0]) / (2.0 * eps);
+        let numerical = (build(plus).cpu()[0] - build(minus).cpu()[0]) / (2.0 * eps);
 
         let x = T::from_data(
             vec![Axis::new("tokens", tokens), Axis::new("dimIn", dim)],
@@ -487,7 +487,7 @@ fn check_attention_composite_backward() {
             sum(&prod, &["tokens".into(), "heads".into(), "headDim".into()]).unwrap()
         };
         backward(&loss).unwrap();
-        let analytical = x.grad.borrow().as_ref().unwrap().data[flat];
+        let analytical = x.grad.borrow().as_ref().unwrap().cpu()[flat];
         assert!(
             (analytical - numerical).abs() < 2e-2,
             "attention composite grad at {flat}: analytical {analytical} vs numerical {numerical}"

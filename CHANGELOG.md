@@ -49,6 +49,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   native radio group already carries the right semantics).
 - `robots.txt` and a sitemap now exist — both were required by §8 and missing.
 
+### Changed — tensors are device-resident by design (M6, slice 2)
+
+- `Tensor.data: Vec<f32>` — public, read directly at a hundred sites — is now
+  `Tensor.storage`, the `Cpu`/`Cuda` enum of ADR 0017. Every access migrated
+  compiler-driven; kernels take slices after dispatching on storage; and host
+  access to device memory crosses the bus through exactly one function
+  (`host_copy`), so every PCIe transfer in the engine greps to one place.
+  Numbers are immutable after construction in either residence — the survey
+  that confirmed zero direct mutation is what made the enum a pure refactor.
+- The acceptance test ran as written: 97/97 oracle-parity programs byte-identical,
+  no kernel touched. The enum is exercised, not decorative: CUDA-resident tensors
+  round-trip bit-exact on the GTX 1650, and reaching the CPU accessor with device
+  residency panics naming the engine bug — the internal-invariant exception of §5,
+  never user input.
+
 ### Added — M6 opens: the CUDA runtime stands up on real hardware (M6, slice 1)
 
 - New leaf crate `galva-cuda` (ADR 0017): the CUDA driver API and cuBLAS load
