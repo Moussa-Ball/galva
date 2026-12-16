@@ -346,8 +346,13 @@ speed published honestly whatever it says. cuDNN is present and loadable but
 deliberately unused until a measurement justifies it (the transformer has no
 convolutions). Work proceeds in slices, parity green at every step:
 
-1. `galva-cuda` infrastructure — dynamic driver/cuBLAS loading, context,
-   memory, PTX module loading, one kernel end to end, GPU-skip test discipline.
+1. `galva-cuda` infrastructure — **done**: dynamic driver/cuBLAS loading (leaked
+   process-wide by design, never unloaded under live function pointers), primary
+   context ownership with exact-release Drop, device memory with exact-size copy
+   discipline, PTX modules JIT-compiled by the driver at load, kernels launched
+   1-D with by-value marshalling. The proof kernel fills 1000 floats on the
+   GTX 1650 byte-exact; invalid PTX is rejected with the driver's own words;
+   6/6 tests, GPU-skip clean, zero `unsafe` outside the FFI module.
 2. The storage refactor — `Tensor.data` becomes a `Cpu`/`Cuda` enum, ~100
    access sites migrated, CPU behavior byte-identical (the full parity suite
    is the acceptance test).

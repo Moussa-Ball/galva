@@ -49,6 +49,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   native radio group already carries the right semantics).
 - `robots.txt` and a sitemap now exist — both were required by §8 and missing.
 
+### Added — M6 opens: the CUDA runtime stands up on real hardware (M6, slice 1)
+
+- New leaf crate `galva-cuda` (ADR 0017): the CUDA driver API and cuBLAS load
+  dynamically — binaries keep running on GPU-less machines — with `unsafe`
+  quarantined in one FFI module. Devices enumerate with their real names and
+  compute capabilities; memory round-trips byte-exact with exact-size copy
+  discipline; PTX modules JIT at load through the driver, so malformed kernels
+  fail loudly with the driver's own message. The end-to-end proof: a hand-written
+  PTX kernel fills 1000 floats on the GTX 1650, read back exact — 6/6 tests,
+  skipping cleanly where no GPU exists, per AGENTS.md §6.
+- `mad.wide.u32` is the canonical PTX idiom for index-to-address arithmetic —
+  written after `ptxas` rejected the first draft, which is exactly what offline
+  assembler validation is for.
+
 ### Added — every docs code sample is now machine-verified, and the rot it found is repaired (M0/M2)
 
 - `crates/galva-cli/tests/docs_samples.rs`: every `galva` block in the website

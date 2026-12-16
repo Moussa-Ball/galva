@@ -1,0 +1,455 @@
+//! CUDA runtime plumbing for Galva — ADR 0017.
+//!
+//! One crate, three jobs: find and own a device, own device memory, load and
+//! launch PTX kernels. Everything is loaded dynamically (`libcuda.so.1`,
+//! `libcublas.so.12`) so Galva binaries run unchanged on GPU-less machines —
+//! every constructor here is a typed error, never a panic, and tests skip
+//! cleanly when no device exists (AGENTS.md §6).
+//!
+//! The tensor engine is single-threaded (`Rc` throughout); CUDA context
+//! affinity is therefore a non-issue by construction — every call happens on
+//! the thread that owns the context. If the engine ever goes multi-threaded,
+//! context management is revisited here, in one place.
+
+// Index arithmetic is not a thing here, but pointer discipline is: keep lints strict.
+#![forbid(unsafe_op_in_unsafe_fn)]
+
+pub mod ffi;
+pub mod kernels;
+
+use std::ffi::c_void;
+use std::fmt;
+use std::rc::Rc;
+
+/// Every CUDA failure as a typed error — the interpreter renders these as
+/// diagnostics; nothing here ever panics on a system condition.
+#[derive(Debug, Clone)]
+pub struct CudaError {
+    /// The driver error string when the driver provided one, or a static explanation.
+    pub message: String,
+    /// The operation that failed ("cuMemAlloc", "loading libcublas.so.12", …).
+    pub what: &'static str,
+}
+
+impl CudaError {
+    pub(crate) fn no_driver() -> Self {
+        CudaError {
+            message: "no CUDA driver — libcuda.so.1 is missing or has no usable device".into(),
+            what: "loading libcuda.so.1",
+        }
+    }
+    pub(crate) fn missing_symbol(name: &'static str) -> Self {
+        CudaError {
+            message: format!("CUDA driver without {name} — driver too old for the CUDA 12 ABI"),
+            what: "resolving driver symbols",
+        }
+    }
+    pub(crate) fn missing_library(name: &'static str) -> Self {
+        CudaError {
+            message: format!("{name} not found or missing symbols"),
+            what: "loading a CUDA library",
+        }
+    }
+    pub(crate) fn from_code(fns: &ffi::DriverFns, code: ffi::CuResult, what: &'static str) -> Self {
+        // SAFETY: cuGetErrorString writes a valid pointer on success; the string is
+        // owned by the driver and lives as long as the process.
+        let message = unsafe {
+            let mut out: *const std::ffi::c_char = std::ptr::null();
+            if (fns.cuGetErrorString)(code, &mut out) == 0 && !out.is_null() {
+                std::ffi::CStr::from_ptr(out).to_string_lossy().into_owned()
+            } else {
+                format!("CUDA error {code}")
+            }
+        };
+        CudaError { message, what }
+    }
+}
+
+impl fmt::Display for CudaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} — {}", self.what, self.message)
+    }
+}
+
+impl std::error::Error for CudaError {}
+
+pub(crate) type Result<T> = std::result::Result<T, CudaError>;
+
+/// True when a usable CUDA device exists in this process — the test-skip switch.
+pub fn is_available() -> bool {
+    ffi::driver_present() && device_count() > 0
+}
+
+/// Number of CUDA devices, 0 when there is no driver — never an error.
+pub fn device_count() -> usize {
+    let Ok(fns) = ffi::driver() else { return 0 };
+    // SAFETY: writes one int on success.
+    unsafe {
+        let mut n = 0;
+        match (fns.cuDeviceGetCount)(&mut n) {
+            0 => n.max(0) as usize,
+            _ => 0,
+        }
+    }
+}
+
+struct DeviceInner {
+    device: ffi::CuDevice,
+    context: ffi::CuContext,
+    name: String,
+    compute_capability: (i32, i32),
+}
+
+impl Drop for DeviceInner {
+    fn drop(&mut self) {
+        if let Ok(fns) = ffi::driver() {
+            // SAFETY: the context was retained once in CudaDevice::open and is
+            // released exactly once here; device is the same ordinal.
+            unsafe {
+                (fns.cuCtxSetCurrent)(self.context);
+                (fns.cuDevicePrimaryCtxRelease)(self.device);
+            }
+        }
+    }
+}
+
+/// A CUDA device with its primary context retained — the unit every allocation,
+/// module and kernel launch borrows from. Cloneable: clones share the context.
+#[derive(Clone)]
+pub struct CudaDevice {
+    inner: Rc<DeviceInner>,
+}
+
+impl CudaDevice {
+    /// Open device `ordinal` (0 is the first). Typed error, never a panic.
+    pub fn open(ordinal: usize) -> Result<CudaDevice> {
+        let fns = ffi::driver()?;
+        // SAFETY: all pointers valid, results checked through `check`.
+        unsafe {
+            let mut device: ffi::CuDevice = 0;
+            ffi::check(
+                fns,
+                (fns.cuDeviceGet)(&mut device, ordinal as i32),
+                "cuDeviceGet",
+            )?;
+            let mut name_buf = vec![0i8; 128];
+            ffi::check(
+                fns,
+                (fns.cuDeviceGetName)(name_buf.as_mut_ptr(), 128, device),
+                "cuDeviceGetName",
+            )?;
+            let name = std::ffi::CStr::from_ptr(name_buf.as_ptr())
+                .to_string_lossy()
+                .into_owned();
+            let mut context: ffi::CuContext = std::ptr::null_mut();
+            ffi::check(
+                fns,
+                (fns.cuDevicePrimaryCtxRetain)(&mut context, device),
+                "cuDevicePrimaryCtxRetain",
+            )?;
+            ffi::check(fns, (fns.cuCtxSetCurrent)(context), "cuCtxSetCurrent")?;
+            // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR = 75, MINOR = 76.
+            let mut major = 0;
+            let mut minor = 0;
+            ffi::check(
+                fns,
+                (fns.cuDeviceGetAttribute)(&mut major, 75, device),
+                "cuDeviceGetAttribute",
+            )?;
+            ffi::check(
+                fns,
+                (fns.cuDeviceGetAttribute)(&mut minor, 76, device),
+                "cuDeviceGetAttribute",
+            )?;
+            Ok(CudaDevice {
+                inner: Rc::new(DeviceInner {
+                    device,
+                    context,
+                    name,
+                    compute_capability: (major, minor),
+                }),
+            })
+        }
+    }
+
+    /// The device's marketing name, e.g. "NVIDIA GeForce GTX 1650".
+    pub fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// Compute capability, e.g. (7, 5) for the dev machine's sm_75 — the kernel
+    /// inventory's targeting input.
+    pub fn compute_capability(&self) -> (i32, i32) {
+        self.inner.compute_capability
+    }
+
+    /// Make this device's context current on the calling thread. Cheap when already current.
+    pub(crate) fn make_current(&self) -> Result<()> {
+        let fns = ffi::driver()?;
+        // SAFETY: context is alive — owned by inner.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuCtxSetCurrent)(self.inner.context),
+                "cuCtxSetCurrent",
+            )
+        }
+    }
+
+    /// Allocate `bytes` of device memory. Zero bytes is a one-word allocation —
+    /// empty tensors are legal in the engine and the driver rejects size 0.
+    pub fn alloc(&self, bytes: usize) -> Result<CudaBuffer> {
+        self.make_current()?;
+        let fns = ffi::driver()?;
+        let bytes = bytes.max(4);
+        // SAFETY: ptr written on success; freed exactly once in CudaBuffer::drop.
+        unsafe {
+            let mut ptr: ffi::CuDevicePtr = 0;
+            ffi::check(fns, (fns.cuMemAlloc_v2)(&mut ptr, bytes), "cuMemAlloc")?;
+            Ok(CudaBuffer {
+                ptr,
+                bytes,
+                device: self.inner.clone(),
+            })
+        }
+    }
+
+    /// Load a PTX module. The driver JIT-compiles for the actual device here —
+    /// invalid PTX fails at this point with the driver's own message.
+    pub fn load_ptx(&self, ptx: &str) -> Result<CudaModule> {
+        self.make_current()?;
+        let fns = ffi::driver()?;
+        let cptx = ffi::cstring(ptx);
+        // SAFETY: cptx is NUL-terminated and alive for the call.
+        unsafe {
+            let mut module: ffi::CuModule = std::ptr::null_mut();
+            ffi::check(
+                fns,
+                (fns.cuModuleLoadData)(&mut module, cptx.as_ptr() as *const c_void),
+                "cuModuleLoadData (PTX rejected by the driver JIT)",
+            )?;
+            Ok(CudaModule {
+                module,
+                device: self.inner.clone(),
+            })
+        }
+    }
+
+    /// Block until every kernel launched on this device completes. The honest
+    /// synchronization for a single-threaded engine: copies are synchronous,
+    /// so this is needed only around kernel timing and before teardown.
+    pub fn synchronize(&self) -> Result<()> {
+        self.make_current()?;
+        let fns = ffi::driver()?;
+        // SAFETY: context current above.
+        unsafe { ffi::check(fns, (fns.cuCtxSynchronize)(), "cuCtxSynchronize") }
+    }
+}
+
+/// A device-memory allocation. Freed exactly once, when the last handle drops.
+pub struct CudaBuffer {
+    ptr: ffi::CuDevicePtr,
+    bytes: usize,
+    device: Rc<DeviceInner>,
+}
+
+impl CudaBuffer {
+    pub fn device_ptr(&self) -> ffi::CuDevicePtr {
+        self.ptr
+    }
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Copy host bytes into the device allocation. Lengths must match exactly —
+    /// partial transfers are how silent corruption starts.
+    pub fn copy_from_host(&self, data: &[u8]) -> Result<()> {
+        if data.len() != self.bytes {
+            return Err(CudaError {
+                message: format!(
+                    "copy_from_host of {} bytes into a {}-byte allocation — sizes must match exactly",
+                    data.len(),
+                    self.bytes
+                ),
+                what: "cuMemcpyHtoD",
+            });
+        }
+        let fns = ffi::driver()?;
+        // SAFETY: src valid for len, dst owned for len, len checked equal above.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuMemcpyHtoD_v2)(self.ptr, data.as_ptr() as *const c_void, data.len()),
+                "cuMemcpyHtoD",
+            )
+        }
+    }
+
+    /// Copy the whole allocation back to host memory.
+    pub fn copy_to_host(&self) -> Result<Vec<u8>> {
+        let fns = ffi::driver()?;
+        let mut out = vec![0u8; self.bytes];
+        // SAFETY: dst valid for len, src owned for len.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuMemcpyDtoH_v2)(out.as_mut_ptr() as *mut c_void, self.ptr, self.bytes),
+                "cuMemcpyDtoH",
+            )?;
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for CudaBuffer {
+    fn drop(&mut self) {
+        if let Ok(fns) = ffi::driver() {
+            // SAFETY: ptr was allocated once in CudaDevice::alloc and freed only here;
+            // the device handle inside the buffer keeps the context alive.
+            unsafe {
+                (fns.cuCtxSetCurrent)(self.device.context);
+                (fns.cuMemFree_v2)(self.ptr);
+            }
+        }
+    }
+}
+
+/// A loaded PTX module — unloaded when the last handle drops.
+pub struct CudaModule {
+    module: ffi::CuModule,
+    device: Rc<DeviceInner>,
+}
+
+impl CudaModule {
+    /// Look up a kernel by name — the exact `.entry` name in the PTX source.
+    pub fn kernel(&self, name: &str) -> Result<CudaKernel<'_>> {
+        let fns = ffi::driver()?;
+        let cname = ffi::cstring(name);
+        // SAFETY: module alive (borrowed), cname NUL-terminated.
+        unsafe {
+            let mut function: ffi::CuFunction = std::ptr::null_mut();
+            ffi::check(
+                fns,
+                (fns.cuModuleGetFunction)(&mut function, self.module, cname.as_ptr()),
+                "cuModuleGetFunction (kernel missing from the PTX)",
+            )?;
+            Ok(CudaKernel {
+                function,
+                module: self,
+            })
+        }
+    }
+}
+
+impl Drop for CudaModule {
+    fn drop(&mut self) {
+        if let Ok(fns) = ffi::driver() {
+            // SAFETY: module loaded once, unloaded only here; context kept alive by device.
+            unsafe {
+                (fns.cuCtxSetCurrent)(self.device.context);
+                (fns.cuModuleUnload)(self.module);
+            }
+        }
+    }
+}
+
+/// One scalar argument to a kernel launch, marshalled by value exactly as the
+/// driver expects — a pointer to each argument's storage.
+pub enum KernelArg {
+    U32(u32),
+    U64(u64),
+    F32(f32),
+}
+
+/// A kernel function inside a loaded module.
+pub struct CudaKernel<'m> {
+    function: ffi::CuFunction,
+    module: &'m CudaModule,
+}
+
+impl CudaKernel<'_> {
+    /// Launch with `grid` blocks of `block` threads (1-D — all our kernels map
+    /// linearly). Arguments are copied by value; the driver reads them at launch.
+    pub fn launch(&self, grid: u32, block: u32, args: &[KernelArg]) -> Result<()> {
+        let fns = ffi::driver()?;
+        // The launch must happen with the module's own context current — kernels
+        // are context-bound in the driver, and the tensor engine is single-threaded
+        // so this is nearly always a no-op confirming the right state.
+        // SAFETY: context alive through the module's device handle.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuCtxSetCurrent)(self.module.device.context),
+                "cuCtxSetCurrent",
+            )?;
+        }
+        // Storage for each argument, alive until cuLaunchKernel returns — the
+        // driver reads the values during the call itself.
+        let storage: Vec<KernelArg> = args
+            .iter()
+            .map(|a| match a {
+                KernelArg::U32(v) => KernelArg::U32(*v),
+                KernelArg::U64(v) => KernelArg::U64(*v),
+                KernelArg::F32(v) => KernelArg::F32(*v),
+            })
+            .collect();
+        let mut ptrs: Vec<*mut c_void> = storage
+            .iter()
+            .map(|a| match a {
+                KernelArg::U32(v) => v as *const u32 as *mut c_void,
+                KernelArg::U64(v) => v as *const u64 as *mut c_void,
+                KernelArg::F32(v) => v as *const f32 as *mut c_void,
+            })
+            .collect();
+        // SAFETY: function valid for the module; params array has one pointer per
+        // declared parameter, each pointing at correctly sized storage — enforced
+        // at the call sites in kernels.rs, which are written against the PTX.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuLaunchKernel)(
+                    self.function,
+                    grid,
+                    1,
+                    1,
+                    block,
+                    1,
+                    1,
+                    0,
+                    std::ptr::null_mut(),
+                    ptrs.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                ),
+                "cuLaunchKernel",
+            )
+        }
+    }
+}
+
+/// cuBLAS handle owner, process-bound like everything else here. Slice 1 only
+/// proves the library loads and answers its version; sgemm arrives with the
+/// contraction slice.
+pub fn cublas_version() -> Result<i32> {
+    let fns = ffi::cublas()?;
+    // SAFETY: handle created and destroyed within the call.
+    unsafe {
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        if (fns.cublasCreate_v2)(&mut handle) != 0 || handle.is_null() {
+            return Err(CudaError {
+                message: "cublasCreate failed".into(),
+                what: "creating a cuBLAS handle",
+            });
+        }
+        let mut version = 0;
+        let code = (fns.cublasGetVersion_v2)(handle, &mut version);
+        (fns.cublasDestroy_v2)(handle);
+        if code == 0 {
+            Ok(version)
+        } else {
+            Err(CudaError {
+                message: format!("cuBLAS error {code}"),
+                what: "cublasGetVersion",
+            })
+        }
+    }
+}

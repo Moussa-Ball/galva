@@ -1,0 +1,11 @@
+[package]
+name = "galva-cuda"
+description = "CUDA runtime plumbing for Galva: dynamic driver/cuBLAS loading, device memory, PTX modules"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libloading = "0.9.1"
