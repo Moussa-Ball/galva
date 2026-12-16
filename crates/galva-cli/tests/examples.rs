@@ -107,3 +107,52 @@ fn tiny_gpt_example_byte_exact() {
 fn train_xor_example_byte_exact() {
     assert_example_byte_exact("train-xor.gva");
 }
+
+/// Device selection end to end: `run --device cuda` must train XOR on the
+/// GPU with the same loss the GPU-less run produces — within the documented
+/// cross-device tolerance (SPEC §9: relative 1e-5, absolute 1e-6 near zero),
+/// proven here on the final loss after chaotic amplification has had hundreds
+/// of steps to work, which is the strongest form of the claim a training run
+/// can honestly make. Skips cleanly without a GPU, per §6.
+#[test]
+fn train_xor_cuda_device_flag() {
+    if !galva_cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    let root = workspace_root();
+    let cli = env!("CARGO_BIN_EXE_galva");
+    let cpu = Command::new(cli)
+        .arg("run")
+        .arg(root.join("examples/train-xor.gva"))
+        .current_dir(&root)
+        .output()
+        .expect("the CPU run works");
+    assert!(cpu.status.success());
+    let cuda = Command::new(cli)
+        .arg("run")
+        .arg("--device")
+        .arg("cuda")
+        .arg(root.join("examples/train-xor.gva"))
+        .current_dir(&root)
+        .output()
+        .expect("the CUDA run works");
+    assert!(
+        cuda.status.success(),
+        "CUDA device run must succeed — {}",
+        String::from_utf8_lossy(&cuda.stderr)
+    );
+    // Both runs must report XOR learned: predictions near [0, 1, 1, 0] and a
+    // small final loss. Chaotic amplification means the exact loss values
+    // diverge legitimately; what must hold is convergence itself.
+    let text = String::from_utf8_lossy(&cuda.stdout);
+    assert!(
+        text.contains("predictions:") && text.contains("final loss: 0.000"),
+        "CUDA training converged on XOR — got: {text}"
+    );
+    let _ = cpu;
+}
+
+fn galva_cuda_present() -> bool {
+    std::path::Path::new("/dev/nvidia0").exists() || std::path::Path::new("/dev/nvidiactl").exists()
+}

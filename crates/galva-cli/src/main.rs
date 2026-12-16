@@ -172,6 +172,8 @@ USAGE:
 
 COMMANDS:
     run <file.gva>     Run a Galva program in the reference interpreter
+                       (--device cpu|cuda — tensors created on that device;
+                       cpu is the default during the CUDA transition)
     check <path>…      Parse and statically check files or directories
     fmt <file.gva>…    Format files in place (layout normalization, v1)
     build <file.gva>   Compile to a native executable via LLVM 18
@@ -212,11 +214,47 @@ fn format_files(args: &[String]) -> ExitCode {
 }
 
 fn run(args: &[String]) -> ExitCode {
-    let Some(path) = args.first() else {
+    // `--device cpu|cuda` selects where tensors are created for the whole run
+    // (SPEC §9): the CPU is the default during the CUDA transition, explicit
+    // selection first, `auto`'s policy lands measured. Anything else in flag
+    // position is the file path.
+    let mut device = "cpu";
+    let mut path = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--device" {
+            let Some(value) = args.get(i + 1) else {
+                eprintln!("`--device` needs a value: cpu or cuda");
+                return ExitCode::FAILURE;
+            };
+            device = value.as_str();
+            i += 2;
+        } else if let Some(rest) = args[i].strip_prefix("--device=") {
+            device = rest;
+            i += 1;
+        } else {
+            path = Some(args[i].clone());
+            i += 1;
+        }
+    }
+    let Some(path) = path else {
         eprintln!("`galva run` needs a file, e.g. `galva run hello.gva`");
         return ExitCode::FAILURE;
     };
-    let source = match std::fs::read_to_string(path) {
+    match device {
+        "cpu" => {}
+        "cuda" => {
+            if let Err(err) = galva_tensor::placement::select_cuda(0) {
+                eprintln!("{}", err.0);
+                return ExitCode::FAILURE;
+            }
+        }
+        other => {
+            eprintln!("unknown device `{other}` — expected cpu or cuda");
+            return ExitCode::FAILURE;
+        }
+    }
+    let source = match std::fs::read_to_string(&path) {
         Ok(source) => source,
         Err(err) => {
             eprintln!("cannot read {path}: {err}");
@@ -227,15 +265,15 @@ fn run(args: &[String]) -> ExitCode {
     let color = ColorChoice::Auto;
     if parsed.diagnostics.has_errors() {
         for diagnostic in &parsed.diagnostics.items {
-            let out = render::render(diagnostic, &source, path, color);
+            let out = render::render(diagnostic, &source, &path, color);
             eprintln!("{}", out.text);
         }
         return ExitCode::FAILURE;
     }
     let mut interpreter = Interpreter::new();
-    if let Err(err) = interpreter.run_file(&parsed.program, std::path::Path::new(path)) {
+    if let Err(err) = interpreter.run_file(&parsed.program, std::path::Path::new(&path)) {
         let diagnostic = err.diagnostic().with_code("E0300");
-        let out = render::render(&diagnostic, &source, path, color);
+        let out = render::render(&diagnostic, &source, &path, color);
         eprintln!("{}", out.text);
         return ExitCode::FAILURE;
     }

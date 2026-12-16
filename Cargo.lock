@@ -117,6 +117,7 @@ dependencies = [
  "galva-diagnostics",
  "galva-eval",
  "galva-syntax",
+ "galva-tensor",
  "galva-types",
 ]
 

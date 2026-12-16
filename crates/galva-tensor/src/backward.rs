@@ -92,7 +92,9 @@ pub fn backward(loss: &Rc<Tensor>) -> Result<()> {
 
 impl Tensor {
     /// A leaf copy of this tensor (no graph node), used for stored gradients.
-    fn clone_leaf(&self) -> Tensor {
+    /// Public because the optimizer reads its gradient through one: a stored
+    /// gradient is a leaf, and composing with it must not resurrect tape.
+    pub fn clone_leaf(&self) -> Tensor {
         Tensor {
             id: self.id,
             axes: self.axes.clone(),

@@ -168,12 +168,13 @@ impl Value {
             Value::Chain(blocks) => format!("<chain of {} block(s)>", blocks.len()),
             Value::Tokenizer(tok) => format!("<tokenizer of {} pieces>", tok.pieces.len()),
             Value::Tensor(t) => {
-                // A scalar prints as the number itself — `loss` reads like a loss.
-                if t.cpu().len() == 1 {
-                    return format!("{:.4}", t.cpu()[0]);
+                // Printing is the explicit, documented crossing — a report,
+                // never arithmetic. One host copy per print, in the open.
+                let host = t.host_copy().unwrap_or_default();
+                if host.len() == 1 {
+                    return format!("{:.4}", host[0]);
                 }
-                let preview: Vec<String> =
-                    t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
+                let preview: Vec<String> = host.iter().take(4).map(|v| format!("{v:.3}")).collect();
                 format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
             }
         }
@@ -2427,7 +2428,9 @@ impl Interpreter {
                 let Some(Value::Tensor(ids)) = values.first() else {
                     return Err(RuntimeError::new(span, "`decode` needs an id tensor"));
                 };
-                let raw: Vec<u32> = ids.cpu().iter().map(|v| *v as u32).collect();
+                // Detokenizing is host logic — the explicit crossing, named.
+                let host = ids.host_copy().map_err(|e| RuntimeError::new(span, e.0))?;
+                let raw: Vec<u32> = host.iter().map(|v| *v as u32).collect();
                 let text = tok.decode(&raw).map_err(|e| RuntimeError::new(span, e))?;
                 Ok(Some(Value::Text(Rc::new(text))))
             }

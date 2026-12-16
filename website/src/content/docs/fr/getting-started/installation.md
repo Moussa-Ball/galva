@@ -30,7 +30,23 @@ cargo run -- check examples/gpt-oss.gva
 
 # Normaliser la présentation d’un fichier
 cargo run -- fmt examples/fizzbuzz.gva
+
+# Entraîner sur le GPU — les tenseurs sont créés sur le device pour tout le run
+cargo run --release -- run --device cuda examples/train-xor.gva
 ```
+
+## Devices : explicite aujourd’hui, automatique une fois mesuré
+
+Le CPU est le device par défaut pendant la transition CUDA. `--device cuda`
+place la création des tenseurs sur le GPU pour tout le run — entraînement
+compris — et un binaire compilé fait de même avec `GALVA_DEVICE=cuda` dans son
+environnement. Un tenseur vit là où il a été créé ; mélanger les devices dans
+une même opération est une erreur, jamais un transfert silencieux. Une mesure
+honnête, faite sur l’exemple du projet : à la taille de tiny-gpt, le CPU reste
+gagnant, parce que des milliers de petits lancements de noyaux coûtent plus
+que l’arithmétique qu’ils effectuent — la politique automatique reste donc
+CPU d’abord jusqu’à ce que le travail de fusion du compilateur déplace le
+point de bascule, et cette page le dira quand ce sera fait.
 
 ## Prévu : la vraie installation
 

@@ -407,9 +407,22 @@ convolutions). Work proceeds in slices, parity green at every step:
    is a pure value, not a placement — it promotes across the bus, one word,
    documented in the dispatch. 41/41 engine tests; attention-shaped backward
    completes end-to-end on device.
-6. Device semantics at the language level — explicit selection first
-   (`--device cuda`), `device: auto`'s policy measured before it flips, SPEC
-   updated in the same change.
+6. Device semantics at the language level — **done**. Explicit selection
+   first, exactly as planned: `galva run --device cuda` creates every tensor
+   on the GPU through the one honest funnel (`Tensor::raw`), compiled
+   binaries select with `GALVA_DEVICE=cuda`, and the interpreter's and
+   runtime's hand-written data accesses were migrated category by category —
+   optimizer updates compose through the engine in bit-exact arithmetic
+   order, metadata relabels share allocations, printing and `.item()` are
+   explicit documented crossings. tiny-gpt trains end-to-end on the GTX
+   1650: loss 4.17 → 2.10 over 2000 steps against the CPU oracle's 2.02,
+   trajectories diverging exactly as chaotic amplification of tolerated
+   per-op differences predicts. And the measurement the slice exists for,
+   honestly reported: **at tiny-gpt's size the CPU wins — 21.9 s against
+   46.2 s, 63 MiB against 287 MiB** — because thousands of tiny kernel
+   launches and per-operation allocations dominate. `auto` therefore does
+   not flip: the measured policy is CPU-first until the fusion and memory
+   slices move the crossover, which is exactly what they are for.
 7. IR-driven fusion of elementwise chains into single PTX kernels — the upside
    ADR 0016 sequenced here — measured, landed only if the measurement says so.
 

@@ -1,62 +1,63 @@
 {
-  "project": "galva",
-  "version": "0.0.0",
-  "phase": "early-development",
-  "updated": "2026-12-16",
-  "milestones": {
-    "M0": {
-      "title": "Foundations",
-      "state": "done",
-      "note": "Workspace, EN/FR website, diagnostics style — Lighthouse 97–100 measured on the production build in both languages; verification is local and total (CI retired unused, account-locked — the workspace tests are the gate)"
-    },
-    "M1": {
-      "title": "Syntax",
-      "state": "done",
-      "note": "Full grammar parses, galva check and galva fmt work"
-    },
-    "M2": {
-      "title": "Checking",
-      "state": "done",
-      "note": "galva check verifies names, types, shapes, none safety, units and annotations before running — zero false positives. The wrong-program catalogue pins every diagnostic code end to end, each documented EN/FR."
-    },
-    "M3": {
-      "title": "Reference interpreter",
-      "state": "done",
-      "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
-    },
-    "M4": {
-      "title": "Standard library",
-      "state": "done",
-      "note": "The full scope exists, tested and documented: Linear/Embedding layers, norms, attention, RoPE, convolutions, optimizers, losses, data sources for text and images, the trainable BPE tokenizer, and the train construct itself — XOR learned through nested library layers, a convolution trained end to end, a GPT training on real corpus. Runs in the reference interpreter; native compilation of these pieces is M5’s work."
-    },
-    "M5": {
-      "title": "Native CPU compiler",
-      "state": "done",
-      "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter. The compiled subset covers layers end-to-end, closures capturing by reference across every boundary, objects nested and as layer members, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), the train construct itself, concat, rope, the int/float conversions — 97/97 parity tests byte-exact, deep native errors carry source locations, and the full pipeline (parse, check, compile) is fuzz-hardened against panics. The fusion campaign is done, measured to completion (ADR 0016): 2.1× kernel fusion on both sides, row-parallel contraction above the measured wash point, backward graph overhead measured at zero — the compiler-level tensor IR is sequenced to M6 where fusion into GPU kernels is the dominant lever."
-    },
-    "M6": {
-      "title": "CUDA backend",
-      "state": "planned"
-    },
-    "M7": {
-      "title": "Learning debugger",
-      "state": "planned"
-    },
-    "M8": {
-      "title": "Editor tooling",
-      "state": "planned"
-    },
-    "M9": {
-      "title": "Brain-inspired computation",
-      "state": "planned"
-    },
-    "M10": {
-      "title": "Modalities and deployment",
-      "state": "planned"
-    },
-    "M11": {
-      "title": "Large models",
-      "state": "planned"
-    }
+ "project": "galva",
+ "version": "0.0.0",
+ "phase": "early-development",
+ "updated": "2026-12-17",
+ "milestones": {
+  "M0": {
+   "title": "Foundations",
+   "state": "done",
+   "note": "Workspace, EN/FR website, diagnostics style — Lighthouse 97–100 measured on the production build in both languages; verification is local and total (CI retired unused, account-locked — the workspace tests are the gate)"
+  },
+  "M1": {
+   "title": "Syntax",
+   "state": "done",
+   "note": "Full grammar parses, galva check and galva fmt work"
+  },
+  "M2": {
+   "title": "Checking",
+   "state": "done",
+   "note": "galva check verifies names, types, shapes, none safety, units and annotations before running — zero false positives. The wrong-program catalogue pins every diagnostic code end to end, each documented EN/FR."
+  },
+  "M3": {
+   "title": "Reference interpreter",
+   "state": "done",
+   "note": "Named-axis tensors, autodiff verified by finite differences, MNIST at 95.88% on the full test set"
+  },
+  "M4": {
+   "title": "Standard library",
+   "state": "done",
+   "note": "The full scope exists, tested and documented: Linear/Embedding layers, norms, attention, RoPE, convolutions, optimizers, losses, data sources for text and images, the trainable BPE tokenizer, and the train construct itself — XOR learned through nested library layers, a convolution trained end to end, a GPT training on real corpus. Runs in the reference interpreter; native compilation of these pieces is M5’s work."
+  },
+  "M5": {
+   "title": "Native CPU compiler",
+   "state": "done",
+   "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter. The compiled subset covers layers end-to-end, closures capturing by reference across every boundary, objects nested and as layer members, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), the train construct itself, concat, rope, the int/float conversions — 97/97 parity tests byte-exact, deep native errors carry source locations, and the full pipeline (parse, check, compile) is fuzz-hardened against panics. The fusion campaign is done, measured to completion (ADR 0016): 2.1× kernel fusion on both sides, row-parallel contraction above the measured wash point, backward graph overhead measured at zero — the compiler-level tensor IR is sequenced to M6 where fusion into GPU kernels is the dominant lever."
+  },
+  "M6": {
+   "title": "CUDA backend",
+   "state": "in-progress",
+   "note": "Device semantics live: `galva run --device cuda` and `GALVA_DEVICE=cuda` — tiny-gpt trains end-to-end on the GTX 1650, loss 4.17 → 2.10 over 2000 steps. Elementwise, reductions and argmax bit-exact against the CPU oracle; contractions through cuBLAS and transcendentals within documented tolerances; backward differentiates on device with deterministic (atomics-free) kernels. Measured honestly: at tiny-gpt's size the CPU still wins (21.9 s vs 46.2 s) — fusion and memory work are next, and the automatic policy stays CPU-first until they move the crossover."
+  },
+  "M7": {
+   "title": "Learning debugger",
+   "state": "planned"
+  },
+  "M8": {
+   "title": "Editor tooling",
+   "state": "planned"
+  },
+  "M9": {
+   "title": "Brain-inspired computation",
+   "state": "planned"
+  },
+  "M10": {
+   "title": "Modalities and deployment",
+   "state": "planned"
+  },
+  "M11": {
+   "title": "Large models",
+   "state": "planned"
   }
+ }
 }

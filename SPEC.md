@@ -388,6 +388,10 @@ up = Linear(dim, hidden * 2, copies: experts, spread: gpus)
   and a tensor lives where it was created; mixing devices in one operation is a compile-time
   or diagnostic error, never a silent transfer. During the CUDA transition (M6) the CPU is
   the default device and `auto`'s full policy lands measured, not guessed.
+  Compiled binaries have no flag of their own yet; they select with the
+  `GALVA_DEVICE=cuda` environment variable — placement is process
+  configuration, as `CUDA_VISIBLE_DEVICES` already is — and an explicit
+  selection always wins over the environment.
 - Numerics across devices are honest about floating point: within one device both engines
   are byte-exact; across devices — where summation order legitimately differs — comparisons
   use relative tolerance 1e-5 per element (absolute 1e-6 near zero). GPU kernels are

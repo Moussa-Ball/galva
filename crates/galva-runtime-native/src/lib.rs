@@ -200,7 +200,11 @@ export!(galva_rt_tokenizer_encode_file(tok_handle: *const TokHandle, path_handle
 export!(galva_rt_tokenizer_decode(tok_handle: *const TokHandle, ids_handle: *const Handle) -> *mut StrHandle = {
     let tok = unsafe { read_tok(tok_handle) };
     let ids = unsafe { read(ids_handle) };
-    let raw: Vec<u32> = ids.cpu().iter().map(|v| *v as u32).collect();
+    let host = match ids.host_copy() {
+        Ok(h) => h,
+        Err(e) => fatal(&e.to_string()),
+    };
+    let raw: Vec<u32> = host.iter().map(|v| *v as u32).collect();
     match tok.decode(&raw) {
         Ok(text) => wrap_str(Rc::new(text)),
         Err(e) => fatal(&e),
@@ -255,8 +259,9 @@ export!(galva_rt_weights(names: *const c_char, sizes: *const c_longlong, count: 
     let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
     let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
     let base = Tensor::randn(axes.clone(), seed as u64);
-    let data: Vec<f32> = base.cpu().iter().map(|v| v * scale).collect();
-    match Tensor::from_data(axes, data) {
+    // One multiplication per element — composed through the engine so both
+    // engines initialize bit-identical weights wherever they live.
+    match galva_tensor::ops::mul(&base, &Tensor::scalar(scale)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
     }
@@ -322,11 +327,13 @@ binop!(galva_rt_cmp_not_eq, cmp_not_eq);
 
 export!(galva_rt_print(handle: *const Handle) -> i32 = {
     let t = unsafe { read(handle) };
-    if t.cpu().len() == 1 {
-        println!("{:.4}", t.cpu()[0]);
+    // Printing is the documented crossing — one host copy, in the open.
+    let host = t.host_copy().unwrap_or_default();
+    if host.len() == 1 {
+        println!("{:.4}", host[0]);
     } else {
         let preview: Vec<String> =
-            t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
+            host.iter().take(4).map(|v| format!("{v:.3}")).collect();
         println!("tensor({}) [{}]", t.shape_words(), preview.join(", "));
     }
     0
@@ -442,13 +449,11 @@ export!(galva_rt_grad(x: *const Handle) -> *mut Handle = {
     let borrowed = x.grad.borrow();
     match borrowed.as_ref() {
         Some(g) => {
-            let axes = g.axes.clone();
-            let data = g.cpu().to_vec();
+            // The stored gradient is already a leaf — expose it where it
+            // lives rather than round-tripping the bus.
+            let leaf = std::rc::Rc::new((**g).clone_leaf());
             drop(borrowed);
-            match Tensor::from_data(axes, data) {
-                Ok(t) => wrap(t),
-                Err(e) => fatal(&e.to_string()),
-            }
+            wrap(leaf)
         }
         None => fatal("`.grad` — this tensor has no gradient; backward writes grads on the leaves the loss actually used"),
     }
@@ -458,28 +463,38 @@ export!(galva_rt_grad(x: *const Handle) -> *mut Handle = {
 // `w - lr * g` elementwise in data order, never part of the graph.
 export!(galva_rt_descend(x: *const Handle, lr: c_double) -> *mut Handle = {
     let x = unsafe { read(x) };
-    let data: Vec<f32> = {
+    let leaf = {
         let borrowed = x.grad.borrow();
         let grad = match borrowed.as_ref() {
             Some(g) => g,
             None => fatal("`descend` — no gradient here; call `loss.backward()` first"),
         };
-        x.cpu()
-            .iter()
-            .zip(grad.cpu().iter())
-            .map(|(w, g)| w - (lr as f32) * g)
-            .collect()
+        // The oracle's exact arithmetic — lr*g first, then the subtraction —
+        // composed through the engine, so the update runs where the weight
+        // lives (the scalar promotes, ADR 0017); then detached, because the
+        // update never joins the graph.
+        let grad_rc = std::rc::Rc::new((**grad).clone_leaf());
+        let scaled = match galva_tensor::ops::mul(&Tensor::scalar(lr as f32), &grad_rc) {
+            Ok(t) => t,
+            Err(e) => fatal(&e.to_string()),
+        };
+        let stepped = match galva_tensor::ops::sub(x, &scaled) {
+            Ok(t) => t,
+            Err(e) => fatal(&e.to_string()),
+        };
+        drop(borrowed);
+        match stepped.detach_leaf() {
+            Ok(t) => t,
+            Err(e) => fatal(&e.to_string()),
+        }
     };
-    match Tensor::from_data(x.axes.clone(), data) {
-        Ok(t) => wrap(t),
-        Err(e) => fatal(&e.to_string()),
-    }
+    wrap(leaf)
 });
 
 export!(galva_rt_detach(x: *const Handle) -> *mut Handle = {
     let x = unsafe { read(x) };
     // A leaf copy: the value without the history — the evaluator's exact semantics.
-    match Tensor::from_data(x.axes.clone(), x.cpu().to_vec()) {
+    match x.detach_leaf() {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
     }
@@ -492,10 +507,14 @@ export!(galva_rt_zeros_like(x: *const Handle) -> *mut Handle = {
 
 export!(galva_rt_item(x: *const Handle) -> c_double = {
     let x = unsafe { read(x) };
-    if x.cpu().len() != 1 {
+    if x.len() != 1 {
         fatal("`.item()` needs a single number — this tensor has more");
     }
-    x.cpu()[0] as c_double
+    // Reading the number out is the explicit, documented crossing.
+    match x.host_copy() {
+        Ok(host) => host[0] as c_double,
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 // `tensor(data, axes:)` — flat row-major data plus the axes spec.
@@ -524,10 +543,11 @@ export!(galva_rt_from_data(names: *const c_char, sizes: *const c_longlong, count
 // (bit-cast in the word), 2 bool, 3 tensor, 4 text — and a nested list of
 // kind k is 10 + k, so depth-two printing recurses with kind − 10.
 fn format_tensor_inline(t: &Tensor) -> String {
-    if t.cpu().len() == 1 {
-        format!("{:.4}", t.cpu()[0])
+    let host = t.host_copy().unwrap_or_default();
+    if host.len() == 1 {
+        format!("{:.4}", host[0])
     } else {
-        let preview: Vec<String> = t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
+        let preview: Vec<String> = host.iter().take(4).map(|v| format!("{v:.3}")).collect();
         format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
     }
 }
@@ -1186,11 +1206,12 @@ export!(galva_rt_str_from_bool(v: c_longlong) -> *mut StrHandle = {
 // tensors as shape plus preview.
 export!(galva_rt_str_from_tensor(handle: *const Handle) -> *mut StrHandle = {
     let t = unsafe { read(handle) };
-    let text = if t.cpu().len() == 1 {
-        format!("{:.4}", t.cpu()[0])
+    let host = t.host_copy().unwrap_or_default();
+    let text = if host.len() == 1 {
+        format!("{:.4}", host[0])
     } else {
         let preview: Vec<String> =
-            t.cpu().iter().take(4).map(|v| format!("{v:.3}")).collect();
+            host.iter().take(4).map(|v| format!("{v:.3}")).collect();
         format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
     };
     wrap_str(Rc::new(text))
@@ -1394,18 +1415,27 @@ export!(galva_rt_accuracy(logits_handle: *const Handle, targets_handle: *const H
     let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner;
-    if targets.cpu().len() != cells {
+    if targets.len() != cells {
         fatal("targets and logits disagree on the number of examples");
     }
+    // Reporting, not arithmetic — the explicit crossings, once per call.
+    let logits_host = match logits.host_copy() {
+        Ok(h) => h,
+        Err(e) => fatal(&e.to_string()),
+    };
+    let targets_host = match targets.host_copy() {
+        Ok(h) => h,
+        Err(e) => fatal(&e.to_string()),
+    };
     let mut correct = 0usize;
-    for (cell, target) in targets.cpu().iter().enumerate() {
+    for (cell, target) in targets_host.iter().enumerate() {
         let o = cell / inner;
         let i = cell % inner;
         let base = (o * size) * inner + i;
         let mut best = 0usize;
         let mut bestv = f32::NEG_INFINITY;
         for c in 0..size {
-            let v = logits.cpu()[base + c * inner];
+            let v = logits_host[base + c * inner];
             if v > bestv {
                 bestv = v;
                 best = c;
@@ -1527,8 +1557,12 @@ export!(galva_rt_detokenize(ids_handle: *const Handle, path_handle: *const StrHa
     vocab.sort_unstable();
     vocab.dedup();
     let ids = unsafe { read(ids_handle) };
+    let host = match ids.host_copy() {
+        Ok(h) => h,
+        Err(e) => fatal(&e.to_string()),
+    };
     let mut out = String::new();
-    for raw in ids.cpu().iter() {
+    for raw in host.iter() {
         let idx = *raw as usize;
         if idx < vocab.len() {
             out.push(vocab[idx]);

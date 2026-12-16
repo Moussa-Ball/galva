@@ -96,8 +96,11 @@ impl Interpreter {
                         let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
                         let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
                         let base = Tensor::randn(axes.clone(), seed);
-                        let data: Vec<f32> = base.cpu().iter().map(|v| v * scale).collect();
-                        Tensor::from_data(axes, data).map_err(|e| RuntimeError::new(span, e.0))?
+                        // One multiplication per element, exactly the host's
+                        // arithmetic — composed through the engine so residency
+                        // decides where it runs (the scalar promotes, ADR 0017).
+                        galva_tensor::ops::mul(&base, &Tensor::scalar(scale))
+                            .map_err(|e| RuntimeError::new(span, e.0))?
                     }
                     _ => {
                         let seed = named_int(args, "seed").unwrap_or(42) as u64;
@@ -403,16 +406,13 @@ impl Interpreter {
                     ));
                 }
                 let batches = lead.size / n;
-                let inner: usize = tensor.axes[1..].iter().map(|a| a.size).product();
-                let mut data = Vec::with_capacity(batches * n * inner);
-                for b in 0..batches {
-                    let start = b * n * inner;
-                    data.extend_from_slice(&tensor.cpu()[start..start + n * inner]);
-                }
+                // The batching is metadata-only: row b sits at b*n*inner in
+                // both layouts, so the data does not move — wherever it lives.
                 let mut axes = vec![Axis::new("batch", batches), Axis::new(lead.name.clone(), n)];
                 axes.extend(tensor.axes[1..].iter().cloned());
-                let out =
-                    Tensor::from_data(axes, data).map_err(|e| RuntimeError::new(span, e.0))?;
+                let out = tensor
+                    .relabel_leaf(axes)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
             "shuffled" => {
@@ -442,6 +442,18 @@ impl Interpreter {
                     let j = next() % (i + 1);
                     order.swap(i, j);
                 }
+                if tensor.on_cuda() {
+                    // The permutation is metadata — small, host-side, honest.
+                    // The data movement is a gather along the leading axis,
+                    // which the engine runs where the tensor lives.
+                    let idx_data: Vec<f32> = order.iter().map(|&i| i as f32).collect();
+                    let idx =
+                        Tensor::from_data(vec![Axis::new(lead.name.clone(), lead.size)], idx_data)
+                            .map_err(|e| RuntimeError::new(span, e.0))?;
+                    let out = galva_tensor::ops::gather(tensor, &idx, &lead.name)
+                        .map_err(|e| RuntimeError::new(span, e.0))?;
+                    return Ok(Some(Value::Tensor(out)));
+                }
                 let inner: usize = tensor.axes[1..].iter().map(|a| a.size).product();
                 let mut data = vec![0.0f32; tensor.cpu().len()];
                 for (dst, src) in order.iter().enumerate() {
@@ -465,7 +477,7 @@ impl Interpreter {
                     Some((_, Value::Float(f))) => *f as f32,
                     _ => return Err(RuntimeError::new(span, "`descend` needs a learning rate")),
                 };
-                let data: Vec<f32> = {
+                let leaf = {
                     let store = tensor.grad.borrow();
                     let grad = store.as_ref().ok_or_else(|| {
                         RuntimeError::new(
@@ -479,15 +491,22 @@ impl Interpreter {
                             "gradient shape disagrees with the tensor",
                         ));
                     }
-                    tensor
-                        .cpu()
-                        .iter()
-                        .zip(grad.cpu().iter())
-                        .map(|(w, g)| w - lr * g)
-                        .collect()
-                };
-                let leaf = Tensor::from_data(tensor.axes.clone(), data)
+                    // The host's exact arithmetic — lr*g first, then the
+                    // subtraction — composed through the engine, so the update
+                    // runs where the weights live. Then detached: the update
+                    // never becomes part of the graph.
+                    let scaled = galva_tensor::ops::mul(
+                        &Tensor::scalar(lr),
+                        &Rc::new((**grad).clone_leaf()),
+                    )
                     .map_err(|e| RuntimeError::new(span, e.0))?;
+                    let stepped = galva_tensor::ops::sub(tensor, &scaled)
+                        .map_err(|e| RuntimeError::new(span, e.0))?;
+                    drop(store);
+                    stepped
+                        .detach_leaf()
+                        .map_err(|e| RuntimeError::new(span, e.0))?
+                };
                 Ok(Some(Value::Tensor(leaf)))
             }
             "zeroGrad" => {
@@ -510,12 +529,16 @@ impl Interpreter {
                         ),
                     ));
                 }
-                Ok(Some(Value::Float(tensor.cpu()[0] as f64)))
+                let host = tensor
+                    .host_copy()
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Float(host[0] as f64)))
             }
             "detach" => {
                 // A leaf copy: the value without the history. Optimizer updates
                 // must detach, or the graph would grow through every step.
-                let leaf = Tensor::from_data(tensor.axes.clone(), tensor.cpu().to_vec())
+                let leaf = tensor
+                    .detach_leaf()
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(leaf)))
             }
@@ -580,8 +603,7 @@ impl Interpreter {
                             "no gradient here yet — call `loss.backward()` first",
                         )
                     })?;
-                    Tensor::from_data(grad.axes.clone(), grad.cpu().to_vec())
-                        .map_err(|e| RuntimeError::new(span, e.0))?
+                    std::rc::Rc::new((**grad).clone_leaf())
                 };
                 Ok(Some(Value::Tensor(copy)))
             }
@@ -905,6 +927,14 @@ impl Interpreter {
                 let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
                 let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
                 let cells = outer * inner;
+                // Reporting logic, not arithmetic — one explicit crossing per
+                // call, named in the code rather than hidden inside `.cpu()`.
+                let logits_host = logits
+                    .host_copy()
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                let targets_host = targets
+                    .host_copy()
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
                 if targets.len() != cells {
                     return Err(RuntimeError::new(
                         span,
@@ -919,13 +949,13 @@ impl Interpreter {
                     let mut best = 0usize;
                     let mut bestv = f32::NEG_INFINITY;
                     for c in 0..size {
-                        let v = logits.cpu()[base + c * inner];
+                        let v = logits_host[base + c * inner];
                         if v > bestv {
                             bestv = v;
                             best = c;
                         }
                     }
-                    if targets.cpu()[cell] as usize == best {
+                    if targets_host[cell] as usize == best {
                         correct += 1;
                     }
                 }
@@ -982,8 +1012,9 @@ impl Interpreter {
                     ));
                 };
                 let chars = vocab_of(path, span)?;
+                let host = ids.host_copy().map_err(|e| RuntimeError::new(span, e.0))?;
                 let mut out = String::new();
-                for raw in ids.cpu().iter() {
+                for raw in host.iter() {
                     let idx = *raw as usize;
                     if idx < chars.len() {
                         out.push(chars[idx]);

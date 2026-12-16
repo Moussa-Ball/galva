@@ -5,6 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — M6 slice 6: device semantics at the language level
+
+- `galva run --device cpu|cuda` selects where tensors are created for the
+  whole run; compiled binaries select with `GALVA_DEVICE=cuda` (SPEC §9).
+  tiny-gpt trains end-to-end on CUDA: 2000 steps, loss 4.17 → 2.10.
+- Measured, honestly: at tiny-gpt's size the CPU is faster (21.9 s vs
+  46.2 s) — launch overhead and per-op allocation dominate — so `auto`
+  stays CPU-first until slices 7–8 move the crossover.
+
 ### Added — the fusion campaign's second round, measured to completion (M5)
 
 - The census (`GALVA_TENSOR_CENSUS=1`) now splits forward and backward

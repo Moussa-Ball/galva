@@ -30,7 +30,22 @@ cargo run -- check examples/gpt-oss.gva
 
 # Normalize the layout of a file
 cargo run -- fmt examples/fizzbuzz.gva
+
+# Train on the GPU — tensors are created on the device for the whole run
+cargo run --release -- run --device cuda examples/train-xor.gva
 ```
+
+## Devices: explicit today, automatic when measured
+
+The CPU is the default device during the CUDA transition. `--device cuda` moves
+tensor creation onto the GPU for the whole run — training included — and a
+compiled binary does the same with `GALVA_DEVICE=cuda` in its environment.
+A tensor lives where it was created; mixing devices in one operation is an
+error, never a silent transfer. One honest measurement, made on the project's
+own example: at tiny-gpt's size the CPU still wins, because thousands of small
+kernel launches cost more than the arithmetic they perform — so the automatic
+policy stays CPU-first until the compiler's fusion work moves the crossover,
+and this page will say so when it does.
 
 ## Planned: the real install
 

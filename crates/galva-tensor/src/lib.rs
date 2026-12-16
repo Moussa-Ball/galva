@@ -15,6 +15,7 @@ pub mod backward;
 mod census;
 pub(crate) mod cuda;
 pub mod ops;
+pub mod placement;
 
 pub use ops::*;
 
@@ -201,6 +202,30 @@ impl Tensor {
             axes.iter().map(|a| a.size).product::<usize>(),
             "data length must match the axes"
         );
+        // Creation lands where placement says — the one funnel every
+        // constructor pours through, so `--device cuda` needs exactly this
+        // one honest upload site and nothing else.
+        if let Some(device) = placement::creation_device() {
+            let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+            // Resource exhaustion is not a user error — host allocation aborts
+            // the process outright, and device allocation failing here is the
+            // same class of event, reported in plain words rather than hidden
+            // behind a silent CPU fallback (silence is how placements lie).
+            let buf = device
+                .alloc(bytes.len().max(4))
+                .and_then(|buf| {
+                    buf.copy_from_host(&bytes)?;
+                    Ok(buf)
+                })
+                .expect("CUDA device memory exhausted during tensor creation — the model does not fit on the selected device; this is a resource limit, not a compiler bug");
+            return Rc::new(Tensor {
+                id: next_id(),
+                axes,
+                storage: Storage::Cuda(std::rc::Rc::new(buf)),
+                grad: RefCell::new(None),
+                node: None,
+            });
+        }
         Rc::new(Tensor {
             id: next_id(),
             axes,
@@ -427,6 +452,48 @@ impl Tensor {
     // ---- metadata operations ----
 
     /// Rename axes. Names are meaning: renaming is how you say the meaning changed.
+    /// A leaf copy without history: the same values, no tape. On device the
+    /// buffer is shared — the data is immutable, so copying it would be pure
+    /// waste — on the host the copy is a copy, exactly as detach always was.
+    pub fn detach_leaf(self: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+        let storage = match &self.storage {
+            Storage::Cuda(buf) => Storage::Cuda(buf.clone()),
+            Storage::Cpu(data) => Storage::Cpu(data.clone()),
+        };
+        Ok(Rc::new(Tensor {
+            id: next_id(),
+            axes: self.axes.clone(),
+            storage,
+            grad: RefCell::new(None),
+            node: None,
+        }))
+    }
+
+    /// New axes over the same data, no tape — the batching reshape and its
+    /// kin. Callers owe the same-length invariant; it is checked, because
+    /// silent shape lies are how placements corrupt.
+    pub fn relabel_leaf(self: &Rc<Tensor>, axes: Vec<Axis>) -> Result<Rc<Tensor>> {
+        let expect: usize = axes.iter().map(|a| a.size).product();
+        if expect != self.len() {
+            return err(format!(
+                "relabeling disagrees with the data — {} values but the new axes describe {}",
+                self.len(),
+                expect
+            ));
+        }
+        let storage = match &self.storage {
+            Storage::Cuda(buf) => Storage::Cuda(buf.clone()),
+            Storage::Cpu(data) => Storage::Cpu(data.clone()),
+        };
+        Ok(Rc::new(Tensor {
+            id: next_id(),
+            axes,
+            storage,
+            grad: RefCell::new(None),
+            node: None,
+        }))
+    }
+
     pub fn rename(self: &Rc<Tensor>, renames: &[(String, String)]) -> Result<Rc<Tensor>> {
         let mut axes = self.axes.clone();
         for (from, to) in renames {
@@ -438,10 +505,17 @@ impl Tensor {
             };
             axes[index].name = to.clone();
         }
+        // Rename is metadata-only: on device the buffer is shared outright
+        // (immutable data, sound by the same argument as split), on the host
+        // it copies as it always has — either way no bus is crossed silently.
+        let storage = match &self.storage {
+            Storage::Cuda(buf) => Storage::Cuda(buf.clone()),
+            Storage::Cpu(data) => Storage::Cpu(data.clone()),
+        };
         Ok(Rc::new(Tensor {
             id: next_id(),
             axes,
-            storage: Storage::Cpu(self.cpu().to_vec()),
+            storage,
             grad: RefCell::new(None),
             node: Some(Node {
                 op: Op::Rename {
@@ -486,10 +560,16 @@ impl Tensor {
         let size: usize = picked.iter().map(|a| a.size).product();
         let mut axes = rest;
         axes.push(Axis::new(into, size));
+        // Same story as rename: the reshape itself is metadata — the data
+        // stays exactly where arrange left it.
+        let storage = match &moved.storage {
+            Storage::Cuda(buf) => Storage::Cuda(buf.clone()),
+            Storage::Cpu(data) => Storage::Cpu(data.clone()),
+        };
         Ok(Rc::new(Tensor {
             id: next_id(),
             axes,
-            storage: Storage::Cpu(moved.cpu().to_vec()),
+            storage,
             grad: RefCell::new(None),
             node: Some(Node {
                 op: Op::Flat {
