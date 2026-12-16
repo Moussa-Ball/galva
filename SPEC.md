@@ -384,6 +384,15 @@ up = Linear(dim, hidden * 2, copies: experts, spread: gpus)
 - `@precision(t)` sets the default dtype inside a layer or model. Numerically sensitive
   standard operations (norms, softmax) compute internally in `f32` unless told otherwise.
 - `device: auto` is the default everywhere: the best available GPU, otherwise the CPU.
+  Devices are explicit when it matters — a run selects its device (`galva run --device cpu|cuda`),
+  and a tensor lives where it was created; mixing devices in one operation is a compile-time
+  or diagnostic error, never a silent transfer. During the CUDA transition (M6) the CPU is
+  the default device and `auto`'s full policy lands measured, not guessed.
+- Numerics across devices are honest about floating point: within one device both engines
+  are byte-exact; across devices — where summation order legitimately differs — comparisons
+  use relative tolerance 1e-5 per element (absolute 1e-6 near zero). GPU kernels are
+  deterministic: fixed reduction orders, no floating-point atomics — same seed, same data,
+  same device, same bits.
 - `spread: gpus` shards a member across devices; the compiler inserts the communication.
 
 ## 10. Training
@@ -406,7 +415,7 @@ train(model, data, epochs: 3, optimizer: AdamW(lr: 3e-4), loss: crossEntropy)
 - An optimizer is an object value built by a constructor — `AdamW(lr: 3e-4)` — carrying
   its own state parallel to the parameter traversal, in plain Galva in `galva.optim`.
 - `loss:` is an ordinary function value of `(prediction, target)`.
-- `device: auto` remains the default everywhere; the interpreter is the CPU device today.
+- `device: auto` remains the default everywhere; the CPU is the default device during the CUDA transition (§9).
 
 Low level:
 

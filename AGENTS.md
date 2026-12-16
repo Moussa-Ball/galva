@@ -95,7 +95,9 @@ galva/
 │   ├── galva-cli/         # the `galva` binary
 │   ├── galva-ir/          # planned (M6, per ADR 0016): tensor IR serving optimizer and CUDA backend
 │   ├── galva-opt/         # planned (M6, per ADR 0016): cross-op fusion into GPU kernels, memory planning
-│   ├── galva-codegen-cuda/# planned (M6): PTX generation, cuBLAS/cuDNN dispatch
+│   ├── galva-cuda/        # CUDA runtime plumbing (M6, ADR 0017): dynamic driver/cuBLAS
+│   │                      # loading, context, memory, module management, kernel inventory
+│   ├── galva-codegen-cuda/# planned (M6 fusion slice): IR-driven PTX generation
 │   ├── galva-debug/       # planned (M7): watch, nan trace, replay, explain
 │   └── galva-lsp/         # planned (M8): language server
 ├── std/                   # the standard library, written in Galva (.gva)

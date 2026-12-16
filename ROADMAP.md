@@ -11,7 +11,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | done |
 | M5 | Native CPU compiler (LLVM), `galva build` | done — M4 programs run natively byte-exact, benchmarks in `benches/`; composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers, `concat`/`rope` and the int/float conversions compile byte-exact, deep native errors carry source locations; the fusion campaign is measured to completion (ADR 0016): the compiler-level tensor IR is sequenced to M6, where fusion into GPU kernels is the dominant lever |
-| M6 | CUDA backend | planned |
+| M6 | CUDA backend | in progress |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
 | M9 | Brain-inspired computation: neurons, networks, units in simulation | planned |
@@ -335,12 +335,37 @@ each validated by parity against the interpreter:
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.
 
-## M6 — CUDA backend
+## M6 — CUDA backend 🔄
 
 - Device management, cuBLAS/cuDNN dispatch, generated PTX for fused ops, parity tests.
 
+Architecture in ADR 0017. The measured facts that shape it: device residency is
+the only design that can win (per-op transfers never amortize), tiny-gpt may
+never be faster on this GPU and the exit is correctness — capability proven,
+speed published honestly whatever it says. cuDNN is present and loadable but
+deliberately unused until a measurement justifies it (the transformer has no
+convolutions). Work proceeds in slices, parity green at every step:
+
+1. `galva-cuda` infrastructure — dynamic driver/cuBLAS loading, context,
+   memory, PTX module loading, one kernel end to end, GPU-skip test discipline.
+2. The storage refactor — `Tensor.data` becomes a `Cpu`/`Cuda` enum, ~100
+   access sites migrated, CPU behavior byte-identical (the full parity suite
+   is the acceptance test).
+3. Elementwise ops on device-resident tensors, host transfers through exactly
+   one greppable function.
+4. cuBLAS contraction and PTX reductions — the census's dominant costs.
+5. Coverage of the training surface measured from tiny-gpt's op census —
+   softmax, gather, crossEntropy, the data-movement family — backward included
+   (it rides the same ops) with device-side gradchecks.
+6. Device semantics at the language level — explicit selection first
+   (`--device cuda`), `device: auto`'s policy measured before it flips, SPEC
+   updated in the same change.
+7. IR-driven fusion of elementwise chains into single PTX kernels — the upside
+   ADR 0016 sequenced here — measured, landed only if the measurement says so.
+
 **Exit:** the M4 GPT trains on the GTX 1650 dev machine; parity with the interpreter within
-documented tolerances.
+documented tolerances (cross-device relative 1e-5, absolute 1e-6 near zero — within-device
+parity stays byte-exact).
 
 ## M7 — Learning debugger
 
