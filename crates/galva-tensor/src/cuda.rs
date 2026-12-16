@@ -1651,6 +1651,768 @@ pub(crate) fn concat_cuda(
     ))
 }
 
+/// The scalar core of each unary backward rule in PTX — reading `%f1` (input
+/// value), `%f2` (output value), `%f3` (output gradient), writing `%f5`, with
+/// `%f6`/`%f7` scratch. The arithmetic mirrors the CPU closures operation for
+/// operation, in the same order: where the forward is exact IEEE the backward
+/// is too, and the hardware transcendentals appear only where the rule itself
+/// contains one.
+fn unary_backward_core(op: &Op) -> Option<String> {
+    Some(match op {
+        Op::Neg => "neg.f32 %f5, %f3;".to_string(),
+        Op::Exp => "mul.rn.f32 %f5, %f3, %f2;".to_string(),
+        Op::Log => "div.rn.f32 %f5, %f3, %f1;".to_string(),
+        Op::Sqrt => "mul.rn.f32 %f6, %f2, 0f40000000;\n    div.rn.f32 %f5, %f3, %f6;".to_string(),
+        Op::Tanh => concat!(
+            "mul.rn.f32 %f6, %f2, %f2;\n    sub.rn.f32 %f6, 0f3F800000, %f6;\n    ",
+            "mul.rn.f32 %f5, %f3, %f6;"
+        )
+        .to_string(),
+        Op::Sin => "cos.approx.f32 %f6, %f1;\n    mul.rn.f32 %f5, %f3, %f6;".to_string(),
+        Op::Cos => "sin.approx.f32 %f6, %f1;\n    mul.rn.f32 %f6, %f3, %f6;\n    neg.f32 %f5, %f6;"
+            .to_string(),
+        Op::Relu => {
+            "setp.gt.f32 %p2, %f1, 0f00000000;\n    selp.f32 %f5, %f3, 0f00000000, %p2;".to_string()
+        }
+        Op::Sigmoid => concat!(
+            "sub.rn.f32 %f6, 0f3F800000, %f2;\n    mul.rn.f32 %f6, %f2, %f6;\n    ",
+            "mul.rn.f32 %f5, %f3, %f6;"
+        )
+        .to_string(),
+        Op::PowBase(base) => {
+            let bits = format!("0f{:08X}", base.ln().to_bits());
+            format!("mul.rn.f32 %f6, %f3, %f2;\n    mul.rn.f32 %f5, %f6, {bits};")
+        }
+        Op::PowConst(exponent) => {
+            let e1 = format!("0f{:08X}", (exponent - 1.0).to_bits());
+            let e = format!("0f{:08X}", exponent.to_bits());
+            format!(
+                "lg2.approx.f32 %f6, %f1;\n    mul.rn.f32 %f6, %f6, {e1};\n    ex2.approx.f32 %f6, %f6;\n    mul.rn.f32 %f6, %f6, {e};\n    mul.rn.f32 %f5, %f3, %f6;"
+            )
+        }
+        _ => return None,
+    })
+}
+
+/// Unary-backward kernels are flat ternary maps — input, output and gradient
+/// tensors share one shape exactly, so one thread per element reads three
+/// values, applies the rule, writes one. The same fusion structure as the
+/// CPU's hand-written loops, generated instead of handwritten.
+fn unary_backward_ptx(name: &str, core: &str) -> String {
+    format!(
+        r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry {name}(
+    .param .u64 {name}_out,
+    .param .u64 {name}_x,
+    .param .u64 {name}_y,
+    .param .u64 {name}_g,
+    .param .u32 {name}_len
+)
+{{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<8>;
+    .reg .f32 %f<8>;
+    .reg .pred %p<3>;
+
+    ld.param.u64 %rd1, [{name}_out];
+    ld.param.u64 %rd2, [{name}_x];
+    ld.param.u64 %rd3, [{name}_y];
+    ld.param.u64 %rd4, [{name}_g];
+    ld.param.u32 %r1, [{name}_len];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r2, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r2, %r1;
+    @%p1 bra DONE;
+
+    mad.wide.u32 %rd5, %r2, 4, %rd2;
+    ld.global.f32 %f1, [%rd5];
+    mad.wide.u32 %rd5, %r2, 4, %rd3;
+    ld.global.f32 %f2, [%rd5];
+    mad.wide.u32 %rd5, %r2, 4, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    {core}
+    mad.wide.u32 %rd5, %r2, 4, %rd1;
+    st.global.f32 [%rd5], %f5;
+
+DONE:
+    ret;
+}}
+"
+    )
+}
+
+/// The device twin of `fused_unary_backward` — same fusion structure, same
+/// per-element arithmetic order, generated as one kernel per rule.
+pub(crate) fn unary_backward_cuda(
+    input: &Rc<Tensor>,
+    output: &Rc<Tensor>,
+    grad_out: &Rc<Tensor>,
+    op: &Op,
+) -> Result<Rc<Tensor>> {
+    let (Storage::Cuda(x_buf), Storage::Cuda(y_buf), Storage::Cuda(g_buf)) =
+        (&input.storage, &output.storage, &grad_out.storage)
+    else {
+        return err("unary_backward_cuda with CPU tensors — dispatch bug");
+    };
+    let len = input.len();
+    let device = x_buf.device();
+    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!(
+            "allocating backward output on the GPU failed — {e}"
+        ))
+    })?;
+    if len > 0 {
+        let key = format!("bun_{}", unary_op_key(op));
+        let name = format!("bun_{}_k", unary_op_key(op));
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, key, 0);
+        let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(m) => m,
+            None => {
+                let core = unary_backward_core(op)
+                    .expect("unary_backward_core covers every dispatched op — dispatch bug");
+                let module = Rc::new(device.load_ptx(&unary_backward_ptx(&name, &core)).map_err(
+                    |e| {
+                        crate::TensorError(format!(
+                            "backward PTX for {name} rejected — engine bug: {e}"
+                        ))
+                    },
+                )?);
+                MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+                module
+            }
+        };
+        let kernel = module
+            .kernel(&name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+        kernel
+            .launch(
+                (len as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(out_buf.device_ptr()),
+                    KernelArg::U64(x_buf.device_ptr()),
+                    KernelArg::U64(y_buf.device_ptr()),
+                    KernelArg::U64(g_buf.device_ptr()),
+                    KernelArg::U32(len as u32),
+                ],
+            )
+            .map_err(|e| crate::TensorError(format!("CUDA backward launch failed — {e}")))?;
+    }
+    // Backward intermediates carry no node — the tape does not differentiate
+    // itself. The buffer moves into the tensor; raw construction, exactly
+    // like the CPU path's from_data.
+    Ok(Tensor::raw_cuda(input.axes.clone(), out_buf))
+}
+
+/// A scalar of ones on the loss's device — backward's seed. One small honest
+/// transfer at the tape's start: the value originates on the host because the
+/// number 1.0 does, and pretending otherwise helps no one. Creation-op
+/// placement policy in general is the next slice's question; this one exists
+/// because backward cannot run at all without it.
+pub(crate) fn ones_seed_cuda(loss: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    let Storage::Cuda(buf) = &loss.storage else {
+        return err("ones_seed_cuda on a CPU tensor — dispatch bug");
+    };
+    let len = loss.len();
+    let device = buf.device();
+    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!("allocating backward seed on the GPU failed — {e}"))
+    })?;
+    let ones: Vec<u8> = (0..len.max(1)).flat_map(|_| 1.0f32.to_le_bytes()).collect();
+    out_buf
+        .copy_from_host(&ones)
+        .map_err(|e| crate::TensorError(format!("uploading backward seed failed — {e}")))?;
+    Ok(Tensor::raw_cuda(loss.axes.clone(), out_buf))
+}
+
+/// Softmax backward — one thread per fiber, the CPU's exact two-pass scan:
+/// dot accumulates in ascending order along the axis (the same sequence the
+/// CPU fuses), then every element writes y*(g - dot). Pure exact IEEE
+/// arithmetic given the inputs — divergence enters only through the forward
+/// softmax's own documented tolerance, never here.
+fn softmax_backward_ptx() -> &'static str {
+    r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry sm_bwd(
+    .param .u64 sm_bwd_out,
+    .param .u64 sm_bwd_y,
+    .param .u64 sm_bwd_g,
+    .param .u32 sm_bwd_cells,
+    .param .u32 sm_bwd_size,
+    .param .u32 sm_bwd_inner
+)
+{
+    .reg .u32 %r<14>;
+    .reg .u64 %rd<7>;
+    .reg .f32 %f<8>;
+    .reg .pred %p<4>;
+
+    ld.param.u64 %rd1, [sm_bwd_out];
+    ld.param.u64 %rd2, [sm_bwd_y];
+    ld.param.u64 %rd3, [sm_bwd_g];
+    ld.param.u32 %r1, [sm_bwd_cells];
+    ld.param.u32 %r2, [sm_bwd_size];
+    ld.param.u32 %r3, [sm_bwd_inner];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r4, %r4, %r5, %r6;
+    setp.ge.u32 %p1, %r4, %r1;
+    @%p1 bra DONE;
+
+    div.u32 %r7, %r4, %r3;
+    rem.u32 %r8, %r4, %r3;
+    mad.lo.u32 %r9, %r7, %r2, 0;
+    mad.lo.u32 %r9, %r9, %r3, %r8;
+
+    // pass 1 - dot = sum(g*y) in ascending scan order.
+    mov.u32 %r10, 0;
+    mov.f32 %f1, 0f00000000;
+DOTLOOP:
+    setp.ge.u32 %p2, %r10, %r2;
+    @%p2 bra WRITEPRE;
+    mad.lo.u32 %r11, %r10, %r3, %r9;
+    mad.wide.u32 %rd4, %r11, 4, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    mad.wide.u32 %rd5, %r11, 4, %rd2;
+    ld.global.f32 %f3, [%rd5];
+    mul.rn.f32 %f4, %f2, %f3;
+    add.rn.f32 %f1, %f1, %f4;
+    add.u32 %r10, %r10, 1;
+    bra DOTLOOP;
+
+WRITEPRE:
+    // pass 2 - write y*(g - dot) per element.
+    mov.u32 %r10, 0;
+WRITELOOP:
+    setp.ge.u32 %p2, %r10, %r2;
+    @%p2 bra DONE;
+    mad.lo.u32 %r11, %r10, %r3, %r9;
+    mad.wide.u32 %rd4, %r11, 4, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    mad.wide.u32 %rd5, %r11, 4, %rd2;
+    ld.global.f32 %f3, [%rd5];
+    sub.rn.f32 %f4, %f2, %f1;
+    mul.rn.f32 %f4, %f3, %f4;
+    mad.wide.u32 %rd6, %r11, 4, %rd1;
+    st.global.f32 [%rd6], %f4;
+    add.u32 %r10, %r10, 1;
+    bra WRITELOOP;
+
+DONE:
+    ret;
+}
+"
+}
+
+/// Softmax backward on device — fiber-for-fiber the CPU's scan.
+pub(crate) fn softmax_backward_cuda(
+    y: &Rc<Tensor>,
+    grad_out: &Rc<Tensor>,
+    pos: usize,
+) -> Result<Rc<Tensor>> {
+    let (Storage::Cuda(y_buf), Storage::Cuda(g_buf)) = (&y.storage, &grad_out.storage) else {
+        return err("softmax_backward_cuda with CPU tensors — dispatch bug");
+    };
+    let size = y.axes[pos].size;
+    let inner: usize = y.axes[pos + 1..].iter().map(|a| a.size).product();
+    let outer: usize = y.axes[..pos].iter().map(|a| a.size).product();
+    let cells = outer * inner.max(1);
+    let len = y.len();
+    let device = y_buf.device();
+    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!(
+            "allocating softmax-backward output on the GPU failed — {e}"
+        ))
+    })?;
+    if cells > 0 && size > 0 {
+        let name = "sm_bwd";
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, name.to_string(), 0);
+        let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(m) => m,
+            None => {
+                let module = Rc::new(device.load_ptx(softmax_backward_ptx()).map_err(|e| {
+                    crate::TensorError(format!("softmax-backward PTX rejected — engine bug: {e}"))
+                })?);
+                MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+                module
+            }
+        };
+        let kernel = module
+            .kernel(name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+        kernel
+            .launch(
+                (cells as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(out_buf.device_ptr()),
+                    KernelArg::U64(y_buf.device_ptr()),
+                    KernelArg::U64(g_buf.device_ptr()),
+                    KernelArg::U32(cells as u32),
+                    KernelArg::U32(size as u32),
+                    KernelArg::U32(inner as u32),
+                ],
+            )
+            .map_err(|e| {
+                crate::TensorError(format!("CUDA softmax-backward launch failed — {e}"))
+            })?;
+    }
+    Ok(Tensor::raw_cuda(y.axes.clone(), out_buf))
+}
+
+/// Cross-entropy backward on device — one thread per logit: subtract the
+/// one-hot at the cell's target, scale by the mean-reduction factor. Exact
+/// IEEE arithmetic; the only tolerance is the forward softmax's own.
+pub(crate) fn cross_entropy_backward_cuda(
+    logits: &Rc<Tensor>,
+    targets_host: &[f32],
+    probs: &Rc<Tensor>,
+    scale: f32,
+    pos: usize,
+) -> Result<Rc<Tensor>> {
+    let Storage::Cuda(p_buf) = &probs.storage else {
+        return err("cross_entropy_backward_cuda with CPU probs — dispatch bug");
+    };
+    let size = logits.axes[pos].size;
+    let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
+    let len = logits.len();
+    let cells = len / (size * inner).max(1) * inner.max(1);
+    let _ = cells;
+    let device = p_buf.device();
+    let t_bytes: Vec<u8> = targets_host.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let t_buf = device.alloc((targets_host.len() * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!(
+            "allocating ce-backward targets on the GPU failed — {e}"
+        ))
+    })?;
+    t_buf
+        .copy_from_host(&t_bytes)
+        .map_err(|e| crate::TensorError(format!("uploading ce-backward targets failed — {e}")))?;
+    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!(
+            "allocating ce-backward output on the GPU failed — {e}"
+        ))
+    })?;
+    if len > 0 {
+        let name = "ce_bwd";
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, name.to_string(), 0);
+        let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(m) => m,
+            None => {
+                let module = Rc::new(device.load_ptx(ce_backward_ptx()).map_err(|e| {
+                    crate::TensorError(format!("ce-backward PTX rejected — engine bug: {e}"))
+                })?);
+                MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+                module
+            }
+        };
+        let kernel = module
+            .kernel(name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+        kernel
+            .launch(
+                (len as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(out_buf.device_ptr()),
+                    KernelArg::U64(p_buf.device_ptr()),
+                    KernelArg::U64(t_buf.device_ptr()),
+                    KernelArg::F32(scale),
+                    KernelArg::U32(len as u32),
+                    KernelArg::U32(size as u32),
+                    KernelArg::U32(inner as u32),
+                ],
+            )
+            .map_err(|e| crate::TensorError(format!("CUDA ce-backward launch failed — {e}")))?;
+    }
+    Ok(Tensor::raw_cuda(logits.axes.clone(), out_buf))
+}
+
+/// One thread per logit element — the block decomposition names the cell and
+/// the class position; subtract one at the target, scale everything.
+fn ce_backward_ptx() -> &'static str {
+    r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry ce_bwd(
+    .param .u64 ce_bwd_out,
+    .param .u64 ce_bwd_probs,
+    .param .u64 ce_bwd_targets,
+    .param .f32 ce_bwd_scale,
+    .param .u32 ce_bwd_len,
+    .param .u32 ce_bwd_size,
+    .param .u32 ce_bwd_inner
+)
+{
+    .reg .u32 %r<16>;
+    .reg .u64 %rd<7>;
+    .reg .f32 %f<6>;
+    .reg .pred %p<4>;
+
+    ld.param.u64 %rd1, [ce_bwd_out];
+    ld.param.u64 %rd2, [ce_bwd_probs];
+    ld.param.u64 %rd3, [ce_bwd_targets];
+    ld.param.f32 %f1, [ce_bwd_scale];
+    ld.param.u32 %r1, [ce_bwd_len];
+    ld.param.u32 %r2, [ce_bwd_size];
+    ld.param.u32 %r3, [ce_bwd_inner];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r4, %r4, %r5, %r6;
+    setp.ge.u32 %p1, %r4, %r1;
+    @%p1 bra DONE;
+
+    // block decomposition: o, then class position c, then inner i.
+    mad.lo.u32 %r7, %r2, %r3, 0;
+    div.u32 %r8, %r4, %r7;
+    rem.u32 %r9, %r4, %r7;
+    div.u32 %r10, %r9, %r3;
+    rem.u32 %r11, %r9, %r3;
+    // cell id = o*inner + i; target class for this cell.
+    mad.lo.u32 %r12, %r8, %r3, %r11;
+    mad.wide.u32 %rd4, %r12, 4, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    cvt.rzi.u32.f32 %r13, %f2;
+
+    mad.wide.u32 %rd5, %r4, 4, %rd2;
+    ld.global.f32 %f3, [%rd5];
+    setp.eq.u32 %p2, %r10, %r13;
+    @!%p2 bra SCALE;
+    sub.rn.f32 %f3, %f3, 0f3F800000;
+SCALE:
+    mul.rn.f32 %f3, %f3, %f1;
+    mad.wide.u32 %rd6, %r4, 4, %rd1;
+    st.global.f32 [%rd6], %f3;
+
+DONE:
+    ret;
+}
+"
+}
+
+/// Promote a rank-0 CPU scalar onto the device of a CUDA tensor — the one
+/// principled exception to "no silent transfers", and the reasoning is written
+/// in `binary`'s dispatch: a scalar is a value, not a placement. One word
+/// across the bus; the broadcast machinery does the rest with stride zero,
+/// exactly as it does on the host.
+pub(crate) fn promote_scalar_cuda(scalar: &Rc<Tensor>, like: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    let Storage::Cuda(buf) = &like.storage else {
+        return err("promote_scalar_cuda against a CPU tensor — dispatch bug");
+    };
+    debug_assert_eq!(scalar.len(), 1);
+    let device = buf.device();
+    let out_buf = device.alloc(4).map_err(|e| {
+        crate::TensorError(format!(
+            "allocating promoted scalar on the GPU failed — {e}"
+        ))
+    })?;
+    out_buf
+        .copy_from_host(&scalar.cpu()[0].to_le_bytes())
+        .map_err(|e| crate::TensorError(format!("uploading promoted scalar failed — {e}")))?;
+    Ok(Tensor::raw_cuda(scalar.axes.clone(), out_buf))
+}
+
+/// Gather backward — the scatter-add, done honestly. Each input element's
+/// gradient is the sum of the output rows that picked it, and order is bits:
+/// the CPU accumulates in ascending index order, so one thread per input
+/// element scans the indices in exactly that order and accumulates the
+/// matches — the same additions in the same sequence, bit-exact. The cost is
+/// a scan per element; the honest note is that embedding tables make this
+/// O(input x indices) traffic, and the clever decompositions (sorting,
+/// segmented scans) are fusion-slice work — correctness first, measured.
+fn scatter_rows_ptx() -> &'static str {
+    r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry scatter_rows(
+    .param .u64 scatter_rows_out,
+    .param .u64 scatter_rows_grad,
+    .param .u64 scatter_rows_idx,
+    .param .u32 scatter_rows_len,
+    .param .u32 scatter_rows_size,
+    .param .u32 scatter_rows_inner,
+    .param .u32 scatter_rows_jcount
+)
+{
+    .reg .u32 %r<18>;
+    .reg .u64 %rd<7>;
+    .reg .f32 %f<5>;
+    .reg .pred %p<4>;
+
+    ld.param.u64 %rd1, [scatter_rows_out];
+    ld.param.u64 %rd2, [scatter_rows_grad];
+    ld.param.u64 %rd3, [scatter_rows_idx];
+    ld.param.u32 %r1, [scatter_rows_len];
+    ld.param.u32 %r2, [scatter_rows_size];
+    ld.param.u32 %r3, [scatter_rows_inner];
+    ld.param.u32 %r4, [scatter_rows_jcount];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %ntid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.u32 %r5, %r5, %r6, %r7;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra DONE;
+
+    // input element decomposition: (o, c, i) - c the row within the table.
+    mad.lo.u32 %r8, %r2, %r3, 0;
+    div.u32 %r9, %r5, %r8;
+    rem.u32 %r10, %r5, %r8;
+    div.u32 %r11, %r10, %r3;
+    rem.u32 %r12, %r10, %r3;
+
+    // scan indices in ascending order, accumulating matches - the CPU's order.
+    mov.u32 %r13, 0;
+    mov.f32 %f1, 0f00000000;
+SCAN:
+    setp.ge.u32 %p2, %r13, %r4;
+    @%p2 bra WRITE;
+    mad.wide.u32 %rd4, %r13, 4, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    cvt.rzi.u32.f32 %r14, %f2;
+    setp.eq.u32 %p3, %r14, %r11;
+    @!%p3 bra NEXT;
+    // contribution src = (o * jcount + j) * inner + i
+    mad.lo.u32 %r15, %r9, %r4, %r13;
+    mad.lo.u32 %r15, %r15, %r3, %r12;
+    mad.wide.u32 %rd5, %r15, 4, %rd2;
+    ld.global.f32 %f3, [%rd5];
+    add.rn.f32 %f1, %f1, %f3;
+NEXT:
+    add.u32 %r13, %r13, 1;
+    bra SCAN;
+
+WRITE:
+    mad.wide.u32 %rd6, %r5, 4, %rd1;
+    st.global.f32 [%rd6], %f1;
+
+DONE:
+    ret;
+}
+"
+}
+
+/// Gather backward on device — zero-initialized output, the ordered scan.
+pub(crate) fn gather_backward_cuda(
+    input: &Rc<Tensor>,
+    indices_host: &[f32],
+    grad_out: &Rc<Tensor>,
+    pos: usize,
+) -> Result<Rc<Tensor>> {
+    let Storage::Cuda(g_buf) = &grad_out.storage else {
+        return err("gather_backward_cuda with CPU gradient — dispatch bug");
+    };
+    let size = input.axes[pos].size;
+    let inner: usize = input.axes[pos + 1..].iter().map(|a| a.size).product();
+    let jcount = indices_host.len();
+    let len = input.len();
+    fits_u32(len, "gather-backward input length")?;
+    let device = g_buf.device();
+    let i_bytes: Vec<u8> = indices_host.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let i_buf = device.alloc((jcount * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!(
+            "allocating scatter indices on the GPU failed — {e}"
+        ))
+    })?;
+    i_buf
+        .copy_from_host(&i_bytes)
+        .map_err(|e| crate::TensorError(format!("uploading scatter indices failed — {e}")))?;
+    // The output starts at zero — the scan adds contributions, never assigns.
+    let zeros: Vec<u8> = vec![0u8; len.max(1) * 4];
+    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!("allocating scatter output on the GPU failed — {e}"))
+    })?;
+    out_buf
+        .copy_from_host(&zeros)
+        .map_err(|e| crate::TensorError(format!("zeroing scatter output failed — {e}")))?;
+    if len > 0 {
+        let name = "scatter_rows";
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, name.to_string(), 0);
+        let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(m) => m,
+            None => {
+                let module = Rc::new(device.load_ptx(scatter_rows_ptx()).map_err(|e| {
+                    crate::TensorError(format!("scatter PTX rejected — engine bug: {e}"))
+                })?);
+                MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+                module
+            }
+        };
+        let kernel = module
+            .kernel(name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+        kernel
+            .launch(
+                (len as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(out_buf.device_ptr()),
+                    KernelArg::U64(g_buf.device_ptr()),
+                    KernelArg::U64(i_buf.device_ptr()),
+                    KernelArg::U32(len as u32),
+                    KernelArg::U32(size as u32),
+                    KernelArg::U32(inner as u32),
+                    KernelArg::U32(jcount as u32),
+                ],
+            )
+            .map_err(|e| crate::TensorError(format!("CUDA scatter launch failed — {e}")))?;
+    }
+    Ok(Tensor::raw_cuda(input.axes.clone(), out_buf))
+}
+
+/// Narrow backward — the inverse scatter: output gradient written back into
+/// its window, zeros elsewhere. One thread per input element; the window test
+/// is arithmetic, the copy a copy — bit-exact trivially.
+fn narrow_backward_ptx() -> &'static str {
+    r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry narrow_bwd(
+    .param .u64 narrow_bwd_out,
+    .param .u64 narrow_bwd_grad,
+    .param .u32 narrow_bwd_len,
+    .param .u32 narrow_bwd_size,
+    .param .u32 narrow_bwd_inner,
+    .param .u32 narrow_bwd_start,
+    .param .u32 narrow_bwd_nlen
+)
+{
+    .reg .u32 %r<16>;
+    .reg .u64 %rd<6>;
+    .reg .f32 %f<3>;
+    .reg .pred %p<4>;
+
+    ld.param.u64 %rd1, [narrow_bwd_out];
+    ld.param.u64 %rd2, [narrow_bwd_grad];
+    ld.param.u32 %r1, [narrow_bwd_len];
+    ld.param.u32 %r2, [narrow_bwd_size];
+    ld.param.u32 %r3, [narrow_bwd_inner];
+    ld.param.u32 %r4, [narrow_bwd_start];
+    ld.param.u32 %r5, [narrow_bwd_nlen];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.u32 %r6, %r6, %r7, %r8;
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra DONE;
+
+    // input decomposition: (o, c, i) along the narrowed axis.
+    mad.lo.u32 %r9, %r2, %r3, 0;
+    div.u32 %r10, %r6, %r9;
+    rem.u32 %r11, %r6, %r9;
+    div.u32 %r12, %r11, %r3;
+    rem.u32 %r13, %r11, %r3;
+
+    mov.f32 %f1, 0f00000000;
+    // inside the window? c in [start, start+nlen)
+    setp.lt.u32 %p2, %r12, %r4;
+    @%p2 bra WRITE;
+    add.u32 %r14, %r4, %r5;
+    setp.ge.u32 %p3, %r12, %r14;
+    @%p3 bra WRITE;
+    // src = (o * nlen + (c - start)) * inner + i
+    sub.u32 %r15, %r12, %r4;
+    mad.lo.u32 %r15, %r10, %r5, %r15;
+    mad.lo.u32 %r15, %r15, %r3, %r13;
+    mad.wide.u32 %rd4, %r15, 4, %rd2;
+    ld.global.f32 %f1, [%rd4];
+WRITE:
+    mad.wide.u32 %rd5, %r6, 4, %rd1;
+    st.global.f32 [%rd5], %f1;
+
+DONE:
+    ret;
+}
+"
+}
+
+/// Narrow backward on device — window test plus copy, nothing else.
+pub(crate) fn narrow_backward_cuda(
+    input: &Rc<Tensor>,
+    grad_out: &Rc<Tensor>,
+    pos: usize,
+    start: usize,
+    len: usize,
+) -> Result<Rc<Tensor>> {
+    let Storage::Cuda(g_buf) = &grad_out.storage else {
+        return err("narrow_backward_cuda with CPU gradient — dispatch bug");
+    };
+    let size = input.axes[pos].size;
+    let inner: usize = input.axes[pos + 1..].iter().map(|a| a.size).product();
+    let total = input.len();
+    fits_u32(total, "narrow-backward input length")?;
+    let device = g_buf.device();
+    let out_buf = device.alloc((total * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!(
+            "allocating narrow-backward output on the GPU failed — {e}"
+        ))
+    })?;
+    if total > 0 {
+        let name = "narrow_bwd";
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, name.to_string(), 0);
+        let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(m) => m,
+            None => {
+                let module = Rc::new(device.load_ptx(narrow_backward_ptx()).map_err(|e| {
+                    crate::TensorError(format!("narrow-backward PTX rejected — engine bug: {e}"))
+                })?);
+                MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+                module
+            }
+        };
+        let kernel = module
+            .kernel(name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+        kernel
+            .launch(
+                (total as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(out_buf.device_ptr()),
+                    KernelArg::U64(g_buf.device_ptr()),
+                    KernelArg::U32(total as u32),
+                    KernelArg::U32(size as u32),
+                    KernelArg::U32(inner as u32),
+                    KernelArg::U32(start as u32),
+                    KernelArg::U32(len as u32),
+                ],
+            )
+            .map_err(|e| crate::TensorError(format!("CUDA narrow-backward launch failed — {e}")))?;
+    }
+    Ok(Tensor::raw_cuda(input.axes.clone(), out_buf))
+}
+
 fn reduce_ptx() -> &'static str {
     r"
 .version 8.0

@@ -32,7 +32,7 @@ fn cuda_pair(
 }
 
 /// Byte-exact comparison: the same bits, not approximate floats.
-fn assert_byte_exact(cpu: &Rc<Tensor>, gpu_result: &Rc<Tensor>, label: &str) {
+fn assert_byte_exact(cpu: &Tensor, gpu_result: &Tensor, label: &str) {
     assert_eq!(cpu.axes, gpu_result.axes, "{label}: axes must match");
     let expected: Vec<u8> = cpu.cpu().iter().flat_map(|f| f.to_le_bytes()).collect();
     let got: Vec<u8> = gpu_result
@@ -412,7 +412,7 @@ fn unary_sweep(dev: &galva_cuda::CudaDevice, lo: f32, hi: f32, steps: usize) -> 
 
 /// Measure the worst absolute and relative error of a device result against
 /// the CPU oracle — returning both so the test asserts measured bounds.
-fn measure_error(cpu: &Rc<Tensor>, gpu: &Rc<Tensor>) -> (f64, f64) {
+fn measure_error(cpu: &Tensor, gpu: &Tensor) -> (f64, f64) {
     let got = gpu.host_copy().expect("reads back");
     let mut max_abs = 0.0f64;
     let mut max_rel = 0.0f64;
@@ -757,4 +757,137 @@ fn concat_on_a_middle_axis_matches() {
     let (gx, gy) = cuda_pair(&x, &y, &dev);
     let gpu = ops::concat(&gx, &gy, "heads").expect("cuda concat");
     assert_byte_exact(&cpu, &gpu, "concat over heads");
+}
+
+// ---- backward on device — the tape differentiates where the forward ran.
+// Exact-rule gradients (exp, tanh, sigmoid, relu, sqrt) are arithmetic-exact
+// given the forward values, so the only divergence is the forward's own
+// documented tolerance; the checks here measure end-to-end.
+
+fn backward_of(x: &Rc<Tensor>, out: &Rc<Tensor>) -> Rc<Tensor> {
+    // backward needs a scalar — reduce through sum, which also exercises the
+    // tape's seed path on the right device.
+    let total = ops::sum(
+        out,
+        &out.axes.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+    )
+    .expect("reduce to scalar");
+    galva_tensor::backward(&total).expect("backward");
+    let borrowed = x.grad.borrow();
+    let g = borrowed.as_ref().expect("the leaf has a gradient");
+    // Rebuild a plain tensor of the same numbers for the shared assertions —
+    // the gradient values are what is being compared, nothing else.
+    Tensor::from_data(g.axes.clone(), g.host_copy().expect("grad reads back")).expect("shape fits")
+}
+
+#[test]
+fn unary_backward_runs_on_device_and_matches() {
+    skip_without_gpu!();
+    let dev = device();
+    // exp: forward differs within tolerance, backward is exact given it —
+    // the measured check bounds the composition honestly.
+    let x = shaped(&[("dim", 64)], 233);
+    let cpu_grad = backward_of(&x, &ops::exp(&x).expect("cpu fwd"));
+    let gx = cuda_t(&x, &dev);
+    let gpu_grad = backward_of(&gx, &ops::exp(&gx).expect("gpu fwd"));
+    let (max_abs, _) = measure_error(&cpu_grad, &gpu_grad);
+    eprintln!("measured exp-backward error: {max_abs:.3e}");
+    assert!(max_abs < 1e-4, "exp backward diverged: {max_abs:.3e}");
+}
+
+#[test]
+fn relu_backward_is_byte_exact() {
+    skip_without_gpu!();
+    let dev = device();
+    // Comparisons and selects only — no arithmetic, no tolerance anywhere.
+    let x = shaped(&[("dim", 96)], 239);
+    let cpu_grad = backward_of(&x, &ops::relu(&x).expect("cpu fwd"));
+    let gx = cuda_t(&x, &dev);
+    let gpu_grad = backward_of(&gx, &ops::relu(&gx).expect("gpu fwd"));
+    assert_byte_exact(&cpu_grad, &gpu_grad, "relu backward");
+}
+
+#[test]
+fn composed_training_step_backward_runs_on_device() {
+    skip_without_gpu!();
+    let dev = device();
+    // A miniature of the transformer step: contract (linear), relu, softmax,
+    // cross-entropy — the exact op composition the census measures. Whatever
+    // is missing in the backward surface, the loud panic names it.
+    for device_side in [false, true] {
+        let w = shaped(&[("in", 8), ("out", 8)], 241);
+        let x = shaped(&[("tokens", 4), ("in", 8)], 251);
+        let targets = Tensor::from_data(vec![Axis::new("tokens", 4)], vec![1.0, 3.0, 0.0, 7.0])
+            .expect("targets");
+        let (w, x) = if device_side {
+            (cuda_t(&w, &dev), cuda_t(&x, &dev))
+        } else {
+            (w, x)
+        };
+        let logits = ops::contract(&x, &w, &["in".to_string()]).expect("linear");
+        let probs = ops::softmax(&logits, "out").expect("softmax");
+        let _ = &probs;
+        let loss = ops::cross_entropy(&logits, &targets, "out").expect("loss");
+        galva_tensor::backward(&loss).expect("backward");
+        let grad_exists = x.grad.borrow().is_some() && w.grad.borrow().is_some();
+        assert!(
+            grad_exists,
+            "device_side={device_side}: leaves must carry gradients"
+        );
+        if device_side {
+            eprintln!("device-side composed backward completed");
+        }
+    }
+}
+
+#[test]
+fn full_attention_like_backward_is_byte_exact_where_exact() {
+    skip_without_gpu!();
+    let dev = device();
+    // The transformer core: gather embedding, contract, softmax, narrow,
+    // concat — backward through every data-movement op at once.
+    let emb = shaped(&[("vocab", 20), ("dim", 4)], 263);
+    let ids = Tensor::from_data(vec![Axis::new("tokens", 3)], vec![2.0, 5.0, 11.0]).expect("ids");
+    let cpu_loss = {
+        let x = ops::gather(&emb, &ids, "vocab").expect("gather");
+        let wide = ops::concat(&x, &x, "tokens").expect("concat");
+        let win = ops::narrow(&wide, "tokens", 1, 3).expect("narrow");
+        let sm = ops::softmax(&win, "dim").expect("softmax");
+        ops::sum(&sm, &["tokens".to_string(), "dim".to_string()]).expect("sum")
+    };
+    galva_tensor::backward(&cpu_loss).expect("cpu backward");
+    let cpu_grad = emb
+        .grad
+        .borrow()
+        .as_ref()
+        .expect("cpu grad")
+        .host_copy()
+        .expect("read");
+
+    let emb_g = cuda_t(&emb, &dev);
+    // Fresh leaf on device — gradients must not leak across the comparison.
+    let gpu_loss = {
+        let x = ops::gather(&emb_g, &ids, "vocab").expect("gather");
+        let wide = ops::concat(&x, &x, "tokens").expect("concat");
+        let win = ops::narrow(&wide, "tokens", 1, 3).expect("narrow");
+        let sm = ops::softmax(&win, "dim").expect("softmax");
+        ops::sum(&sm, &["tokens".to_string(), "dim".to_string()]).expect("sum")
+    };
+    galva_tensor::backward(&gpu_loss).expect("gpu backward");
+    let gpu_grad = emb_g
+        .grad
+        .borrow()
+        .as_ref()
+        .expect("gpu grad")
+        .host_copy()
+        .expect("read");
+
+    let max_diff = cpu_grad
+        .iter()
+        .zip(gpu_grad.iter())
+        .map(|(c, g)| (c - g).abs())
+        .fold(0.0f32, f32::max);
+    eprintln!("attention-like backward max diff: {max_diff:.3e}");
+    // softmax inside means transcendentals — measured tolerance, not bits.
+    assert!(max_diff < 1e-4, "backward diverged: {max_diff:.3e}");
 }

@@ -227,6 +227,21 @@ impl Tensor {
     /// data is immutable after construction, so shared ownership can never
     /// observe a mutation. `split_axis` is the honest user: the data does not
     /// move, only the shape's meaning changes.
+    /// The nodeless shared constructor — backward internals relabel without
+    /// creating tape. Sharing stays sound for the same reason: immutability.
+    pub(crate) fn raw_cuda_shared_plain(
+        axes: Vec<Axis>,
+        buf: std::rc::Rc<galva_cuda::CudaBuffer>,
+    ) -> Rc<Tensor> {
+        Rc::new(Tensor {
+            id: next_id(),
+            axes,
+            storage: Storage::Cuda(buf),
+            grad: RefCell::new(None),
+            node: None,
+        })
+    }
+
     pub(crate) fn raw_cuda_shared(
         op: Op,
         inputs: Vec<Rc<Tensor>>,

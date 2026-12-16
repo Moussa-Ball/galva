@@ -58,16 +58,28 @@ fn binary(
     );
 
     // Device dispatch comes before every fast path (ADR 0017): residency decides
-    // who computes, never a silent transfer. Scalars on the wrong side of the bus
-    // are a placement question the placement slice answers — today the error names
-    // the situation honestly.
+    // who computes, never a silent transfer — with one principled exception,
+    // documented rather than hidden: a rank-0 CPU scalar is not a placement at
+    // all but a pure value that materialized from a literal. It has no device
+    // semantics of its own, so meeting a CUDA tensor it promotes — one word
+    // across the bus, exactly once per scalar per operation. A CPU tensor with
+    // real shape is a different matter: it represents data that lives somewhere,
+    // and mixing it still errors in plain words.
     match (&a.storage, &b.storage) {
         (Storage::Cuda(_), Storage::Cuda(_)) => {
             return crate::cuda::binary_cuda(a, b, op, &axes);
         }
+        (Storage::Cuda(_), Storage::Cpu(_)) if b.len() == 1 => {
+            let promoted = crate::cuda::promote_scalar_cuda(b, a)?;
+            return crate::cuda::binary_cuda(a, &promoted, op, &axes);
+        }
+        (Storage::Cpu(_), Storage::Cuda(_)) if a.len() == 1 => {
+            let promoted = crate::cuda::promote_scalar_cuda(a, b)?;
+            return crate::cuda::binary_cuda(&promoted, b, op, &axes);
+        }
         (Storage::Cuda(_), _) | (_, Storage::Cuda(_)) => {
             return err(
-                "one operand lives on the GPU and the other on the CPU — operations                  never transfer silently. Move data explicitly (scalar promotion                  arrives with the device-placement slice, ADR 0017)"
+                "one operand lives on the GPU and the other on the CPU — operations                  never transfer silently. Move data explicitly with `device`"
                     .to_string(),
             );
         }

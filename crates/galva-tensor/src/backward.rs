@@ -42,9 +42,16 @@ pub fn backward(loss: &Rc<Tensor>) -> Result<()> {
         nodes.insert(t.id, t);
     }
 
-    // Adjoints: accumulated gradient per tensor id. Seed with dLoss/dLoss = 1.
+    // Adjoints: accumulated gradient per tensor id. Seed with dLoss/dLoss = 1 —
+    // on the loss's own device, because the tape runs where the forward ran;
+    // a CPU seed into a device graph is the mixing the dispatch refuses.
+    let seed = if loss.on_cuda() {
+        crate::cuda::ones_seed_cuda(loss)?
+    } else {
+        Tensor::ones(loss.axes.clone())
+    };
     let mut adjoints: HashMap<u64, Rc<Tensor>> = HashMap::new();
-    adjoints.insert(loss.id, Tensor::ones(loss.axes.clone()));
+    adjoints.insert(loss.id, seed);
 
     // Decreasing id order is reverse topological order.
     let mut ordered: Vec<_> = nodes.values().cloned().collect();
@@ -89,7 +96,13 @@ impl Tensor {
         Tensor {
             id: self.id,
             axes: self.axes.clone(),
-            storage: Storage::Cpu(self.cpu().to_vec()),
+            // Gradients live where they were computed — a CUDA adjoint stays
+            // on device, sharing the allocation (sound: data is immutable
+            // after construction, so sharing can never observe a mutation).
+            storage: match &self.storage {
+                Storage::Cpu(v) => Storage::Cpu(v.clone()),
+                Storage::Cuda(buf) => Storage::Cuda(buf.clone()),
+            },
             grad: std::cell::RefCell::new(None),
             node: None,
         }
@@ -105,8 +118,12 @@ fn fused_unary_backward(
     input: &Rc<Tensor>,
     output: &Rc<Tensor>,
     grad_out: &Rc<Tensor>,
+    op: &Op,
     f: impl Fn(f32, f32, f32) -> f32,
 ) -> Result<Rc<Tensor>> {
+    if input.on_cuda() {
+        return crate::cuda::unary_backward_cuda(input, output, grad_out, op);
+    }
     // Elementwise unary ops preserve shape exactly, so cell i means the same
     // coordinates in all three tensors — no index arithmetic at all.
     debug_assert_eq!(input.axes, output.axes);
@@ -150,7 +167,12 @@ fn backward_node(
             // pass computing both gradients at once. Per element the exact
             // operations of the composition in the exact same order, so
             // bit-for-bit identical: ga = g / b; t1 = b*b; t2 = g*a; gb = -(t2/t1).
-            if inputs[0].axes == inputs[1].axes && inputs[0].axes == grad_out.axes {
+            // On device the composition itself dispatches — the fusion is a
+            // host optimization, never a correctness requirement.
+            if inputs[0].axes == inputs[1].axes
+                && inputs[0].axes == grad_out.axes
+                && !inputs[0].on_cuda()
+            {
                 let (a, b) = (&inputs[0], &inputs[1]);
                 let mut ga_data = Vec::with_capacity(a.cpu().len());
                 let mut gb_data = Vec::with_capacity(a.cpu().len());
@@ -180,6 +202,7 @@ fn backward_node(
             &inputs[0],
             output,
             grad_out,
+            &Op::Neg,
             |_, _, g| -g,
         )?)]),
         Op::PowConst(exponent) => {
@@ -190,6 +213,7 @@ fn backward_node(
                 &inputs[0],
                 output,
                 grad_out,
+                &Op::PowConst(*exponent),
                 move |x, _, g| {
                     let c = x.powf(e - 1.0);
                     let sc = c * e;
@@ -201,12 +225,14 @@ fn backward_node(
             &inputs[0],
             output,
             grad_out,
+            &Op::Exp,
             |_, y, g| g * y,
         )?)]),
         Op::Log => Ok(vec![Some(fused_unary_backward(
             &inputs[0],
             output,
             grad_out,
+            &Op::Log,
             |x, _, g| g / x,
         )?)]),
         Op::Sqrt => {
@@ -215,6 +241,7 @@ fn backward_node(
                 &inputs[0],
                 output,
                 grad_out,
+                &Op::Sqrt,
                 |_, y, g| {
                     let t = y * 2.0;
                     g / t
@@ -227,6 +254,7 @@ fn backward_node(
                 &inputs[0],
                 output,
                 grad_out,
+                &Op::Tanh,
                 |_, y, g| {
                     let sq = y * y;
                     let om = 1.0 - sq;
@@ -238,12 +266,14 @@ fn backward_node(
             &inputs[0],
             output,
             grad_out,
+            &Op::Sin,
             |x, _, g| g * x.cos(),
         )?)]),
         Op::Cos => Ok(vec![Some(fused_unary_backward(
             &inputs[0],
             output,
             grad_out,
+            &Op::Cos,
             |x, _, g| -g * x.sin(),
         )?)]),
         Op::PowBase(base) => {
@@ -253,10 +283,21 @@ fn backward_node(
                 &inputs[0],
                 output,
                 grad_out,
+                &Op::PowBase(*base),
                 move |_, y, g| g * y * ln,
             )?)])
         }
         Op::Relu => {
+            // The rule is the same shape as the fused family — on device it
+            // rides the ternary kernel with its predicated-select core.
+            if inputs[0].on_cuda() {
+                return Ok(vec![Some(crate::cuda::unary_backward_cuda(
+                    &inputs[0],
+                    output,
+                    grad_out,
+                    &Op::Relu,
+                )?)]);
+            }
             let mut data = vec![0.0f32; inputs[0].cpu().len()];
             for (i, &v) in inputs[0].cpu().iter().enumerate() {
                 data[i] = if v > 0.0 { grad_out.cpu()[i] } else { 0.0 };
@@ -269,6 +310,7 @@ fn backward_node(
                 &inputs[0],
                 output,
                 grad_out,
+                &Op::Sigmoid,
                 |_, y, g| {
                     let om = 1.0 - y;
                     let d = y * om;
@@ -297,6 +339,12 @@ fn backward_node(
             // identical), then write y*(g - dot) — one allocation instead of
             // five intermediate tensors.
             let y = output;
+            if y.on_cuda() {
+                let pos = y.axis_index(over).unwrap();
+                return Ok(vec![Some(crate::cuda::softmax_backward_cuda(
+                    y, grad_out, pos,
+                )?)]);
+            }
             let pos = y.axis_index(over).unwrap();
             let size = y.axes[pos].size;
             let inner: usize = y.axes[pos + 1..].iter().map(|a| a.size).product();
@@ -330,6 +378,19 @@ fn backward_node(
             let size = input.axes[pos].size;
             let inner: usize = input.axes[pos + 1..].iter().map(|a| a.size).product();
             let outer: usize = input.axes[..pos].iter().map(|a| a.size).product();
+            if input.on_cuda() {
+                let idx_host: Vec<f32> = if indices.on_cuda() {
+                    indices.host_copy()?
+                } else {
+                    indices.cpu().to_vec()
+                };
+                return Ok(vec![
+                    Some(crate::cuda::gather_backward_cuda(
+                        input, &idx_host, grad_out, pos,
+                    )?),
+                    None,
+                ]);
+            }
             let idx_count = indices.len();
             let mut data = vec![0.0f32; input.len()];
             for o in 0..outer {
@@ -357,6 +418,11 @@ fn backward_node(
             let input = &inputs[0];
             let pos = input.axis_index(over).unwrap();
             let size = input.axes[pos].size;
+            if input.on_cuda() {
+                return Ok(vec![Some(crate::cuda::narrow_backward_cuda(
+                    input, grad_out, pos, *start, *len,
+                )?)]);
+            }
             let inner: usize = input.axes[pos + 1..].iter().map(|a| a.size).product();
             let outer: usize = input.axes[..pos].iter().map(|a| a.size).product();
             let mut data = vec![0.0f32; input.cpu().len()];
@@ -497,8 +563,10 @@ fn backward_node(
             let right = grad_out.axes[grad_out.axis_index(over).unwrap()].size - left;
             let grad_x = crate::ops::narrow(grad_out, over, 0, *left)?;
             let grad_y = crate::ops::narrow(grad_out, over, *left, right)?;
-            let leaf_x = Tensor::from_data(inputs[0].axes.clone(), grad_x.cpu().to_vec())?;
-            let leaf_y = Tensor::from_data(inputs[1].axes.clone(), grad_y.cpu().to_vec())?;
+            // The narrowed slices ARE the gradients — same axes, same numbers;
+            // relabeling is free of copies wherever the data lives.
+            let leaf_x = relabel_preserving_device(&grad_x, inputs[0].axes.clone())?;
+            let leaf_y = relabel_preserving_device(&grad_y, inputs[1].axes.clone())?;
             Ok(vec![Some(leaf_x), Some(leaf_y)])
         }
         Op::Scalar => Ok(vec![None]),
@@ -657,6 +725,23 @@ fn backward_cross_entropy(
     let probs = softmax(logits, classes)?;
     let pos = logits.axis_index(classes).unwrap();
     let size = logits.axis(classes).unwrap().size;
+    if logits.on_cuda() {
+        let inner_d: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
+        let outer_d: usize = logits.axes[..pos].iter().map(|a| a.size).product();
+        let cells_d = outer_d * inner_d.max(1);
+        let t_host: Vec<f32> = if targets.on_cuda() {
+            targets.host_copy()?
+        } else {
+            targets.cpu().to_vec()
+        };
+        let scale = grad_out.host_copy()?[0] / cells_d as f32;
+        return Ok(vec![
+            Some(crate::cuda::cross_entropy_backward_cuda(
+                logits, &t_host, &probs, scale, pos,
+            )?),
+            None,
+        ]);
+    }
     let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner;
@@ -682,6 +767,16 @@ fn backward_cross_entropy(
 
 /// Movement operations (flat, rename, arrange): backward moves the gradient back
 /// the other way. Movement never changes values, only their arrangement.
+/// A metadata-only relabeling that respects residency: on device the buffer
+/// is shared outright — the data does not move, exactly as the forward
+/// movement ops promise — and on the host it copies as it always has.
+fn relabel_preserving_device(x: &Rc<Tensor>, axes: Vec<Axis>) -> Result<Rc<Tensor>> {
+    if let Storage::Cuda(buf) = &x.storage {
+        return Ok(Tensor::raw_cuda_shared_plain(axes, buf.clone()));
+    }
+    Tensor::from_data(axes, x.cpu().to_vec())
+}
+
 fn backward_movement(
     output: &Rc<Tensor>,
     node: &crate::Node,
@@ -702,7 +797,7 @@ fn backward_movement(
                     axes[pos].name = to.clone();
                 }
             }
-            let relabeled = Tensor::from_data(axes, grad_out.cpu().to_vec())?;
+            let relabeled = relabel_preserving_device(grad_out, axes)?;
             arrange_shapeless(&relabeled, &input.axes).map(|g| vec![Some(g)])
         }
         Op::Arrange { .. } => arrange_shapeless(grad_out, &input.axes).map(|g| vec![Some(g)]),
@@ -710,7 +805,7 @@ fn backward_movement(
             // Forward keeps the data exactly where it is — only axis meaning
             // changes — so backward is the same relabeling in reverse.
             let _ = output;
-            Tensor::from_data(input.axes.clone(), grad_out.cpu().to_vec()).map(|g| vec![Some(g)])
+            relabel_preserving_device(grad_out, input.axes.clone()).map(|g| vec![Some(g)])
         }
         _ => unreachable!(),
     }
