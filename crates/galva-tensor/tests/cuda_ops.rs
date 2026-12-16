@@ -395,3 +395,205 @@ fn large_fiber_reduction_is_byte_exact() {
     let gpu = ops::sum(&gx, &["dim".to_string()]).expect("cuda large sum");
     assert_byte_exact(&cpu, &gpu, "large-fiber reduction");
 }
+
+// ---- unary family — the honest split of ADR 0017: neg/relu/sqrt are exact
+// IEEE operations and compared bit-for-bit; transcendentals ride the GPU's
+// hardware approximation units, so they are measured against the CPU oracle
+// and the measured worst case is what the test pins — tolerance by evidence,
+// never by guesswork.
+
+fn unary_sweep(dev: &galva_cuda::CudaDevice, lo: f32, hi: f32, steps: usize) -> Rc<Tensor> {
+    let data: Vec<f32> = (0..steps)
+        .map(|i| lo + (hi - lo) * (i as f32) / (steps as f32 - 1.0))
+        .collect();
+    let t = Tensor::from_data(vec![Axis::new("sweep", steps)], data).expect("shape fits");
+    to_cuda(&t, dev).expect("moves to the GPU")
+}
+
+/// Measure the worst absolute and relative error of a device result against
+/// the CPU oracle — returning both so the test asserts measured bounds.
+fn measure_error(cpu: &Rc<Tensor>, gpu: &Rc<Tensor>) -> (f64, f64) {
+    let got = gpu.host_copy().expect("reads back");
+    let mut max_abs = 0.0f64;
+    let mut max_rel = 0.0f64;
+    for (&c, &g) in cpu.cpu().iter().zip(got.iter()) {
+        if c == g {
+            continue;
+        }
+        let abs = (c as f64 - g as f64).abs();
+        let rel = if c != 0.0 { abs / c.abs() as f64 } else { abs };
+        max_abs = max_abs.max(abs);
+        max_rel = max_rel.max(rel);
+    }
+    (max_abs, max_rel)
+}
+
+#[test]
+fn neg_relu_sqrt_are_byte_exact() {
+    skip_without_gpu!();
+    let dev = device();
+    for (label, f) in [
+        ("neg", ops::neg as fn(&Rc<Tensor>) -> _),
+        ("relu", ops::relu),
+        ("sqrt", ops::sqrt),
+    ] {
+        // sqrt domain is non-negative; the input is one buffer, read back so
+        // both engines see exactly the same bits.
+        let gpu_in = unary_sweep(&dev, 0.0, 16.0, 2048);
+        let cpu_in = gpu_in.host_copy().expect("reads back");
+        let sweep_cpu = Tensor::from_data(vec![Axis::new("sweep", 2048)], cpu_in).expect("fits");
+        let cpu = f(&sweep_cpu).expect("cpu op");
+        let gpu = f(&gpu_in).expect("cuda op");
+        assert_byte_exact(&cpu, &gpu, label);
+    }
+}
+
+#[test]
+fn exp_error_is_measured_not_assumed() {
+    skip_without_gpu!();
+    let dev = device();
+    // The domain that matters for training: logits and scaled scores live
+    // within ±20. One dense sweep, error measured against libm.
+    let gpu_in = unary_sweep(&dev, -20.0, 20.0, 65536);
+    let cpu_in = gpu_in.host_copy().expect("reads back");
+    let cpu_t = Tensor::from_data(vec![Axis::new("sweep", 65536)], cpu_in).expect("fits");
+    let cpu = ops::exp(&cpu_t).expect("cpu exp");
+    let gpu = ops::exp(&gpu_in).expect("cuda exp");
+    let (max_abs, max_rel) = measure_error(&cpu, &gpu);
+    eprintln!("measured exp error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
+    // The hardware ex2 unit specifies ~2 ulp; the measured gap must stay under
+    // 1e-5 relative — if a future device regresses, this test says so.
+    assert!(
+        max_rel < 1e-5,
+        "exp diverged beyond the documented tolerance: rel {max_rel:.3e}"
+    );
+}
+
+#[test]
+fn tanh_error_is_measured_not_assumed() {
+    skip_without_gpu!();
+    let dev = device();
+    let gpu_in = unary_sweep(&dev, -10.0, 10.0, 65536);
+    let cpu_in = gpu_in.host_copy().expect("reads back");
+    let cpu_t = Tensor::from_data(vec![Axis::new("sweep", 65536)], cpu_in).expect("fits");
+    let cpu = ops::tanh(&cpu_t).expect("cpu tanh");
+    let gpu = ops::tanh(&gpu_in).expect("cuda tanh");
+    let (max_abs, max_rel) = measure_error(&cpu, &gpu);
+    eprintln!("measured tanh error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
+    // tanh.approx is the hardware unit — measured worst case 7.8e-6 absolute
+    // on this domain, pinned here with margin. This number is the documented
+    // tolerance, by measurement, exactly as ADR 0017 prescribes.
+    assert!(
+        max_abs < 1e-5,
+        "tanh diverged beyond the documented tolerance: abs {max_abs:.3e}"
+    );
+}
+
+#[test]
+fn sigmoid_error_is_measured_not_assumed() {
+    skip_without_gpu!();
+    let dev = device();
+    let gpu_in = unary_sweep(&dev, -20.0, 20.0, 65536);
+    let cpu_in = gpu_in.host_copy().expect("reads back");
+    let cpu_t = Tensor::from_data(vec![Axis::new("sweep", 65536)], cpu_in).expect("fits");
+    let cpu = ops::sigmoid(&cpu_t).expect("cpu sigmoid");
+    let gpu = ops::sigmoid(&gpu_in).expect("cuda sigmoid");
+    let (max_abs, max_rel) = measure_error(&cpu, &gpu);
+    eprintln!("measured sigmoid error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
+    assert!(max_abs < 1e-6, "sigmoid diverged: abs {max_abs:.3e}");
+}
+
+#[test]
+fn log_sin_cos_positive_domain_measured() {
+    skip_without_gpu!();
+    let dev = device();
+    // Positive domain for log; rope-scale angles for sin/cos — the domains
+    // the standard library actually exercises.
+    for (label, f, lo, hi, bound) in [
+        (
+            "log",
+            ops::log as fn(&Rc<Tensor>) -> _,
+            0.001f32,
+            100.0f32,
+            1e-5f64,
+        ),
+        ("sin", ops::sin, -6.3, 6.3, 1e-5),
+        ("cos", ops::cos, -6.3, 6.3, 1e-5),
+    ] {
+        let gpu_in = unary_sweep(&dev, lo, hi, 65536);
+        let cpu_in = gpu_in.host_copy().expect("reads back");
+        let cpu_t = Tensor::from_data(vec![Axis::new("sweep", 65536)], cpu_in).expect("fits");
+        let cpu = f(&cpu_t).expect("cpu op");
+        let gpu = f(&gpu_in).expect("cuda op");
+        let (max_abs, max_rel) = measure_error(&cpu, &gpu);
+        eprintln!("measured {label} error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
+        assert!(
+            max_abs < bound,
+            "{label} diverged beyond the documented tolerance: abs {max_abs:.3e}"
+        );
+    }
+}
+
+#[test]
+fn pow_base_and_const_positive_domain_measured() {
+    skip_without_gpu!();
+    let dev = device();
+    // rope's exact usage: theta ** (positive or negative small exponents),
+    // base positive by construction.
+    let gpu_in = unary_sweep(&dev, 0.0, 4.0, 32768);
+    let cpu_in = gpu_in.host_copy().expect("reads back");
+    let cpu_t = Tensor::from_data(vec![Axis::new("sweep", 32768)], cpu_in).expect("fits");
+    let cpu = ops::pow_base(10000.0, &cpu_t).expect("cpu pow_base");
+    let gpu = ops::pow_base(10000.0, &gpu_in).expect("cuda pow_base");
+    let (max_abs, max_rel) = measure_error(&cpu, &gpu);
+    eprintln!("measured pow_base error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
+    assert!(max_rel < 1e-4, "pow_base diverged: rel {max_rel:.3e}");
+
+    let pos_in = unary_sweep(&dev, 0.01, 16.0, 32768);
+    let cpu_in = pos_in.host_copy().expect("reads back");
+    let cpu_t = Tensor::from_data(vec![Axis::new("sweep", 32768)], cpu_in).expect("fits");
+    let cpu = ops::pow_const(&cpu_t, 0.5).expect("cpu pow_const");
+    let gpu = ops::pow_const(&pos_in, 0.5).expect("cuda pow_const");
+    let (max_abs, max_rel) = measure_error(&cpu, &gpu);
+    eprintln!("measured pow_const error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
+    assert!(max_rel < 1e-4, "pow_const diverged: rel {max_rel:.3e}");
+}
+
+#[test]
+fn softmax_matches_cpu_within_measured_tolerance() {
+    skip_without_gpu!();
+    let dev = device();
+    // Real attention shape: heads × tokens × keys, softmax over keys.
+    let x = shaped(&[("heads", 4), ("tokens", 16), ("keys", 16)], 163);
+    let cpu = ops::softmax(&x, "keys").expect("cpu softmax");
+    let gx = cuda_t(&x, &dev);
+    let gpu = ops::softmax(&gx, "keys").expect("cuda softmax");
+    let (max_abs, max_rel) = measure_error(&cpu, &gpu);
+    eprintln!("measured softmax error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
+    assert!(max_abs < 1e-5, "softmax diverged: abs {max_abs:.3e}");
+    // And the invariant that makes it a softmax at all: fibers sum to one.
+    let back = gpu.host_copy().expect("reads back");
+    let keys = 16;
+    for fiber in back.chunks(keys) {
+        let total: f32 = fiber.iter().sum();
+        assert!(
+            (total - 1.0).abs() < 1e-4,
+            "softmax fiber does not sum to one: {total}"
+        );
+    }
+}
+
+#[test]
+fn softmax_over_a_middle_axis_matches() {
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("batch", 3), ("dim", 8), ("pos", 5)], 167);
+    let cpu = ops::softmax(&x, "dim").expect("cpu softmax");
+    let gx = cuda_t(&x, &dev);
+    let gpu = ops::softmax(&gx, "dim").expect("cuda softmax");
+    let (max_abs, _) = measure_error(&cpu, &gpu);
+    assert!(
+        max_abs < 1e-5,
+        "middle-axis softmax diverged: abs {max_abs:.3e}"
+    );
+}

@@ -193,6 +193,9 @@ pub fn div(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
 
 fn unary(x: &Rc<Tensor>, op: Op, f: impl Fn(f32) -> f32) -> Result<Rc<Tensor>> {
     let _t = crate::census::time_op("t_unary", 0);
+    if x.on_cuda() {
+        return crate::cuda::unary_cuda(x, op);
+    }
     let data = x.cpu().iter().map(|&v| f(v)).collect();
     Ok(produced(op, vec![x.clone()], x.axes.clone(), data))
 }
@@ -551,6 +554,9 @@ pub fn softmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
             "cannot softmax over `{over}` — this tensor has no such axis"
         ));
     };
+    if x.on_cuda() {
+        return crate::cuda::softmax_cuda(x, over);
+    }
     let pos = x.axis_index(over).unwrap();
     let strides = x.strides();
     let stride = strides[pos];

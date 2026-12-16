@@ -158,7 +158,7 @@ DONE:
 }
 
 /// The cache key: device ordinal, operation, rank — one JIT compilation per triple.
-type ModuleKey = (u64, &'static str, usize);
+type ModuleKey = (u64, String, usize);
 
 /// Generate a monomorphized gather kernel — the device twin of `arrange`'s
 /// general path: every output element copies one input element, the source
@@ -250,21 +250,25 @@ fn module_for(
     let key_str = binary_op_key(op);
     let name = format!("ew_{key_str}_r{rank}");
     let device_key = device.ordinal() as u64;
-    let cached = MODULES.with(|m| m.borrow().get(&(device_key, key_str, rank)).cloned());
+    let cached = MODULES.with(|m| {
+        m.borrow()
+            .get(&(device_key, key_str.to_string(), rank))
+            .cloned()
+    });
     if let Some(module) = cached {
         return Ok((module, name));
     }
     let core =
-        binary_core(op).expect("binary_core covers every dispatched op — dispatch bug otherwise");
+        binary_core(op).expect("binary_core covers every dispatched op - dispatch bug otherwise");
     let ptx = binary_ptx(&name, core, rank);
     let module = Rc::new(device.load_ptx(&ptx).map_err(|e| {
         crate::TensorError(format!(
-            "generated PTX for {name} was rejected — engine bug: {e}"
+            "generated PTX for {name} was rejected - engine bug: {e}"
         ))
     })?);
     MODULES.with(|m| {
         m.borrow_mut()
-            .insert((device_key, key_str, rank), module.clone())
+            .insert((device_key, key_str.to_string(), rank), module.clone())
     });
     Ok((module, name))
 }
@@ -282,12 +286,12 @@ pub(crate) fn binary_cuda(
     let rank = axes.len();
     if rank > MAX_RANK {
         return err(format!(
-            "CUDA elementwise kernels decompose up to rank {MAX_RANK} — this broadcast has rank {rank}; \
+            "CUDA elementwise kernels decompose up to rank {MAX_RANK} - this broadcast has rank {rank}; \
              reported rather than truncated"
         ));
     }
     let (Storage::Cuda(a_buf), Storage::Cuda(b_buf)) = (&a.storage, &b.storage) else {
-        return err("binary_cuda reached with CPU storage — dispatch bug in the engine");
+        return err("binary_cuda reached with CPU storage - dispatch bug in the engine");
     };
     let device = a_buf.device();
     let len: usize = axes.iter().map(|x| x.size).product();
@@ -314,13 +318,13 @@ pub(crate) fn binary_cuda(
 
     let out_buf = device
         .alloc(len * 4)
-        .map_err(|e| crate::TensorError(format!("allocating {len} f32 on the GPU failed — {e}")))?;
+        .map_err(|e| crate::TensorError(format!("allocating {len} f32 on the GPU failed - {e}")))?;
 
     if len > 0 {
         let (module, name) = module_for(&device, &op, rank)?;
         let kernel = module
             .kernel(&name)
-            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing - engine bug: {e}")))?;
         let mut args = vec![
             KernelArg::U64(out_buf.device_ptr()),
             KernelArg::U64(a_buf.device_ptr()),
@@ -334,7 +338,7 @@ pub(crate) fn binary_cuda(
         }
         kernel
             .launch(len.div_ceil(128) as u32, 128, &args)
-            .map_err(|e| crate::TensorError(format!("CUDA elementwise launch failed — {e}")))?;
+            .map_err(|e| crate::TensorError(format!("CUDA elementwise launch failed - {e}")))?;
     }
 
     Ok(produced_cuda(
@@ -370,11 +374,11 @@ pub(crate) fn arrange_cuda_buffer(
     let rank = axes.len();
     if rank > MAX_RANK {
         return err(format!(
-            "CUDA gather kernels decompose up to rank {MAX_RANK} — this arrange has rank {rank}"
+            "CUDA gather kernels decompose up to rank {MAX_RANK} - this arrange has rank {rank}"
         ));
     }
     let Storage::Cuda(in_buf) = &tensor.storage else {
-        return err("arrange_cuda reached with CPU storage — dispatch bug in the engine");
+        return err("arrange_cuda reached with CPU storage - dispatch bug in the engine");
     };
     let device = in_buf.device();
     let out_len: usize = axes.iter().map(|x| x.size).product();
@@ -393,31 +397,35 @@ pub(crate) fn arrange_cuda_buffer(
     }
 
     let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating arrange output on the GPU failed — {e}"))
+        crate::TensorError(format!("allocating arrange output on the GPU failed - {e}"))
     })?;
 
     if out_len > 0 {
-        let key_str = "gather";
+        let key_str = "gather".to_string();
         let name = format!("gather_r{rank}");
         let device_key = device.ordinal() as u64;
-        let cached = MODULES.with(|m| m.borrow().get(&(device_key, key_str, rank)).cloned());
+        let cached = MODULES.with(|m| {
+            m.borrow()
+                .get(&(device_key, key_str.clone(), rank))
+                .cloned()
+        });
         let module = match cached {
             Some(m) => m,
             None => {
                 let ptx = gather_ptx(&name, rank);
                 let module = Rc::new(device.load_ptx(&ptx).map_err(|e| {
-                    crate::TensorError(format!("generated gather PTX rejected — engine bug: {e}"))
+                    crate::TensorError(format!("generated gather PTX rejected - engine bug: {e}"))
                 })?);
                 MODULES.with(|m| {
                     m.borrow_mut()
-                        .insert((device_key, key_str, rank), module.clone())
+                        .insert((device_key, key_str.to_string(), rank), module.clone())
                 });
                 module
             }
         };
         let kernel = module
             .kernel(&name)
-            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing - engine bug: {e}")))?;
         let mut args = vec![
             KernelArg::U64(out_buf.device_ptr()),
             KernelArg::U64(in_buf.device_ptr()),
@@ -429,7 +437,7 @@ pub(crate) fn arrange_cuda_buffer(
         }
         kernel
             .launch((out_len as u32).div_ceil(128), 128, &args)
-            .map_err(|e| crate::TensorError(format!("CUDA gather launch failed — {e}")))?;
+            .map_err(|e| crate::TensorError(format!("CUDA gather launch failed - {e}")))?;
     }
 
     Ok(out_buf)
@@ -450,13 +458,13 @@ pub(crate) fn sgemm_canonical(
     n: usize,
 ) -> Result<galva_cuda::CudaBuffer> {
     let (Storage::Cuda(a_buf), Storage::Cuda(b_buf)) = (&a_flat.storage, &b_flat.storage) else {
-        return err("sgemm_canonical reached with CPU storage — dispatch bug in the engine");
+        return err("sgemm_canonical reached with CPU storage - dispatch bug in the engine");
     };
     let device = a_buf.device();
     let out_len = batch * m * n;
     let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
         crate::TensorError(format!(
-            "allocating contraction output on the GPU failed — {e}"
+            "allocating contraction output on the GPU failed - {e}"
         ))
     })?;
     if out_len == 0 {
@@ -469,7 +477,7 @@ pub(crate) fn sgemm_canonical(
         b_buf,
         &out_buf,
     )
-        .map_err(|e| crate::TensorError(format!("cuBLAS contraction failed — {e}")))?;
+    .map_err(|e| crate::TensorError(format!("cuBLAS contraction failed - {e}")))?;
     Ok(out_buf)
 }
 
@@ -488,6 +496,315 @@ pub(crate) fn sgemm_canonical(
 /// walk is the same additions in the same sequence — ordering freedom never
 /// enters. Mean divides by the count after the full sum, exactly as the CPU
 /// does — a division, not a reciprocal multiply, because bits are the point.
+/// The scalar core of each unary operation in PTX, reading `%f1`, writing
+/// `%f3`, with `%f4` free as scratch. The honest split, written down per ADR
+/// 0017: `neg`/`relu`/`sqrt` are exact IEEE operations — byte-exact across
+/// devices. The transcendentals ride the hardware approximation units
+/// (`ex2`/`lg2`/`tanh`/`sin`/`cos`), which are *not* the correctly-rounded
+/// results libm produces on the host — these are the tolerance-documented
+/// family, and the tests measure the actual worst-case gap rather than
+/// quoting a datasheet. `pow` follows the classic `ex2(e·lg2(x))` identity:
+/// correct on the positive domain the standard library actually uses (rope's
+/// `theta ** pairs`, variance scaling), silent on negatives — the caveat is
+/// written in the tolerance notes, not discovered by a user.
+fn unary_core(op: &Op) -> Option<String> {
+    Some(match op {
+        Op::Neg => "neg.f32 %f3, %f1;".to_string(),
+        Op::Relu => "max.f32 %f3, %f1, 0f00000000;".to_string(),
+        Op::Sqrt => "sqrt.rn.f32 %f3, %f1;".to_string(),
+        // exp(x) = 2^(x·log2 e) — one exact multiply, then the hardware unit.
+        Op::Exp => "mul.rn.f32 %f4, %f1, 0f3FB8AA3B;\n    ex2.approx.f32 %f3, %f4;".to_string(),
+        // ln(x) = log2(x)·ln 2.
+        Op::Log => "lg2.approx.f32 %f4, %f1;\n    mul.rn.f32 %f3, %f4, 0f3F317218;".to_string(),
+        Op::Tanh => "tanh.approx.f32 %f3, %f1;".to_string(),
+        Op::Sin => "sin.approx.f32 %f3, %f1;".to_string(),
+        Op::Cos => "cos.approx.f32 %f3, %f1;".to_string(),
+        // 1/(1+e^-x) — the divide is correctly rounded; the exponential is not.
+        Op::Sigmoid => concat!(
+            "neg.f32 %f4, %f1;\n    mul.rn.f32 %f4, %f4, 0f3FB8AA3B;\n    ex2.approx.f32 %f4, %f4;\n    ",
+            "add.rn.f32 %f4, %f4, 0f3F800000;\n    div.rn.f32 %f3, 0f3F800000, %f4;"
+        ).to_string(),
+        Op::PowConst(exponent) => {
+            let bits = format!("0f{:08X}", exponent.to_bits());
+            format!(
+                "lg2.approx.f32 %f4, %f1;\n    mul.rn.f32 %f4, %f4, {bits};\n    ex2.approx.f32 %f3, %f4;"
+            )
+        }
+        Op::PowBase(base) => {
+            // lg2(base) is a host-side constant — exact folding at generation
+            // time, then one multiply and the hardware unit per element.
+            let bits = format!("0f{:08X}", base.log2().to_bits());
+            format!("mul.rn.f32 %f4, %f1, {bits};\n    ex2.approx.f32 %f3, %f4;")
+        }
+        _ => return None,
+    })
+}
+
+/// Cache-key spelling of a unary op — constants included, because
+/// `pow_const(2)` and `pow_const(0.5)` are different kernels.
+fn unary_op_key(op: &Op) -> String {
+    match op {
+        Op::PowConst(e) => format!("powc{:08X}", e.to_bits()),
+        Op::PowBase(b) => format!("powb{:08X}", b.to_bits()),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+/// Unary kernels are flat maps — storage is always dense row-major, so no
+/// decomposition exists at all: one thread per element, one load, the scalar
+/// core, one store. The simplest kernel shape in the engine.
+fn unary_ptx(name: &str, core: &str) -> String {
+    format!(
+        r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry {name}(
+    .param .u64 {name}_out,
+    .param .u64 {name}_in,
+    .param .u32 {name}_len
+)
+{{
+    .reg .u32 %r<8>;
+    .reg .u64 %rd<5>;
+    .reg .f32 %f<6>;
+    .reg .pred %p<3>;
+
+    ld.param.u64 %rd1, [{name}_out];
+    ld.param.u64 %rd2, [{name}_in];
+    ld.param.u32 %r1, [{name}_len];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r2, %r2, %r3, %r4;
+
+    setp.ge.u32 %p1, %r2, %r1;
+    @%p1 bra DONE;
+
+    mad.wide.u32 %rd3, %r2, 4, %rd2;
+    ld.global.f32 %f1, [%rd3];
+    {core}
+    mad.wide.u32 %rd4, %r2, 4, %rd1;
+    st.global.f32 [%rd4], %f3;
+
+DONE:
+    ret;
+}}
+"
+    )
+}
+
+/// Elementwise unary op on a CUDA-resident tensor - flat, orderless, exact or
+/// tolerance-documented per the op (see `unary_core`).
+pub(crate) fn unary_cuda(x: &Rc<Tensor>, op: Op) -> Result<Rc<Tensor>> {
+    let Storage::Cuda(in_buf) = &x.storage else {
+        return err("unary_cuda on a CPU tensor - dispatch bug");
+    };
+    let len = x.len();
+    let device = in_buf.device();
+    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!("allocating unary output on the GPU failed - {e}"))
+    })?;
+    if len > 0 {
+        let key = unary_op_key(&op);
+        let name = format!("un_{key}");
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, key.clone(), 0);
+        let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(m) => m,
+            None => {
+                let core = unary_core(&op)
+                    .expect("unary_core covers every dispatched op - dispatch bug otherwise");
+                let module = Rc::new(device.load_ptx(&unary_ptx(&name, &core)).map_err(|e| {
+                    crate::TensorError(format!(
+                        "generated PTX for {name} was rejected - engine bug: {e}"
+                    ))
+                })?);
+                MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+                module
+            }
+        };
+        let kernel = module
+            .kernel(&name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing - engine bug: {e}")))?;
+        kernel
+            .launch(
+                (len as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(out_buf.device_ptr()),
+                    KernelArg::U64(in_buf.device_ptr()),
+                    KernelArg::U32(len as u32),
+                ],
+            )
+            .map_err(|e| crate::TensorError(format!("CUDA unary launch failed - {e}")))?;
+    }
+    Ok(produced_cuda(op, vec![x.clone()], x.axes.clone(), out_buf))
+}
+
+/// Softmax over one axis - one thread per fiber, the CPU's exact three-pass
+/// structure (max, exponentiate-and-sum, divide). Not fused-elementwise
+/// composition: the intermediate never materializes, and the accumulation
+/// order is the CPU's own. The exponential rides the hardware unit, so this
+/// is tolerance-documented - but everything except `exp` is exact IEEE.
+fn softmax_ptx() -> &'static str {
+    r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+// out/in same length; fibers indexed by (outer, inner) decomposition exactly
+// like the CPU: base = outer*size*inner + inner_i, stride inner along the axis.
+.visible .entry softmax_f32(
+    .param .u64 softmax_f32_out,
+    .param .u64 softmax_f32_in,
+    .param .u32 softmax_f32_cells,
+    .param .u32 softmax_f32_size,
+    .param .u32 softmax_f32_inner
+)
+{
+    .reg .u32 %r<16>;
+    .reg .u64 %rd<6>;
+    .reg .f32 %f<10>;
+    .reg .pred %p<4>;
+
+    ld.param.u64 %rd1, [softmax_f32_out];
+    ld.param.u64 %rd2, [softmax_f32_in];
+    ld.param.u32 %r1, [softmax_f32_cells];
+    ld.param.u32 %r2, [softmax_f32_size];
+    ld.param.u32 %r3, [softmax_f32_inner];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r4, %r4, %r5, %r6;
+    setp.ge.u32 %p1, %r4, %r1;
+    @%p1 bra DONE;
+
+    // cell -> (o, i) decomposition, then base = o*size*inner + i.
+    div.u32 %r7, %r4, %r3;
+    rem.u32 %r8, %r4, %r3;
+    mad.lo.u32 %r9, %r7, %r2, 0;
+    mad.lo.u32 %r9, %r9, %r3, %r8;   // r9 = base element index
+
+    // pass 1 - max along the fiber.
+    mov.u32 %r10, 0;
+    mov.f32 %f1, 0fFF800000;         // -inf
+MAXLOOP:
+    setp.ge.u32 %p2, %r10, %r2;
+    @%p2 bra EXPPRE;
+    mad.lo.u32 %r11, %r10, %r3, %r9;
+    mad.wide.u32 %rd3, %r11, 4, %rd2;
+    ld.global.f32 %f2, [%rd3];
+    max.f32 %f1, %f1, %f2;
+    add.u32 %r10, %r10, 1;
+    bra MAXLOOP;
+
+EXPPRE:
+    // pass 2 - write exp(x - max) into out, sum in input order.
+    mov.u32 %r10, 0;
+    mov.f32 %f3, 0f00000000;
+EXPLOOP:
+    setp.ge.u32 %p2, %r10, %r2;
+    @%p2 bra DIVPRE;
+    mad.lo.u32 %r11, %r10, %r3, %r9;
+    mad.wide.u32 %rd3, %r11, 4, %rd2;
+    ld.global.f32 %f2, [%rd3];
+    sub.rn.f32 %f4, %f2, %f1;
+    mul.rn.f32 %f4, %f4, 0f3FB8AA3B;
+    ex2.approx.f32 %f4, %f4;
+    mad.wide.u32 %rd4, %r11, 4, %rd1;
+    st.global.f32 [%rd4], %f4;
+    add.rn.f32 %f3, %f3, %f4;
+    add.u32 %r10, %r10, 1;
+    bra EXPLOOP;
+
+DIVPRE:
+    // pass 3 - divide through by the total.
+    mov.u32 %r10, 0;
+DIVLOOP:
+    setp.ge.u32 %p2, %r10, %r2;
+    @%p2 bra DONE;
+    mad.lo.u32 %r11, %r10, %r3, %r9;
+    mad.wide.u32 %rd4, %r11, 4, %rd1;
+    ld.global.f32 %f4, [%rd4];
+    div.rn.f32 %f4, %f4, %f3;
+    st.global.f32 [%rd4], %f4;
+    add.u32 %r10, %r10, 1;
+    bra DIVLOOP;
+
+DONE:
+    ret;
+}
+"
+}
+
+/// Softmax on CUDA-resident input — fiber decomposition mirrors the CPU
+/// exactly, so the only divergence is the exponential's hardware rounding.
+pub(crate) fn softmax_cuda(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
+    let Storage::Cuda(in_buf) = &x.storage else {
+        return err("softmax_cuda on a CPU tensor — dispatch bug");
+    };
+    let Some(pos) = x.axis_index(over) else {
+        return err(format!(
+            "cannot softmax over `{over}` — this tensor has no such axis"
+        ));
+    };
+    let size = x.axes[pos].size;
+    let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
+    let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
+    let cells = outer * inner.max(1);
+    let len = x.len();
+    fits_u32(len, "softmax input length")?;
+    let device = in_buf.device();
+    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
+        crate::TensorError(format!("allocating softmax output on the GPU failed — {e}"))
+    })?;
+    if cells > 0 && size > 0 {
+        let name = "softmax_f32";
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, name.to_string(), 0);
+        let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(m) => m,
+            None => {
+                let module = Rc::new(device.load_ptx(softmax_ptx()).map_err(|e| {
+                    crate::TensorError(format!("softmax PTX rejected — engine bug: {e}"))
+                })?);
+                MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+                module
+            }
+        };
+        let kernel = module
+            .kernel(name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+        kernel
+            .launch(
+                (cells as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(out_buf.device_ptr()),
+                    KernelArg::U64(in_buf.device_ptr()),
+                    KernelArg::U32(cells as u32),
+                    KernelArg::U32(size as u32),
+                    KernelArg::U32(inner as u32),
+                ],
+            )
+            .map_err(|e| crate::TensorError(format!("CUDA softmax launch failed — {e}")))?;
+    }
+    Ok(produced_cuda(
+        Op::Softmax {
+            over: over.to_string(),
+        },
+        vec![x.clone()],
+        x.axes.clone(),
+        out_buf,
+    ))
+}
+
 fn reduce_ptx() -> &'static str {
     r"
 .version 8.0
@@ -597,14 +914,17 @@ pub(crate) fn reduce_cuda(
     if out_len > 0 && fiber_len > 0 {
         let name = "reduce_f32";
         let device_key = device.ordinal() as u64;
-        let cached = MODULES.with(|m| m.borrow().get(&(device_key, name, 0)).cloned());
+        let cached = MODULES.with(|m| m.borrow().get(&(device_key, name.to_string(), 0)).cloned());
         let module = match cached {
             Some(m) => m,
             None => {
                 let module = Rc::new(device.load_ptx(reduce_ptx()).map_err(|e| {
                     crate::TensorError(format!("reduction PTX rejected — engine bug: {e}"))
                 })?);
-                MODULES.with(|m| m.borrow_mut().insert((device_key, name, 0), module.clone()));
+                MODULES.with(|m| {
+                    m.borrow_mut()
+                        .insert((device_key, name.to_string(), 0), module.clone())
+                });
                 module
             }
         };

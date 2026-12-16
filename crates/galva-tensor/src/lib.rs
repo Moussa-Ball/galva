@@ -347,12 +347,14 @@ impl Tensor {
         self.axes.len()
     }
 
+    /// The logical element count — a shape property, never a data read:
+    /// correct on every device by construction.
     pub fn len(&self) -> usize {
-        self.cpu().len()
+        self.axes.iter().map(|a| a.size).product::<usize>().max(1)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.cpu().is_empty()
+        self.axes.iter().any(|a| a.size == 0)
     }
 
     pub fn axis(&self, name: &str) -> Option<&Axis> {

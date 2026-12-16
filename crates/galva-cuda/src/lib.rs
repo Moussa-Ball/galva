@@ -225,17 +225,65 @@ impl CudaDevice {
     /// Load a PTX module. The driver JIT-compiles for the actual device here —
     /// invalid PTX fails at this point with the driver's own message.
     pub fn load_ptx(&self, ptx: &str) -> Result<CudaModule> {
+        // PTX is an ASCII format — the embedded JIT rejects any other byte,
+        // while a standalone ptxas silently tolerates them in comments. Catch
+        // the divergence at the boundary, in plain words: one engine invariant
+        // instead of a class of mysterious load failures.
+        if !ptx.is_ascii() {
+            return Err(CudaError {
+                message: "generated PTX contains non-ASCII bytes — comments must be                           plain ASCII; this is an engine bug, not user input"
+                    .into(),
+                what: "validating PTX",
+            });
+        }
         self.make_current()?;
         let fns = ffi::driver()?;
         let cptx = ffi::cstring(ptx);
-        // SAFETY: cptx is NUL-terminated and alive for the call.
+        // The JIT error log is the driver's own explanation of a rejection —
+        // requested on every load, read when one fails. CU_JIT_ERROR_LOG_BUFFER
+        // is option 5; SIZE_BYTES is 6 — ABI constants of the driver API.
+        const JIT_ERROR_LOG_BUFFER: i32 = 5;
+        const JIT_ERROR_LOG_BUFFER_SIZE_BYTES: i32 = 6;
+        const LOG_SIZE: usize = 4096;
+        // SAFETY: cptx is NUL-terminated and alive for the call; the log buffer
+        // is ours, sized honestly, and the option arrays are exactly as long as
+        // each other. The ABI subtlety, from the driver documentation itself:
+        // the SIZE_BYTES value is the size passed *as* the pointer-sized value,
+        // never a pointer to it — the driver reads the number straight out of
+        // the array slot. Getting this wrong has the driver write gigabytes
+        // into a 4096-byte buffer, which is exactly the crash this comment
+        // now stands guard over.
         unsafe {
             let mut module: ffi::CuModule = std::ptr::null_mut();
-            ffi::check(
-                fns,
-                (fns.cuModuleLoadData)(&mut module, cptx.as_ptr() as *const c_void),
-                "cuModuleLoadData (PTX rejected by the driver JIT)",
-            )?;
+            let mut log = vec![0u8; LOG_SIZE];
+            let mut options = [JIT_ERROR_LOG_BUFFER, JIT_ERROR_LOG_BUFFER_SIZE_BYTES];
+            let mut values: [*mut std::ffi::c_void; 2] = [
+                log.as_mut_ptr() as *mut _,
+                LOG_SIZE as *mut std::ffi::c_void,
+            ];
+            let result = (fns.cuModuleLoadDataEx)(
+                &mut module,
+                cptx.as_ptr() as *const c_void,
+                2,
+                options.as_mut_ptr(),
+                values.as_mut_ptr(),
+            );
+            if result != 0 {
+                let jit_log = log
+                    .iter()
+                    .position(|&b| b == 0)
+                    .map(|end| String::from_utf8_lossy(&log[..end]).trim().to_string())
+                    .unwrap_or_default();
+                let mut error = CudaError::from_code(
+                    fns,
+                    result,
+                    "cuModuleLoadDataEx (PTX rejected by the driver JIT)",
+                );
+                if !jit_log.is_empty() {
+                    error.message = format!("{} — JIT says: {jit_log}", error.message);
+                }
+                return Err(error);
+            }
             Ok(CudaModule {
                 module,
                 device: self.inner.clone(),
