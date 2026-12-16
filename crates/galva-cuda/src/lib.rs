@@ -94,6 +94,7 @@ pub fn device_count() -> usize {
 }
 
 struct DeviceInner {
+    ordinal: usize,
     device: ffi::CuDevice,
     context: ffi::CuContext,
     name: String,
@@ -163,6 +164,7 @@ impl CudaDevice {
             )?;
             Ok(CudaDevice {
                 inner: Rc::new(DeviceInner {
+                    ordinal,
                     device,
                     context,
                     name,
@@ -181,6 +183,12 @@ impl CudaDevice {
     /// inventory's targeting input.
     pub fn compute_capability(&self) -> (i32, i32) {
         self.inner.compute_capability
+    }
+
+    /// The device's ordinal in the system's enumeration — the stable per-process
+    /// key for anything cached per device.
+    pub fn ordinal(&self) -> usize {
+        self.inner.ordinal
     }
 
     /// Make this device's context current on the calling thread. Cheap when already current.
@@ -263,6 +271,15 @@ pub struct CudaBuffer {
 }
 
 impl CudaBuffer {
+    /// The device this allocation belongs to — kernels and copies must agree
+    /// with it, so operations derive the device from their operands, never from
+    /// a global.
+    pub fn device(&self) -> CudaDevice {
+        CudaDevice {
+            inner: self.device.clone(),
+        }
+    }
+
     pub fn device_ptr(&self) -> ffi::CuDevicePtr {
         self.ptr
     }

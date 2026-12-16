@@ -13,6 +13,7 @@
 
 pub mod backward;
 mod census;
+pub(crate) mod cuda;
 pub mod ops;
 
 pub use ops::*;
@@ -279,7 +280,33 @@ impl Tensor {
     pub fn on_cuda(&self) -> bool {
         matches!(self.storage, Storage::Cuda(_))
     }
+}
 
+/// The explicit host-to-device boundary (ADR 0017): a fresh leaf on the GPU
+/// holding the same numbers. Movement is a hard edge of the autodiff graph by
+/// design — data crossing devices is data entering the program, exactly like
+/// reading a corpus. Constructors creating tensors directly on-device arrive
+/// with the device-placement slice; this is the honest movement primitive.
+pub fn to_cuda(tensor: &Rc<Tensor>, device: &galva_cuda::CudaDevice) -> Result<Rc<Tensor>> {
+    let data = tensor.host_copy()?;
+    let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+    let buf = device
+        .alloc(bytes.len().max(4))
+        .map_err(|e| TensorError(format!("moving a tensor to the GPU failed — {e}")))?;
+    if !bytes.is_empty() {
+        buf.copy_from_host(&bytes)
+            .map_err(|e| TensorError(format!("copying a tensor to the GPU failed — {e}")))?;
+    }
+    Ok(Rc::new(Tensor {
+        id: next_id(),
+        axes: tensor.axes.clone(),
+        storage: Storage::Cuda(buf),
+        grad: RefCell::new(None),
+        node: None,
+    }))
+}
+
+impl Tensor {
     /// A leaf tensor from explicit data (row-major in axis order).
     pub fn from_data(axes: Vec<Axis>, data: Vec<f32>) -> Result<Rc<Tensor>> {
         for (i, axis) in axes.iter().enumerate() {
@@ -475,6 +502,29 @@ pub(crate) fn produced(
         id: next_id(),
         axes,
         storage: Storage::Cpu(data),
+        grad: RefCell::new(None),
+        node,
+    })
+}
+
+/// The CUDA-resident twin of [`produced`]: same node semantics, same census —
+/// the autodiff graph does not care where numbers live, only what they mean.
+pub(crate) fn produced_cuda(
+    op: Op,
+    inputs: Vec<Rc<Tensor>>,
+    axes: Vec<Axis>,
+    buf: galva_cuda::CudaBuffer,
+) -> Rc<Tensor> {
+    census::tick(op.name(), buf.bytes() / 4);
+    let node = if in_backward() {
+        None
+    } else {
+        Some(Node { op, inputs })
+    };
+    Rc::new(Tensor {
+        id: next_id(),
+        axes,
+        storage: Storage::Cuda(buf),
         grad: RefCell::new(None),
         node,
     })

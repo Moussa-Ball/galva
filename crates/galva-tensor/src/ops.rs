@@ -12,7 +12,7 @@
 
 use std::rc::Rc;
 
-use crate::{Axis, Op, Result, Tensor, TensorError, arrange, err, produced, strides_of};
+use crate::{Axis, Op, Result, Storage, Tensor, TensorError, arrange, err, produced, strides_of};
 
 // ---- elementwise binary with named broadcasting ----
 
@@ -56,6 +56,23 @@ fn binary(
         },
         0,
     );
+
+    // Device dispatch comes before every fast path (ADR 0017): residency decides
+    // who computes, never a silent transfer. Scalars on the wrong side of the bus
+    // are a placement question the placement slice answers — today the error names
+    // the situation honestly.
+    match (&a.storage, &b.storage) {
+        (Storage::Cuda(_), Storage::Cuda(_)) => {
+            return crate::cuda::binary_cuda(a, b, op, &axes);
+        }
+        (Storage::Cuda(_), _) | (_, Storage::Cuda(_)) => {
+            return err(
+                "one operand lives on the GPU and the other on the CPU — operations                  never transfer silently. Move data explicitly (scalar promotion                  arrives with the device-placement slice, ADR 0017)"
+                    .to_string(),
+            );
+        }
+        _ => {}
+    }
 
     // Fast path — same axes in the same order (the common case: residuals,
     // gradient accumulation, weight arithmetic). Element i means the same

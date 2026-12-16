@@ -361,8 +361,16 @@ convolutions). Work proceeds in slices, parity green at every step:
    parity byte-identical, zero kernel change. (The run surfaced the documented
    §10 trap again — a stale runtime-native archive linked old symbols; archives
    rebuilt in both profiles, full examples suite re-verified.)
-3. Elementwise ops on device-resident tensors, host transfers through exactly
-   one greppable function.
+3. Elementwise ops on device-resident tensors — **done**: binary arithmetic and
+   every comparison dispatch on storage, computed by generated PTX monomorphized
+   per (op, rank) — the modulo decomposition unrolled at generation time,
+   registers throughout. Byte-exact against the CPU oracle element for element,
+   no tolerance anywhere: exact IEEE operations have no ordering freedom, the
+   strongest possible first family. Broadcasting, size-one axes, rank-0 scalars
+   and rank-3 walks proven through the odometer mathematics; mixed devices
+   refuse in plain words; 8/8 engine parity tests on the GTX 1650. Found in the
+   doing: PTX hex float literals take a `0f` prefix — the driver JIT rejects
+   anything less exact, exactly as it should.
 4. cuBLAS contraction and PTX reductions — the census's dominant costs.
 5. Coverage of the training surface measured from tiny-gpt's op census —
    softmax, gather, crossEntropy, the data-movement family — backward included

@@ -49,6 +49,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   native radio group already carries the right semantics).
 - `robots.txt` and a sitemap now exist — both were required by §8 and missing.
 
+### Added — the first real math runs on the GPU (M6, slice 3)
+
+- Elementwise binary ops — `+ − × ÷` and all six comparisons — execute on
+  CUDA-resident tensors through generated PTX, monomorphized per operation and
+  rank: the flat-index decomposition is unrolled at generation time, so kernels
+  hold registers, never local-memory arrays. One generalized kernel shape covers
+  same-shape, broadcasting, size-one axes and rank-0 scalars alike — stride
+  zero says it all, exactly as the CPU odometer does.
+- Parity is byte-exact, not approximate: elementwise IEEE operations have no
+  ordering freedom, so GPU results match the CPU oracle bit for bit — proven in
+  8/8 engine tests on the GTX 1650, multi-block launches and rank-3 walks
+  included. Mixed-device operands are refused in plain words — never a silent
+  transfer, per ADR 0017.
+- `to_cuda` is the explicit host-to-device boundary: movement is a hard edge
+  of the autodiff graph, documented as data entering the program.
+
 ### Changed — tensors are device-resident by design (M6, slice 2)
 
 - `Tensor.data: Vec<f32>` — public, read directly at a hundred sites — is now
