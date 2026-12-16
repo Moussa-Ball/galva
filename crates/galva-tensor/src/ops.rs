@@ -629,6 +629,9 @@ pub fn cross_entropy(
     }
     let size = axis.size;
     let pos = logits.axis_index(classes).unwrap();
+    if logits.on_cuda() {
+        return crate::cuda::cross_entropy_cuda(logits, targets, pos);
+    }
     let inner: usize = logits.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = logits.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner;
@@ -683,6 +686,9 @@ pub fn narrow(x: &Rc<Tensor>, over: &str, start: usize, len: usize) -> Result<Rc
             start + len
         ));
     }
+    if x.on_cuda() {
+        return crate::cuda::narrow_cuda(x, pos, start, len);
+    }
     let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
     let mut data = Vec::with_capacity(outer * len * inner);
@@ -718,6 +724,9 @@ pub fn gather(x: &Rc<Tensor>, indices: &Rc<Tensor>, over: &str) -> Result<Rc<Ten
     let size = x.axes[pos].size;
     let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
+    if x.on_cuda() {
+        return crate::cuda::gather_cuda(x, indices, pos);
+    }
     let idx_count = indices.len();
     for (j, raw) in indices.cpu().iter().enumerate() {
         let idx = *raw;
@@ -771,6 +780,9 @@ pub fn split_axis(x: &Rc<Tensor>, axis: &str, into: Vec<Axis>) -> Result<Rc<Tens
             product
         ));
     }
+    if x.on_cuda() {
+        return crate::cuda::split_axis_cuda(x, into, pos);
+    }
     let mut axes: Vec<Axis> = x.axes[..pos].to_vec();
     axes.extend(into.iter().cloned());
     axes.extend(x.axes[pos + 1..].iter().cloned());
@@ -795,6 +807,9 @@ pub fn argmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
         ));
     };
     let size = x.axes[pos].size;
+    if x.on_cuda() {
+        return crate::cuda::argmax_cuda(x, pos);
+    }
     let inner: usize = x.axes[pos + 1..].iter().map(|a| a.size).product();
     let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner;
@@ -1177,6 +1192,9 @@ pub fn concat(x: &Rc<Tensor>, y: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> 
         return err("concat needs the same number of axes on both sides");
     }
 
+    if x.on_cuda() || y.on_cuda() {
+        return crate::cuda::concat_cuda(x, y, xo, over);
+    }
     let xs = x.axes[xo].size;
     let ys = y.axes[yo].size;
     let inner: usize = x.axes[xo + 1..].iter().map(|a| a.size).product();

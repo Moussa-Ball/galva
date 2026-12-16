@@ -166,7 +166,7 @@ pub enum Op {
 #[derive(Debug)]
 pub enum Storage {
     Cpu(Vec<f32>),
-    Cuda(galva_cuda::CudaBuffer),
+    Cuda(std::rc::Rc<galva_cuda::CudaBuffer>),
 }
 
 impl Storage {
@@ -217,9 +217,33 @@ impl Tensor {
         Rc::new(Tensor {
             id: next_id(),
             axes,
-            storage: Storage::Cuda(buf),
+            storage: Storage::Cuda(std::rc::Rc::new(buf)),
             grad: RefCell::new(None),
             node: None,
+        })
+    }
+
+    /// A device tensor sharing an existing allocation — sound because tensor
+    /// data is immutable after construction, so shared ownership can never
+    /// observe a mutation. `split_axis` is the honest user: the data does not
+    /// move, only the shape's meaning changes.
+    pub(crate) fn raw_cuda_shared(
+        op: Op,
+        inputs: Vec<Rc<Tensor>>,
+        axes: Vec<Axis>,
+        buf: std::rc::Rc<galva_cuda::CudaBuffer>,
+    ) -> Rc<Tensor> {
+        let node = if in_backward() {
+            None
+        } else {
+            Some(Node { op, inputs })
+        };
+        Rc::new(Tensor {
+            id: next_id(),
+            axes,
+            storage: Storage::Cuda(buf),
+            grad: RefCell::new(None),
+            node,
         })
     }
 
@@ -313,7 +337,7 @@ pub fn to_cuda(tensor: &Rc<Tensor>, device: &galva_cuda::CudaDevice) -> Result<R
     Ok(Rc::new(Tensor {
         id: next_id(),
         axes: tensor.axes.clone(),
-        storage: Storage::Cuda(buf),
+        storage: Storage::Cuda(std::rc::Rc::new(buf)),
         grad: RefCell::new(None),
         node: None,
     }))
@@ -539,7 +563,7 @@ pub(crate) fn produced_cuda(
     Rc::new(Tensor {
         id: next_id(),
         axes,
-        storage: Storage::Cuda(buf),
+        storage: Storage::Cuda(std::rc::Rc::new(buf)),
         grad: RefCell::new(None),
         node,
     })
@@ -754,7 +778,7 @@ mod storage_tests {
         let t = Tensor {
             id: next_id(),
             axes: vec![Axis::new("n", 4)],
-            storage: Storage::Cuda(buf),
+            storage: Storage::Cuda(std::rc::Rc::new(buf)),
             grad: RefCell::new(None),
             node: None,
         };
@@ -778,7 +802,7 @@ mod storage_tests {
         let t = Tensor {
             id: next_id(),
             axes: vec![Axis::new("n", 1)],
-            storage: Storage::Cuda(buf),
+            storage: Storage::Cuda(std::rc::Rc::new(buf)),
             grad: RefCell::new(None),
             node: None,
         };

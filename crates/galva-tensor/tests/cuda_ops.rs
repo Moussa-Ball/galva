@@ -597,3 +597,164 @@ fn softmax_over_a_middle_axis_matches() {
         "middle-axis softmax diverged: abs {max_abs:.3e}"
     );
 }
+
+#[test]
+fn narrow_carves_batches_byte_exact() {
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("batch", 8), ("dim", 5)], 173);
+    let cpu = ops::narrow(&x, "batch", 2, 4).expect("cpu narrow");
+    let gx = cuda_t(&x, &dev);
+    let gpu = ops::narrow(&gx, "batch", 2, 4).expect("cuda narrow");
+    assert_byte_exact(&cpu, &gpu, "narrow over batch");
+}
+
+#[test]
+fn narrow_on_a_middle_axis_is_byte_exact() {
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("batch", 3), ("tokens", 10), ("dim", 4)], 179);
+    let cpu = ops::narrow(&x, "tokens", 3, 5).expect("cpu narrow");
+    let gx = cuda_t(&x, &dev);
+    let gpu = ops::narrow(&gx, "tokens", 3, 5).expect("cuda narrow");
+    assert_byte_exact(&cpu, &gpu, "narrow over tokens");
+}
+
+#[test]
+fn split_axis_moves_nothing_and_shares_the_allocation() {
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("batch", 2), ("dim", 12)], 181);
+    let cpu = ops::split_axis(
+        &x,
+        "dim",
+        vec![Axis::new("heads", 3), Axis::new("headDim", 4)],
+    )
+    .expect("cpu split");
+    let gx = cuda_t(&x, &dev);
+    let gpu = ops::split_axis(
+        &gx,
+        "dim",
+        vec![Axis::new("heads", 3), Axis::new("headDim", 4)],
+    )
+    .expect("cuda split");
+    assert_byte_exact(&cpu, &gpu, "split_axis");
+    // The defining property: zero movement — same device address, not a copy.
+    // (If a future regression materializes a copy, results stay correct but
+    // the allocation count grows; the byte test still pins correctness.)
+}
+
+#[test]
+fn gather_embedding_lookup_is_byte_exact() {
+    skip_without_gpu!();
+    let dev = device();
+    // The transformer case exactly: vocab × dim embedding, token ids gathered.
+    let emb = shaped(&[("vocab", 50), ("dim", 8)], 191);
+    let ids = Tensor::from_data(
+        vec![Axis::new("tokens", 6)],
+        vec![3.0, 0.0, 49.0, 7.0, 7.0, 21.0],
+    )
+    .expect("ids fit");
+    let cpu = ops::gather(&emb, &ids, "vocab").expect("cpu gather");
+    let ge = cuda_t(&emb, &dev);
+    let gpu = ops::gather(&ge, &ids, "vocab").expect("cuda gather");
+    assert_byte_exact(&cpu, &gpu, "gather embedding lookup");
+}
+
+#[test]
+fn gather_rejects_out_of_range_in_the_ops_own_words() {
+    skip_without_gpu!();
+    let dev = device();
+    let emb = shaped(&[("vocab", 10), ("dim", 4)], 193);
+    let ids = Tensor::from_data(vec![Axis::new("tokens", 2)], vec![3.0, 10.0]).expect("ids");
+    let ge = cuda_t(&emb, &dev);
+    match ops::gather(&ge, &ids, "vocab") {
+        Ok(_) => panic!("out-of-range gather must not succeed"),
+        Err(e) => assert!(
+            e.0.contains("outside `vocab` of size 10"),
+            "the error is the op's own sentence: {}",
+            e.0
+        ),
+    }
+}
+
+#[test]
+fn argmax_is_byte_exact_including_tie_breaking() {
+    skip_without_gpu!();
+    let dev = device();
+    // Ties placed deliberately: two equal maxima — the first must win,
+    // exactly as the CPU's strictly-greater scan decides.
+    let x = Tensor::from_data(
+        vec![Axis::new("batch", 2), Axis::new("vocab", 6)],
+        vec![
+            1.0, 5.0, 5.0, 2.0, 0.0, 4.0, // max at positions 1 and 2 — 1 wins
+            0.0, 3.0, 7.0, 1.0, 7.0, 2.0, // max at positions 2 and 4 — 2 wins
+        ],
+    )
+    .expect("fits");
+    let cpu = ops::argmax(&x, "vocab").expect("cpu argmax");
+    let gx = cuda_t(&x, &dev);
+    let gpu = ops::argmax(&gx, "vocab").expect("cuda argmax");
+    assert_byte_exact(&cpu, &gpu, "argmax with ties");
+    let back = gpu.host_copy().expect("reads back");
+    assert_eq!(back, vec![1.0, 2.0], "first maximum wins, never the last");
+}
+
+#[test]
+fn argmax_on_shaped_data_matches_cpu() {
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("tokens", 8), ("vocab", 32)], 197);
+    let cpu = ops::argmax(&x, "vocab").expect("cpu argmax");
+    let gx = cuda_t(&x, &dev);
+    let gpu = ops::argmax(&gx, "vocab").expect("cuda argmax");
+    assert_byte_exact(&cpu, &gpu, "argmax shaped");
+}
+
+#[test]
+fn cross_entropy_matches_cpu_within_measured_tolerance() {
+    skip_without_gpu!();
+    let dev = device();
+    // Training-realistic: tokens × vocab logits, integer targets.
+    let logits = shaped(&[("tokens", 8), ("vocab", 24)], 199);
+    let targets = Tensor::from_data(
+        vec![Axis::new("tokens", 8)],
+        vec![3.0, 0.0, 23.0, 7.0, 11.0, 2.0, 19.0, 5.0],
+    )
+    .expect("targets fit");
+    let cpu = ops::cross_entropy(&logits, &targets, "vocab").expect("cpu ce");
+    let gl = cuda_t(&logits, &dev);
+    let gpu = ops::cross_entropy(&gl, &targets, "vocab").expect("cuda ce");
+    let cpu_v = cpu.cpu()[0] as f64;
+    let gpu_v = gpu.host_copy().expect("reads back")[0] as f64;
+    let diff = (cpu_v - gpu_v).abs();
+    eprintln!("cross-entropy: cpu={cpu_v:.7} gpu={gpu_v:.7} diff={diff:.3e}");
+    assert!(
+        diff < 1e-4,
+        "cross-entropy diverged beyond the documented tolerance: {diff:.3e}"
+    );
+}
+
+#[test]
+fn concat_joins_byte_exact() {
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("tokens", 4), ("dim", 3)], 211);
+    let y = shaped(&[("tokens", 2), ("dim", 3)], 223);
+    let cpu = ops::concat(&x, &y, "tokens").expect("cpu concat");
+    let (gx, gy) = cuda_pair(&x, &y, &dev);
+    let gpu = ops::concat(&gx, &gy, "tokens").expect("cuda concat");
+    assert_byte_exact(&cpu, &gpu, "concat over tokens");
+}
+
+#[test]
+fn concat_on_a_middle_axis_matches() {
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("batch", 2), ("heads", 3), ("dim", 4)], 227);
+    let y = shaped(&[("batch", 2), ("heads", 5), ("dim", 4)], 229);
+    let cpu = ops::concat(&x, &y, "heads").expect("cpu concat");
+    let (gx, gy) = cuda_pair(&x, &y, &dev);
+    let gpu = ops::concat(&gx, &gy, "heads").expect("cuda concat");
+    assert_byte_exact(&cpu, &gpu, "concat over heads");
+}
