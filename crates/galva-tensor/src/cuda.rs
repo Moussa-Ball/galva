@@ -882,6 +882,129 @@ DONE:
 
 /// Softmax on CUDA-resident input — fiber decomposition mirrors the CPU
 /// exactly, so the only divergence is the exponential's hardware rounding.
+/// The sentinel-statistics kernel: one pass over the data counting exact
+/// zeros and accumulating the sum of squares — per-thread partials in
+/// registers, one atomic per thread at the end. It runs at the step boundary
+/// over only the relu and softmax outputs (ADR 0018 slice 7): never fused
+/// into production, never per-operation in the hot path.
+fn stats_ptx() -> &'static str {
+    r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry stats_reduce(
+    .param .u64 stats_reduce_data,
+    .param .u64 stats_reduce_out,
+    .param .u32 stats_reduce_n
+)
+{
+    .reg .u32 %r<12>;
+    .reg .u64 %rd<8>;
+    .reg .f32 %f<8>;
+    .reg .pred %p<6>;
+
+    ld.param.u64 %rd1, [stats_reduce_data];
+    ld.param.u64 %rd2, [stats_reduce_out];
+    ld.param.u32 %r1, [stats_reduce_n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r2, %r2, %r3, %r4;
+
+    mov.u32 %r5, %nctaid.x;
+    mul.lo.u32 %r5, %r5, %r3;
+
+    mov.u32 %r7, 0;
+    mov.f32 %f2, 0f00000000;
+
+LOOP:
+    setp.ge.u32 %p1, %r2, %r1;
+    @%p1 bra FINISH;
+
+    mad.wide.u32 %rd3, %r2, 4, %rd1;
+    ld.global.f32 %f1, [%rd3];
+
+    setp.eq.f32 %p2, %f1, 0f00000000;
+    @%p2 add.u32 %r7, %r7, 1;
+    fma.rn.f32 %f2, %f1, %f1, %f2;
+
+    add.u32 %r2, %r2, %r5;
+    bra LOOP;
+
+FINISH:
+    setp.eq.u32 %p3, %r7, 0;
+    @%p3 bra NO_ZEROS;
+    atom.global.add.u32 %r8, [%rd2], %r7;
+NO_ZEROS:
+    setp.eq.f32 %p4, %f2, 0f00000000;
+    @%p4 bra DONE;
+    add.u64 %rd4, %rd2, 4;
+    atom.global.add.f32 %f3, [%rd4], %f2;
+DONE:
+    ret;
+}
+"
+}
+
+/// Exact zero count and sum of squares of a CUDA tensor, reduced where it
+/// lives: one small kernel, one synchronous copy of sixteen bytes. The copy
+/// is synchronous without apology — this runs at the step boundary, which is
+/// a synchronization point already, over the few tensors the statistical
+/// sentinels read (ADR 0018 slice 7). Sum of squares in f32: the values are
+/// bounded probabilities or zeros, and the threshold is a documented
+/// heuristic, not a bit-exact comparison.
+pub(crate) fn zeros_sumsq_cuda(tensor: &Rc<Tensor>) -> Result<(usize, f64)> {
+    let Storage::Cuda(buf) = &tensor.storage else {
+        return err("zeros_sumsq_cuda on a CPU tensor — dispatch bug");
+    };
+    let len = tensor.len();
+    if len == 0 {
+        return Ok((0, 0.0));
+    }
+    fits_u32(len, "statistics input length")?;
+    let device = buf.device();
+    let out = alloc_f32(&device, 4)?;
+    out.copy_from_host(&[0u8; 16])
+        .map_err(|e| crate::TensorError(format!("CUDA statistics zeroing failed — {e}")))?;
+    let name = "stats_reduce";
+    let device_key = device.ordinal() as u64;
+    let cache_key = (device_key, name.to_string(), 0);
+    let cached = MODULES.with(|m| m.borrow().get(&cache_key).cloned());
+    let module = match cached {
+        Some(m) => m,
+        None => {
+            let module = Rc::new(device.load_ptx(stats_ptx()).map_err(|e| {
+                crate::TensorError(format!("statistics PTX rejected — engine bug: {e}"))
+            })?);
+            MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
+            module
+        }
+    };
+    let kernel = module
+        .kernel(name)
+        .map_err(|e| crate::TensorError(format!("kernel {name} missing — engine bug: {e}")))?;
+    let grid = (len.div_ceil(128).min(64) as u32).max(1);
+    kernel
+        .launch(
+            grid,
+            128,
+            &[
+                KernelArg::U64(buf.device_ptr()),
+                KernelArg::U64(out.device_ptr()),
+                KernelArg::U32(len as u32),
+            ],
+        )
+        .map_err(|e| crate::TensorError(format!("CUDA statistics launch failed — {e}")))?;
+    let host = out
+        .copy_to_host()
+        .map_err(|e| crate::TensorError(format!("CUDA statistics readback failed — {e}")))?;
+    let zeros = u32::from_le_bytes([host[0], host[1], host[2], host[3]]);
+    let sumsq = f32::from_le_bytes([host[4], host[5], host[6], host[7]]);
+    Ok((zeros as usize, sumsq as f64))
+}
+
 pub(crate) fn softmax_cuda(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
     let Storage::Cuda(in_buf) = &x.storage else {
         return err("softmax_cuda on a CPU tensor — dispatch bug");

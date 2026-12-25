@@ -103,6 +103,14 @@ fn backward_inner(loss: &Rc<Tensor>) -> Result<()> {
             *tensor.grad.borrow_mut() = Some(Box::new((**grad).clone_leaf()));
         }
     }
+    // Statistical sentinels (ADR 0018 slice 7): dead relus and router
+    // collapse read their evidence here, once per step, over only the relu
+    // and softmax outputs — never fused into production, so the cost is
+    // bounded by the few tensors the sentinels are about. Sorted by id:
+    // the reports of one step come in program order, deterministically.
+    if crate::watch::enabled() {
+        statistical_sentinels(&nodes)?;
+    }
     // Gradient health (ADR 0018 slice 4): per-step norms of every tensor the
     // interpreter named — the parameters the user recognizes. Norms are
     // accumulated in f64 because squaring large gradients overflows f32 long
@@ -919,4 +927,66 @@ fn backward_movement(
         }
         _ => unreachable!(),
     }
+}
+
+/// The statistics one tensor needs for the sentinels, computed where the
+/// tensor lives: exact zero count and sum of squares in one pass. On CPU
+/// that is a memory read; on CUDA a small reduction kernel — either way the
+/// cost is paid once per step, only for relu and softmax outputs.
+fn zeros_and_sumsq(tensor: &Rc<Tensor>) -> Result<(usize, f64)> {
+    if tensor.on_cuda() {
+        return crate::cuda::zeros_sumsq_cuda(tensor);
+    }
+    let data = tensor.cpu();
+    let mut zeros = 0usize;
+    let mut sumsq = 0f64;
+    for v in data {
+        if *v == 0.0 {
+            zeros += 1;
+        }
+        sumsq += (*v as f64) * (*v as f64);
+    }
+    Ok((zeros, sumsq))
+}
+
+/// Read the step's evidence into the two statistical sentinels. One
+/// observation per site per step: the consecutive counters in watch.rs do
+/// the rest, and the reports — when they fire — carry the layer and line the
+/// observation came from.
+fn statistical_sentinels(nodes: &HashMap<u64, Rc<Tensor>>) -> Result<()> {
+    let mut ordered: Vec<_> = nodes.values().collect();
+    ordered.sort_by_key(|t| t.id);
+    for tensor in ordered {
+        let Some(node) = &tensor.node else { continue };
+        let is_relu = matches!(node.op, Op::Relu);
+        let softmax_over = match &node.op {
+            Op::Softmax { over } => Some(over.clone()),
+            _ => None,
+        };
+        if !is_relu && softmax_over.is_none() {
+            continue;
+        }
+        let (zeros, sumsq) = zeros_and_sumsq(tensor)?;
+        if is_relu {
+            if let Some(site) = &node.site {
+                crate::watch::observe_dead_relu(
+                    site,
+                    node.layer.clone(),
+                    zeros == tensor.len() && !tensor.is_empty(),
+                );
+            }
+        } else if let Some(over) = softmax_over
+            && let (Some(site), Some(axis)) = (&node.site, tensor.axis(&over))
+        {
+            let len = tensor.len();
+            if len > 0 && axis.size > 0 {
+                // Rows of a softmax sum to one, so the mean of row
+                // sum-of-squares is the tensor's own sum of squares
+                // scaled — concentration measured without row structure.
+                let mean_row_sumsq = sumsq * axis.size as f64 / len as f64;
+                crate::watch::observe_router(site, node.layer.clone(), mean_row_sumsq);
+            }
+        }
+    }
+    Ok(())
 }

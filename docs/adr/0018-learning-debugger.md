@@ -158,15 +158,26 @@ own design.
   leaf's norm exceeds both an absolute floor and a large multiple of its own
   running median — spikes, not mere largeness, because a healthy large norm
   is not a fault.
-- **Dead units**: from the scan statistics, a `relu` output that is exactly
-  all-zero step after step means the unit cannot fire again — the gradient
-  there is zero forever. The sentinel fires after a documented number of
-  consecutive all-zero steps.
-- **Router collapse**: in a mixture-of-experts written in Galva, routing is a
-  softmax whose output concentrates. The sentinel fires when the maximum
-  routing weight saturates near 1 for a documented consecutive-step count.
-  The fault-injection suite carries a small router model written in plain
-  Galva for exactly this.
+- **Dead units**: a `relu` output that is exactly all-zero step after step
+  means the units cannot fire again — the gradient there is exactly zero
+  forever. The sentinel fires after 10 consecutive all-zero steps, once per
+  source site. Implemented as measured, not as first sketched: the evidence
+  is read at the step boundary over only the relu and softmax outputs the
+  backward pass already collected — never fused into production — so the
+  cost is bounded by the few tensors the sentinels are about rather than
+  every tensor the model produces.
+- **Router collapse**: routing is a softmax whose output concentrates. The
+  measured statistic is the mean row sum-of-squares — rows of a softmax sum
+  to one, so it runs from 1/E (uniform over E choices) to 1 (one-hot), and
+  it is computable in one structure-free pass: the tensor's sum of squares,
+  scaled by the row length over the element count. The sentinel fires when
+  it saturates at 0.99 for 10 consecutive steps, once per source site. The
+  fused cross-entropy produces no softmax tape node, so classifier heads
+  never reach this sentinel — only explicit softmaxes do, which is what
+  attention and routers are written with.
+- Both are warnings, never stops — a statistic is evidence, not certainty,
+  and each report discloses its own threshold verbatim. Healthy tiny-gpt
+  training is silent on both, verified in the suite.
 
 Each heuristic is written down next to its sentinel with its threshold, and
 each threshold is in the report when it fires. No silent numerology.

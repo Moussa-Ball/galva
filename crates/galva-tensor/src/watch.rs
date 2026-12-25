@@ -157,6 +157,12 @@ pub fn take_fault_site() -> Option<(Site, u64, bool)> {
 /// ends, so the next program in the process starts clean.
 pub fn reset_scan() {
     crate::cuda_scan::reset();
+    // Every piece of per-program sentinel state belongs to one run, never
+    // to the next in the process: consecutive counts per site, and the
+    // running medians gradient spikes are judged against.
+    DEAD_RELU_STATE.with(|s| s.borrow_mut().clear());
+    ROUTER_STATE.with(|s| s.borrow_mut().clear());
+    NORM_HISTORY.with(|h| h.borrow_mut().clear());
 }
 
 pub fn current_site() -> Option<Site> {
@@ -416,4 +422,129 @@ pub(crate) fn deferred_report(
 ) -> String {
     let phase = if in_backward { "backward" } else { "forward" };
     report_body(stats, op_name, phase, step, layer, in_backward)
+}
+
+// ---------------------------------------------------------------------------
+// Statistical sentinels (ADR 0018 §7) — dead units, router collapse
+//
+// Both are warnings, never stops: a statistic is evidence, not certainty,
+// exactly like the exploding-gradient sentinel. State is a per-site count of
+// consecutive condemning observations — the site is the persistent identity,
+// because tensors are reborn every step but the line that produces them is
+// not. Each report discloses its own threshold when it fires.
+// ---------------------------------------------------------------------------
+
+/// Consecutive all-zero steps before the dead-relu sentinel fires. A healthy
+/// relu output is exactly all-zero only by accident, never ten steps in a
+/// row: once every pre-activation stays negative, the gradient there is
+/// exactly zero and the units cannot recover — that is the fault.
+pub const DEAD_RELU_THRESHOLD: u64 = 10;
+
+/// Mean row sum-of-squares at which a softmax counts as collapsed: rows of a
+/// softmax sum to one, so the row sum-of-squares runs from 1/E (uniform over
+/// E choices) to 1 (one-hot). 0.99 means every row is essentially one-hot —
+/// in a router, one expert takes everything and the others never train.
+pub const ROUTER_COLLAPSE_SUMSQ: f64 = 0.99;
+
+/// Consecutive saturated steps before the router-collapse sentinel fires.
+pub const ROUTER_COLLAPSE_THRESHOLD: u64 = 10;
+
+/// Where a sentinel stands for one source site: consecutive condemning
+/// observations, and whether the report already fired — a sentinel speaks
+/// once per site, not every step forever.
+type SentinelState = std::collections::HashMap<(String, usize, usize), (u64, bool)>;
+
+thread_local! {
+    static DEAD_RELU_STATE: RefCell<SentinelState> = RefCell::new(SentinelState::new());
+    static ROUTER_STATE: RefCell<SentinelState> = RefCell::new(SentinelState::new());
+}
+
+fn site_key(site: &Site) -> (String, usize, usize) {
+    (site.file.to_string(), site.start, site.end)
+}
+
+/// file:line for a warning line — computed from the source at fire time,
+/// which is rare, so reading the file costs nothing that matters.
+fn site_line(site: &Site) -> String {
+    let line = std::fs::read_to_string(site.file.as_ref())
+        .ok()
+        .map(|source| {
+            source
+                .bytes()
+                .take(site.start)
+                .filter(|b| *b == b'\n')
+                .count()
+                + 1
+        });
+    match line {
+        Some(line) => format!("{}:{}", site.file, line),
+        None => format!("{}:{}", site.file, site.start),
+    }
+}
+
+/// One relu output observed at the step boundary: `all_zero` is exact — not
+/// almost, exactly — because exact zero is what makes the gradient vanish.
+pub fn observe_dead_relu(site: &Site, layer: Option<Rc<str>>, all_zero: bool) {
+    if !enabled() {
+        return;
+    }
+    let key = site_key(site);
+    let fire = DEAD_RELU_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let entry = state.entry(key).or_insert((0, false));
+        if all_zero {
+            entry.0 += 1;
+        } else {
+            entry.0 = 0;
+        }
+        entry.0 >= DEAD_RELU_THRESHOLD && !entry.1 && {
+            entry.1 = true;
+            true
+        }
+    });
+    if fire {
+        let step = step();
+        let layer = layer
+            .map(|l| format!(", in layer `{l}`"))
+            .unwrap_or_default();
+        eprintln!(
+            "watch: dead relu — step {step}{layer}, at {}: the output has been exactly all-zero for {DEAD_RELU_THRESHOLD} consecutive steps — these units cannot fire again, their gradient is exactly zero forever. Statistical sentinel: evidence, not certainty; the threshold is {DEAD_RELU_THRESHOLD} consecutive steps.",
+            site_line(site)
+        );
+    }
+}
+
+/// One softmax output observed at the step boundary, reduced to its mean row
+/// sum-of-squares — the concentration measure that needs no row structure:
+/// rows sum to one, so the mean of row sum-of-squares is the tensor sum of
+/// squares scaled by the row length over the element count.
+pub fn observe_router(site: &Site, layer: Option<Rc<str>>, mean_row_sumsq: f64) {
+    if !enabled() {
+        return;
+    }
+    let saturated = mean_row_sumsq >= ROUTER_COLLAPSE_SUMSQ;
+    let key = site_key(site);
+    let fire = ROUTER_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let entry = state.entry(key).or_insert((0, false));
+        if saturated {
+            entry.0 += 1;
+        } else {
+            entry.0 = 0;
+        }
+        entry.0 >= ROUTER_COLLAPSE_THRESHOLD && !entry.1 && {
+            entry.1 = true;
+            true
+        }
+    });
+    if fire {
+        let step = step();
+        let layer = layer
+            .map(|l| format!(", in layer `{l}`"))
+            .unwrap_or_default();
+        eprintln!(
+            "watch: router collapse — step {step}{layer}, at {}: the softmax has been saturated near one-hot for {ROUTER_COLLAPSE_THRESHOLD} consecutive steps (mean row sum-of-squares {mean_row_sumsq:.3} against the {ROUTER_COLLAPSE_SUMSQ} threshold) — in a router, one expert takes everything and the others never train. Statistical sentinel: evidence, not certainty; the threshold is {ROUTER_COLLAPSE_THRESHOLD} consecutive steps.",
+            site_line(site)
+        );
+    }
 }

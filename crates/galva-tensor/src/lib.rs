@@ -77,6 +77,10 @@ pub struct Node {
     /// watch is on (ADR 0018): the backward pass reads it to report a
     /// non-finite gradient against the forward line that caused it.
     pub site: Option<watch::Site>,
+    /// The layer running when this tensor was born — the statistical
+    /// sentinels are evaluated at the step boundary, outside the layer's
+    /// execution context, so the provenance travels with the node.
+    pub layer: Option<std::rc::Rc<str>>,
 }
 
 /// Operations that record backward rules. Constructors and data movement
@@ -325,6 +329,7 @@ impl Tensor {
                 op,
                 inputs,
                 site: watch::current_site(),
+                layer: watch::current_layer(),
             })
         };
         Rc::new(Tensor {
@@ -597,6 +602,7 @@ impl Tensor {
                 },
                 inputs: vec![self.clone()],
                 site: watch::current_site(),
+                layer: watch::current_layer(),
             }),
         }))
     }
@@ -653,6 +659,7 @@ impl Tensor {
                 },
                 inputs: vec![self.clone()],
                 site: watch::current_site(),
+                layer: watch::current_layer(),
             }),
         }))
     }
@@ -717,6 +724,7 @@ pub(crate) fn produced(
             op,
             inputs,
             site: watch::current_site(),
+            layer: watch::current_layer(),
         })
     };
     Ok(Rc::new(Tensor {
@@ -753,6 +761,7 @@ pub(crate) fn produced_fused(
             op,
             inputs,
             site: watch::current_site(),
+            layer: watch::current_layer(),
         })
     };
     Ok(Rc::new(Tensor {
@@ -797,6 +806,7 @@ pub(crate) fn produced_cuda(
             op,
             inputs,
             site: watch::current_site(),
+            layer: watch::current_layer(),
         })
     };
     Ok(Rc::new(Tensor {
@@ -917,6 +927,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
                 },
                 inputs: vec![tensor.clone()],
                 site: watch::current_site(),
+                layer: watch::current_layer(),
             }),
         }));
     }
@@ -962,6 +973,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
             },
             inputs: vec![tensor.clone()],
             site: watch::current_site(),
+            layer: watch::current_layer(),
         })
     };
     Ok(Rc::new(Tensor {

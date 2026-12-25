@@ -271,3 +271,153 @@ fn cuda_backward_fault_names_the_forward_op() {
         "the report names the forward op in the backward phase:\n{stderr}"
     );
 }
+
+// ---- T6: the statistical sentinels — dead units, router collapse ----
+// Both are warnings, not stops: the run continues and the report discloses
+// its own threshold, because a statistic is evidence, not certainty.
+
+const DEAD_RELU: &str = "\
+use galva.nn
+batch = 4
+dimIn = 2
+dim = 8
+w = randn([dimIn, dim], seed: 1) * 0.01
+b = zeros([dim]) - 100.0
+inputs = tensor([1, 2, 3, 4, 5, 6, 7, 8], axes: [batch, dimIn])
+for step in 1..30 {
+  h = relu(linear(inputs, w) + b)
+  loss = mean(h * h, over: [batch, dim])
+  loss.backward()
+}
+print(\"done\")
+";
+
+#[test]
+fn dead_relu_is_reported_with_step_line_and_threshold() {
+    // Biased a hundred below zero: every pre-activation is negative at birth,
+    // the relu output is exactly all-zero, and the gradient there is zero —
+    // the units cannot fire again. That is the dying-relu fault, injected.
+    let (_stdout, stderr, ok) = run_fault("deadrelu", DEAD_RELU, &[]);
+    assert!(ok, "a sentinel warning does not stop the run: {stderr}");
+    assert!(
+        stderr.contains("watch: dead relu"),
+        "the sentinel names itself:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("consecutive"),
+        "the report discloses its own counting:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("10"),
+        "the report discloses its threshold:\n{stderr}"
+    );
+}
+
+const COLLAPSED_ROUTER: &str = "\
+use galva.nn
+tokens = 8
+experts = 4
+dim = 4
+w = randn([dim, experts], seed: 1)
+x = randn([tokens, dim], seed: 2) * 8.0
+for step in 1..30 {
+  logits = x.dot(w, over: [dim]) * 100.0
+  routing = softmax(logits, over: experts)
+  loss = mean(routing, over: [tokens, experts])
+  loss.backward()
+}
+print(\"done\")
+";
+
+#[test]
+fn router_collapse_is_reported_with_step_line_and_threshold() {
+    // Logits scaled by a hundred: the routing softmax is one-hot from the
+    // first step — every token chooses one expert, the others never train.
+    // That is router collapse, injected.
+    let (_stdout, stderr, ok) = run_fault("router", COLLAPSED_ROUTER, &[]);
+    assert!(ok, "a sentinel warning does not stop the run: {stderr}");
+    assert!(
+        stderr.contains("watch: router collapse"),
+        "the sentinel names itself:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("consecutive"),
+        "the report discloses its counting:\n{stderr}"
+    );
+}
+
+const HEALTHY_RELU: &str = "\
+use galva.nn
+batch = 4
+dimIn = 2
+dim = 8
+w = randn([dimIn, dim], seed: 1) * 0.5
+b = zeros([dim])
+inputs = tensor([1, 2, 3, 4, 5, 6, 7, 8], axes: [batch, dimIn])
+for step in 1..30 {
+  h = relu(linear(inputs, w) + b)
+  loss = mean(h * h, over: [batch, dim])
+  loss.backward()
+}
+print(\"done\")
+";
+
+#[test]
+fn healthy_training_stays_silent() {
+    let (_stdout, stderr, ok) = run_fault("healthyrelu", HEALTHY_RELU, &[]);
+    assert!(ok);
+    assert!(
+        !stderr.contains("watch: dead relu") && !stderr.contains("watch: router collapse"),
+        "no false positive:\n{stderr}"
+    );
+}
+
+#[test]
+fn cuda_dead_relu_matches_cpu_exactly() {
+    if !cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    // The statistics kernel reduces where the tensor lives — the sentinel
+    // must fire identically on both devices.
+    let (_o_cuda, e_cuda, ok_cuda) = run_fault("cuda-deadrelu", DEAD_RELU, &["--device", "cuda"]);
+    let (_o_cpu, e_cpu, ok_cpu) = run_fault("cpu-deadrelu2", DEAD_RELU, &["--device", "cpu"]);
+    assert!(ok_cuda && ok_cpu, "warnings do not stop the run");
+    for expected in ["watch: dead relu", "step 9", "10 consecutive steps"] {
+        assert!(
+            e_cuda.contains(expected),
+            "cuda report missing `{expected}`:\n{e_cuda}"
+        );
+    }
+    let line_cuda = e_cuda
+        .lines()
+        .find(|l| l.contains("dead relu"))
+        .expect("cuda report exists");
+    let line_cpu = e_cpu
+        .lines()
+        .find(|l| l.contains("dead relu"))
+        .expect("cpu report exists");
+    assert_eq!(
+        line_cuda
+            .replace("cuda-deadrelu", "X")
+            .replace(|c: char| c.is_ascii_digit(), "#"),
+        line_cpu
+            .replace("cpu-deadrelu2", "X")
+            .replace(|c: char| c.is_ascii_digit(), "#"),
+        "the reports are identical in kind — same step, same words"
+    );
+}
+
+#[test]
+fn cuda_router_collapse_is_detected() {
+    if !cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    let (_stdout, stderr, ok) = run_fault("cuda-router", COLLAPSED_ROUTER, &["--device", "cuda"]);
+    assert!(ok, "a warning does not stop the run: {stderr}");
+    assert!(
+        stderr.contains("watch: router collapse"),
+        "the sentinel fires on CUDA:\n{stderr}"
+    );
+}

@@ -45,6 +45,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
        ├─ w [dimIn=8, dim=1] — 8
        └─ b [dim=1] — 1
 
+- The statistical sentinels: dead units and router collapse. A `relu`
+  output exactly all-zero for 10 consecutive steps cannot fire again — its
+  gradient is exactly zero forever — and the report says so with the step,
+  the layer and the line:
+
+      watch: dead relu — step 9, in layer `DeadNet`, at net.gva:13: the output
+      has been exactly all-zero for 10 consecutive steps — these units cannot
+      fire again, their gradient is exactly zero forever.
+
+  A softmax saturated near one-hot (mean row sum-of-squares 0.99) for 10
+  consecutive steps is router collapse, reported the same way. Both are
+  warnings that disclose their own thresholds — evidence, not certainty —
+  both are read once per step over only the tensors they are about, and
+  healthy training stays silent on both, tiny-gpt included.
 - Gradient health is watched per step: after each backward pass, the norm of
   every named parameter gradient. A norm beyond both an absolute floor and
   a large multiple of its own running median is reported once, with its
