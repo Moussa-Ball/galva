@@ -107,6 +107,11 @@ export default defineConfig({
               translations: { fr: 'Messages d’erreur' },
               slug: 'language/error-messages',
             },
+            {
+              label: 'Debugging learning',
+              translations: { fr: 'Déboguer l’apprentissage' },
+              slug: 'language/debugging-learning',
+            },
           ],
         },
         {

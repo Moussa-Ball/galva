@@ -41,8 +41,8 @@
   },
   "M7": {
    "title": "Learning debugger",
-   "state": "in-progress",
-   "note": "ADR 0018 written: terminal instrument, interpreter-first, watch on by default during training. Landed: live output; first-NaN/Inf localization in forward and backward with step, layer and source line on CPU and GPU (scan fused into the kernels, one synchronization per step — CUDA overhead cut from +163% to +9.5%); the exploding-gradient, dead-relu and router-collapse sentinels with parameter names, thresholds disclosed, healthy training silent; `galva explain` — the model anatomy; and `galva debug` — deterministic replay that dumps the inputs' autopsy at the fault. Milestone closure (docs, examples) is in progress. No web views — Moussa's call."
+   "state": "done",
+   "note": "The exit criterion passes: injected faults — NaN, exploding gradients, dead units, router collapse — are each detected and reported with the layer, step and source line. watch is on by default in the interpreter: first non-finite localized in forward and backward, CPU and GPU (scan fused into the kernels, one synchronization per step — CUDA overhead cut from +163% to +9.5%, CPU +22% — measured, benches/watch-cost.sh, remaining consolidation published in ADR 0018); exploding-gradient, dead-relu and router-collapse sentinels with parameter names and disclosed thresholds, healthy training silent; `galva explain` prints the model anatomy; `galva debug` replays deterministically and dumps the inputs' autopsy at the fault. `print` streams live. Terminal instrument, no web views — Moussa's call."
   },
   "M8": {
    "title": "Editor tooling",

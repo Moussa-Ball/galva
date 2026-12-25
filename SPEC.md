@@ -670,17 +670,18 @@ service to run. Its semantics (ADR 0018):
   NaN and ±Inf. The first non-finite value stops the run with a report that names the
   step (counted by `backward()` calls), forward or backward, the operation, the layer
   being run, and the source line — rendered with the code frame, like every diagnostic.
-  One root cause in plain words, never a cascade of downstream NaNs. The scan also
-  collects per-op statistics (min, max, zero fraction) in the same memory pass.
+  One root cause in plain words, never a cascade of downstream NaNs. On GPU the scan
+  runs on the device, fused into the generated kernels, and detection lands at the
+  step boundary — identical in identity, deferred in time by at most a step.
 - **Gradient health** is watched per step: after each backward, per-leaf gradient norms.
   A norm that spikes — beyond both an absolute floor and a large multiple of its own
   running median — is reported with its numbers. A healthy large norm is not a fault;
   a spike is.
-- **Dead units and router collapse** are statistical sentinels over the scan's own
-  numbers: a `relu` output that is all-zero for many consecutive steps cannot fire
-  again; a routing softmax whose maximum weight saturates near 1 for many consecutive
-  steps has collapsed. Each threshold is documented next to its sentinel and printed
-  when it fires.
+- **Dead units and router collapse** are statistical sentinels read once per step over
+  only the tensors they are about: a `relu` output that is exactly all-zero for many
+  consecutive steps cannot fire again; a routing softmax whose weights saturate near
+  one-hot for many consecutive steps has collapsed. Each threshold is documented next
+  to its sentinel and printed when it fires.
 - **replay is re-execution, not capture.** Execution is deterministic — same seed, same
   data, same device, same bits — so `galva debug` simply runs the program again with
   full instrumentation: the fault fires again at the same step, and the instrumented
@@ -689,7 +690,9 @@ service to run. Its semantics (ADR 0018):
   future work, documented as such.
 - `galva explain` interprets the program in explain mode: construction of layers and
   models is recorded, `train` is a no-op, and the anatomy prints at the end — the layer
-  tree, member shapes, per-member and total parameter counts.
+  tree, member shapes, per-member and total parameter counts. The program's own `print`
+  output is silenced there: execution is partial by design, so anything printed would
+  describe a run that did not happen.
 
 ## 18. Open questions
 

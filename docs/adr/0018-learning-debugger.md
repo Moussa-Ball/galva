@@ -151,6 +151,14 @@ step-by-step execution trace the SPEC sentence can also read as is a later
 slice, honestly sequenced: it requires a traced forward pass, which is its
 own design.
 
+The program's own `print` output is silenced in explain mode — a decision
+made at implementation time, when `galva explain examples/train-xor.gva`
+printed the training script's own lines above the anatomy. Execution in
+explain mode is partial by design (`train` is a no-op), so a print after
+`train` would describe a run that did not happen: the "final loss" of an
+untrained model is a lie, and a debugging instrument must never tell one.
+The anatomy is the output of `galva explain`, whole and clean.
+
 ### 7. The higher sentinels are documented heuristics, not magic
 
 - **Exploding gradients**: after each backward, per-leaf gradient norms are

@@ -18,7 +18,7 @@ Galva est construit en douze étapes, chacune avec une ligne d’arrivée vérif
 | M4 | Bibliothèque standard : couches, attention, optimiseurs, `train` | Disponible |
 | M5 | Compilateur CPU natif | **Disponible** |
 | M6 | Backend CUDA | **Disponible** |
-| M7 | Débogueur d’apprentissage | **En construction** |
+| M7 | Débogueur d’apprentissage | **Disponible** |
 | M8 | Outillage éditeur | Planifié |
 | M9 | Calcul inspiré du cerveau | Planifié |
 | M10 | Modalités et déploiement | Planifié |
@@ -45,6 +45,8 @@ cargo run --release -- run --device cpu examples/tiny-gpt.gva
 **M3 signifie que l’entraînement est réel.** Les tenseurs se propagent par *nom* d’axe, jamais par position. Chaque règle de rétropropagation est vérifiée par différences finies dans la suite de tests. Le résultat MNIST — 95,88 % sur les 10 000 chiffres du jeu de test complet — est produit par la commande exacte ci-dessus sur l’interpréteur de référence (CPU, f32), et le nombre dans `examples/learn-mnist.gva` est celui que cette commande affiche.
 
 **M4 est terminé — chaque mot de la ligne de scope existe, testé et documenté.** `Linear` et `Embedding` sont des couches de bibliothèque (train trouve leurs membres), les normes et l’attention causale vivent dans `std/nn.gva` en Galva pur, RoPE tourne les positions avec des angles vérifiés à la main, les convolutions glissent par nom d’axe avec des gradients vérifiés par différences finies (`examples/learn-conv.gva` apprend à travers l’une d’elles), Adam et AdamW sont des optimiseurs écrits en Galva même, `mseLoss` et `crossEntropy` couvrent les pertes, `text()`/`images()`/`batched`/`shuffled` chargent de vraies données avec des erreurs honnêtes, le tokenizer s’entraîne sur votre propre corpus (byte-pair encoding, décodage exact octet pour octet), et `train` lui-même s’exécute — `examples/train-xor.gva` apprend XOR à travers des couches de bibliothèque imbriquées avec des prédictions exactes. Le critère de sortie était déjà rempli — un petit GPT s’entraîne sur tinyshakespeare et génère du texte, tout en Galva (perte 2,63 → 2,05 sur 2000 pas) — et les pièces d’élargissement ont toutes atterri depuis. Les pièces ajoutées dans ce milestone s’exécutaient d’abord dans l’interpréteur de référence ; toutes compilent aujourd’hui en code natif, à l’octet près identiques à l’interpréteur.
+
+**M7 est terminé — le débogueur d’apprentissage est réel.** `watch` est actif par défaut dans l’interpréteur : le premier NaN ou Inf est localisé avec le pas, la couche et la ligne de source, en forward comme en backward, sur CPU comme sur GPU. Les sentinelles — explosion de gradients, neurones morts, effondrement de routeur — avertissent avec leurs seuils divulgués pendant qu’un entraînement sain reste silencieux. `galva explain` imprime l’anatomie d’un modèle, et `galva debug` rejoue une faute de façon déterministe avec l’autopsie de ce dont ses entrées étaient faites. Le coût mesuré est publié honnêtement dans la documentation : CPU +22 %, CUDA +9,5 % — le scan est fusionné dans les noyaux eux-mêmes.
 
 **Les limites honnêtes, dites clairement :**
 

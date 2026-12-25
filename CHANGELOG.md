@@ -5,7 +5,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-### Added — M7, the learning debugger, in progress (ADR 0018)
+### Added — M7, the learning debugger (ADR 0018)
 
 - `print` streams as it happens. A program that errors no longer swallows
   everything it printed, and a long training run shows its progress live.
@@ -34,7 +34,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   loading runs, so the shapes are real), and the tree prints at the end —
   members in declaration order, shapes with their axis names, per-member
   and total parameter counts, exactly the parameters `train` itself would
-  move. A program that builds no layers says so in plain words.
+  move. A program that builds no layers says so in plain words. The
+  program's own `print` output is silenced in explain mode: execution is
+  partial by design, so anything printed there would describe a run that
+  did not happen — the anatomy is the output, whole and clean.
 
     m — XorNet — 33 parameters
     ├─ first — Hidden — 24

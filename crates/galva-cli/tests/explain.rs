@@ -45,6 +45,16 @@ m — XorNet — 33 parameters
         stdout.contains(expected),
         "the anatomy is exact\ngot:\n{stdout}"
     );
+    // The anatomy is the whole output: the program's own prints are
+    // silenced in explain mode, because execution is partial by design
+    // (`train` is a no-op) — a "final loss" printed there would be the
+    // loss of an untrained model, a lie the debugger must never tell.
+    for noise in ["final loss", "predictions:"] {
+        assert!(
+            !stdout.contains(noise),
+            "the program's print `{noise}` must not leak into the anatomy\ngot:\n{stdout}"
+        );
+    }
 }
 
 #[test]

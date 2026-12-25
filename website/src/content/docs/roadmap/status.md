@@ -18,7 +18,7 @@ Galva is built in twelve milestones, each with a verifiable finish line. This pa
 | M4 | Standard library: layers, attention, optimizers, `train` | Available |
 | M5 | Native CPU compiler | **Available** |
 | M6 | CUDA backend | **Available** |
-| M7 | Learning debugger | **Being built** |
+| M7 | Learning debugger | **Available** |
 | M8 | Editor tooling | Planned |
 | M9 | Brain-inspired computation | Planned |
 | M10 | Modalities and deployment | Planned |
@@ -45,6 +45,8 @@ cargo run --release -- run --device cpu examples/tiny-gpt.gva
 **M3 means training is real.** Tensors broadcast by axis *name*, never by position. Every backward rule is verified against finite differences in the test suite. The MNIST result — 95.88% on the full 10,000-digit test set — is produced by the exact command above on the reference interpreter (CPU, f32), and the number in `examples/learn-mnist.gva` is the number that command prints.
 
 **M4 is done — every word of the scope line exists, tested and documented.** `Linear` and `Embedding` are library layers (train finds their members), norms and causal attention live in `std/nn.gva` in plain Galva, RoPE rotates positions with hand-verified angles, convolutions slide by axis name with gradcheck-verified gradients (`examples/learn-conv.gva` learns through one), Adam and AdamW are optimizers written in Galva itself, `mseLoss` and `crossEntropy` cover the losses, `text()`/`images()`/`batched`/`shuffled` load real data with honest errors, the tokenizer trains on your own corpus (byte-pair encoding, decode byte-exact), and `train` itself executes — `examples/train-xor.gva` learns XOR through nested library layers with exact predictions. The exit criterion was already met — a small GPT trains on tinyshakespeare and generates text, all in Galva (loss 2.63 → 2.05 over 2000 steps) — and the broadening pieces all landed since. The pieces added in this milestone first ran in the reference interpreter; all of them compile natively today, byte-exact with the interpreter.
+
+**M7 is done — the learning debugger is real.** `watch` is on by default in the interpreter: the first NaN or Inf is localized with the step, the layer and the source line, in forward and backward, on CPU and GPU alike. The sentinels — exploding gradients, dead units, router collapse — warn with their thresholds disclosed while healthy training stays silent. `galva explain` prints a model's anatomy, and `galva debug` replays a fault deterministically with the autopsy of what its inputs were made of. The measured cost is published honestly in the docs: CPU +22%, CUDA +9.5% — the scan is fused into the kernels themselves.
 
 **Honest limits, stated plainly:**
 

@@ -2241,8 +2241,14 @@ impl Interpreter {
                 // shows its progress, and a program that errors no longer
                 // swallows everything it printed before the error. The lines
                 // are still collected for the test suites that inspect them.
-                println!("{line}");
-                self.output.push(line);
+                // Explain mode is the one silence (ADR 0018 §6): execution is
+                // partial by design — `train` is a no-op — so anything printed
+                // there would describe a run that did not happen. The anatomy
+                // is the output of `galva explain`, and it is never a lie.
+                if !self.explain_mode {
+                    println!("{line}");
+                    self.output.push(line);
+                }
                 Ok(Value::None)
             }
             "len" => {
