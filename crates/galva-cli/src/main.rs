@@ -22,6 +22,7 @@ fn main() -> ExitCode {
     match command.as_str() {
         "check" => check(&args[1..]),
         "run" => run(&args[1..]),
+        "explain" => explain(&args[1..]),
         "fmt" => format_files(&args[1..]),
         "build" => build(&args[1..]),
         "--version" | "-V" | "version" => {
@@ -177,6 +178,7 @@ COMMANDS:
     check <path>…      Parse and statically check files or directories
     fmt <file.gva>…    Format files in place (layout normalization, v1)
     build <file.gva>   Compile to a native executable via LLVM 18
+    explain <file.gva> The anatomy of a model: layer tree, shapes, parameter counts
 
 OPTIONS:
     -h, --help         Show this message
@@ -211,6 +213,54 @@ fn format_files(args: &[String]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// The anatomy of a model (ADR 0018 §6): interpret in explain mode —
+/// construction runs, `train` is a no-op — and print the layer tree with
+/// shapes and parameter counts.
+fn explain(args: &[String]) -> ExitCode {
+    let mut path = None;
+    for arg in args {
+        if arg.starts_with('-') {
+            eprintln!("unknown option `{arg}` — `galva explain` takes exactly one file");
+            return ExitCode::FAILURE;
+        }
+        if path.is_some() {
+            eprintln!("`galva explain` takes exactly one file — more than one file was given");
+            return ExitCode::FAILURE;
+        }
+        path = Some(arg.clone());
+    }
+    let Some(path) = path else {
+        eprintln!("`galva explain` needs a file, e.g. `galva explain model.gva`");
+        return ExitCode::FAILURE;
+    };
+    let source = match std::fs::read_to_string(&path) {
+        Ok(source) => source,
+        Err(err) => {
+            eprintln!("cannot read {path}: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let parsed = parse_str(&source);
+    let color = ColorChoice::Auto;
+    if parsed.diagnostics.has_errors() {
+        for diagnostic in &parsed.diagnostics.items {
+            let out = render::render(diagnostic, &source, &path, color);
+            eprintln!("{}", out.text);
+        }
+        return ExitCode::FAILURE;
+    }
+    let mut interpreter = Interpreter::new();
+    interpreter.enable_explain_mode();
+    if let Err(err) = interpreter.run_file(&parsed.program, std::path::Path::new(&path)) {
+        let diagnostic = err.diagnostic().with_code("E0300");
+        let out = render::render(&diagnostic, &source, &path, color);
+        eprintln!("{}", out.text);
+        return ExitCode::FAILURE;
+    }
+    println!("{}", interpreter.explain_anatomy());
+    ExitCode::SUCCESS
 }
 
 fn run(args: &[String]) -> ExitCode {

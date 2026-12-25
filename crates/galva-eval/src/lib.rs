@@ -296,6 +296,14 @@ pub struct Interpreter {
     /// fault report can name its source. Best-effort across modules: the
     /// entry file, which is where single-file programs live.
     current_file: std::rc::Rc<str>,
+    /// Explain mode (ADR 0018 §6): construction of layers is recorded,
+    /// `train` is a no-op, the anatomy prints at the end.
+    explain_mode: bool,
+    /// Layer instances in construction order — the anatomy's raw material.
+    explain_instances: Vec<Rc<LayerInstance>>,
+    /// The global scope of the last run — root instances are named after
+    /// the binding the user wrote, found here by identity.
+    global_scope: Option<Env>,
 }
 
 impl Default for Interpreter {
@@ -314,7 +322,16 @@ impl Interpreter {
             building_layer_members: false,
             loop_counters: Vec::new(),
             current_file: std::rc::Rc::from(""),
+            explain_mode: false,
+            explain_instances: Vec::new(),
+            global_scope: None,
         }
+    }
+
+    /// Turn on explain mode: the run records layer construction, `train`
+    /// does nothing, and `explain_anatomy` renders the model tree.
+    pub fn enable_explain_mode(&mut self) {
+        self.explain_mode = true;
     }
 
     /// Run a program as the given file — `use` resolves relative to its directory.
@@ -564,6 +581,7 @@ impl Interpreter {
         // into this one's reports.
         galva_tensor::watch::reset_scan();
         let env = self.global_env();
+        self.global_scope = Some(env.clone());
         for stmt in &program.stmts {
             let flowed = self.stmt(stmt, &env).map_err(|mut err| {
                 // A deferred GPU fault surfaces at the step boundary, inside
@@ -1747,6 +1765,12 @@ impl Interpreter {
         span: Span,
     ) -> Result<Value, RuntimeError> {
         {
+            // Explain mode (ADR 0018 §6): no training — construction has
+            // already been recorded, and the data loading that shapes it
+            // ran as ordinary program code before this call.
+            if self.explain_mode {
+                return Ok(Value::None);
+            }
             // train(model, data, epochs:, optimizer:, loss:) — ADR 0012.
             // The manual loop written once: slice a batch, forward, backward,
             // the optimizer returns fresh detached leaves, members rebind.
@@ -2010,10 +2034,11 @@ impl Interpreter {
             declare(&scope, member, v);
         }
         self.building_layer_members = saved_building;
-        Ok(Value::LayerInstance(Rc::new(LayerInstance {
-            def,
-            env: scope,
-        })))
+        let instance = Rc::new(LayerInstance { def, env: scope });
+        if self.explain_mode {
+            self.explain_instances.push(instance.clone());
+        }
+        Ok(Value::LayerInstance(instance))
     }
 
     /// Calling an instance runs its `run` block: parameters and members are
@@ -2612,5 +2637,176 @@ fn op_str(op: BinOp) -> &'static str {
         BinOp::In => "in",
         BinOp::Pipe => "->",
         BinOp::NullCoalesce => "??",
+    }
+}
+
+// `galva explain` — the anatomy of a model (ADR 0018 §6)
+// ---------------------------------------------------------------------------
+
+/// Thousands separators for parameter counts: 5,068,800 reads where 5068800
+/// does not. Counts are exact — the anatomy is a verification tool.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The trainable parameters below a layer instance: tensor members in
+/// declaration order, recursing into member layers — the exact coverage of
+/// `train`'s own traversal, so what explain counts is what training moves.
+fn explain_param_count(instance: &Rc<LayerInstance>) -> usize {
+    let mut total = 0;
+    for stmt in &instance.def.members {
+        if let StmtKind::Assign { targets, .. } = &stmt.kind
+            && let Some(first) = targets.first()
+            && let ExprKind::Ident(member) = &first.kind
+            && let Some(value) = lookup(&instance.env, member)
+        {
+            match value {
+                Value::Tensor(t) => total += t.len(),
+                Value::LayerInstance(inner) => total += explain_param_count(&inner),
+                _ => {}
+            }
+        }
+    }
+    total
+}
+
+impl Interpreter {
+    /// Render the anatomy of everything the program built, in construction
+    /// order: the layer tree with member shapes and parameter counts. Roots
+    /// are the instances no other instance holds as a member; a root is
+    /// named after the global binding the user wrote when one exists.
+    pub fn explain_anatomy(&self) -> String {
+        let nested: Vec<*const LayerInstance> = self
+            .explain_instances
+            .iter()
+            .flat_map(|instance| {
+                instance
+                    .def
+                    .members
+                    .iter()
+                    .filter_map(|stmt| {
+                        if let StmtKind::Assign { targets, .. } = &stmt.kind {
+                            targets.first().and_then(|t| {
+                                if let ExprKind::Ident(member) = &t.kind {
+                                    lookup(&instance.env, member)
+                                } else {
+                                    None
+                                }
+                            })
+                        } else {
+                            None
+                        }
+                    })
+                    .filter_map(|value| {
+                        if let Value::LayerInstance(inner) = value {
+                            Some(Rc::as_ptr(&inner))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let roots: Vec<&Rc<LayerInstance>> = self
+            .explain_instances
+            .iter()
+            .filter(|instance| !nested.contains(&Rc::as_ptr(instance)))
+            .collect();
+        if roots.is_empty() {
+            return "no layers in this program — the anatomy is the tree of layer and model instances, and this program builds none".to_string();
+        }
+        let root_name = |instance: &Rc<LayerInstance>| -> String {
+            if let Some(scope) = &self.global_scope {
+                for (name, value) in scope.borrow().vars.iter() {
+                    if let Value::LayerInstance(candidate) = value
+                        && Rc::ptr_eq(candidate, instance)
+                    {
+                        return name.clone();
+                    }
+                }
+            }
+            instance.def.name.clone()
+        };
+        let mut out = String::new();
+        for (i, root) in roots.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            let total = explain_param_count(root);
+            let plural = if total == 1 {
+                "parameter"
+            } else {
+                "parameters"
+            };
+            out.push_str(&format!(
+                "{} — {} — {} {}\n",
+                root_name(root),
+                root.def.name,
+                grouped(total),
+                plural
+            ));
+            self.render_layer_members(root, "", &mut out);
+        }
+        out
+    }
+
+    /// One level of the tree, recursing: members in declaration order —
+    /// tensors as shaped leaves, member layers as subtrees.
+    fn render_layer_members(&self, instance: &Rc<LayerInstance>, prefix: &str, out: &mut String) {
+        let members: Vec<(String, Value)> = instance
+            .def
+            .members
+            .iter()
+            .filter_map(|stmt| {
+                if let StmtKind::Assign { targets, .. } = &stmt.kind {
+                    targets.first().and_then(|t| {
+                        if let ExprKind::Ident(member) = &t.kind {
+                            lookup(&instance.env, member).map(|v| (member.clone(), v))
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                }
+            })
+            .filter(|(_, value)| matches!(value, Value::Tensor(_) | Value::LayerInstance(_)))
+            .collect();
+        let last = members.len().saturating_sub(1);
+        for (i, (name, value)) in members.iter().enumerate() {
+            let branch = if i == last { "└─ " } else { "├─ " };
+            let extension = if i == last { "   " } else { "│  " };
+            match value {
+                Value::Tensor(t) => {
+                    let shape = t
+                        .axes
+                        .iter()
+                        .map(|a| format!("{}={}", a.name, a.size))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    out.push_str(&format!(
+                        "{prefix}{branch}{name} [{shape}] — {}\n",
+                        grouped(t.len())
+                    ));
+                }
+                Value::LayerInstance(inner) => {
+                    out.push_str(&format!(
+                        "{prefix}{branch}{name} — {} — {}\n",
+                        inner.def.name,
+                        grouped(explain_param_count(inner))
+                    ));
+                    self.render_layer_members(inner, &format!("{prefix}{extension}"), out);
+                }
+                _ => {}
+            }
+        }
     }
 }

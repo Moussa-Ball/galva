@@ -29,6 +29,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CUDA +9,5%** — the CUDA overhead cut from +163% of the transitional design
   to near the SPEC's few-percent budget, with the remaining consolidation
   published in ADR 0018 rather than hidden.
+- `galva explain file.gva` — the anatomy of a model. The program runs in
+  explain mode: layer construction is recorded, `train` is a no-op (data
+  loading runs, so the shapes are real), and the tree prints at the end —
+  members in declaration order, shapes with their axis names, per-member
+  and total parameter counts, exactly the parameters `train` itself would
+  move. A program that builds no layers says so in plain words.
+
+    m — XorNet — 33 parameters
+    ├─ first — Hidden — 24
+    │  └─ lin — Linear — 24
+    │     ├─ w [dimIn=2, dim=8] — 16
+    │     └─ b [dim=8] — 8
+    └─ second — Linear — 9
+       ├─ w [dimIn=8, dim=1] — 8
+       └─ b [dim=1] — 1
+
 - Gradient health is watched per step: after each backward pass, the norm of
   every named parameter gradient. A norm beyond both an absolute floor and
   a large multiple of its own running median is reported once, with its

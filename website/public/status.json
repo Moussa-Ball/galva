@@ -42,7 +42,7 @@
   "M7": {
    "title": "Learning debugger",
    "state": "in-progress",
-   "note": "ADR 0018 written: terminal instrument, interpreter-first, watch on by default during training, replay as deterministic re-execution. No web views — Moussa's call: a programming language's debugger is a terminal instrument."
+   "note": "ADR 0018 written: terminal instrument, interpreter-first, watch on by default during training. Landed so far: live output, first-NaN/Inf localization in forward and backward with step, layer and source line on CPU and GPU (scan fused into the kernels, one synchronization per step — CUDA overhead cut from +163% to +9.5%), the exploding-gradient sentinel with parameter names, and `galva explain` — the model anatomy: layer tree, member shapes, parameter counts. Replay and the higher sentinels are being built. No web views — Moussa's call: a programming language's debugger is a terminal instrument."
   },
   "M8": {
    "title": "Editor tooling",
