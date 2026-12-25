@@ -22,6 +22,7 @@ fn main() -> ExitCode {
     match command.as_str() {
         "check" => check(&args[1..]),
         "run" => run(&args[1..]),
+        "debug" => debug(&args[1..]),
         "explain" => explain(&args[1..]),
         "fmt" => format_files(&args[1..]),
         "build" => build(&args[1..]),
@@ -179,6 +180,7 @@ COMMANDS:
     fmt <file.gva>…    Format files in place (layout normalization, v1)
     build <file.gva>   Compile to a native executable via LLVM 18
     explain <file.gva> The anatomy of a model: layer tree, shapes, parameter counts
+    debug <file.gva>   Replay the run with full instrumentation — the inputs' autopsy at the fault
 
 OPTIONS:
     -h, --help         Show this message
@@ -264,6 +266,17 @@ fn explain(args: &[String]) -> ExitCode {
 }
 
 fn run(args: &[String]) -> ExitCode {
+    run_impl(args, false)
+}
+
+/// `galva debug` — the replay runner (ADR 0018 slice 8): the same program,
+/// re-executed deterministically with full instrumentation. The fault fires
+/// again at the same step, and the report grows the inputs' autopsy.
+fn debug(args: &[String]) -> ExitCode {
+    run_impl(args, true)
+}
+
+fn run_impl(args: &[String], replay: bool) -> ExitCode {
     // `--device auto|cpu|cuda` selects where tensors are created for the whole
     // run (SPEC §9). Explicit selection always wins — even explicit `auto`,
     // which must override a broken environment. Without the flag, placement
@@ -286,7 +299,7 @@ fn run(args: &[String]) -> ExitCode {
             i += 1;
         } else if args[i] == "--debug" {
             let Some(value) = args.get(i + 1) else {
-                eprintln!("`--debug` needs a value: off or watch");
+                eprintln!("`--debug` needs a value: off, watch or replay");
                 return ExitCode::FAILURE;
             };
             debug = Some(value.as_str());
@@ -296,7 +309,7 @@ fn run(args: &[String]) -> ExitCode {
             i += 1;
         } else if args[i].starts_with('-') {
             eprintln!(
-                "unknown option `{}` — `galva run` accepts `--device auto|cpu|cuda`, `--debug off|watch` and one file",
+                "unknown option `{}` — `galva run` accepts `--device auto|cpu|cuda`, `--debug off|watch|replay` and one file",
                 args[i]
             );
             return ExitCode::FAILURE;
@@ -355,10 +368,18 @@ fn run(args: &[String]) -> ExitCode {
     match debug_level.as_deref() {
         None | Some("watch") => galva_tensor::watch::enable(),
         Some("off") => galva_tensor::watch::disable(),
+        Some("replay") => {
+            galva_tensor::watch::enable();
+            galva_tensor::watch::enable_replay();
+        }
         Some(other) => {
-            eprintln!("unknown debug level `{other}` — expected off or watch");
+            eprintln!("unknown debug level `{other}` — expected off, watch or replay");
             return ExitCode::FAILURE;
         }
+    }
+    if replay {
+        galva_tensor::watch::enable();
+        galva_tensor::watch::enable_replay();
     }
     let mut interpreter = Interpreter::new();
     if let Err(err) = interpreter.run_file(&parsed.program, std::path::Path::new(&path)) {

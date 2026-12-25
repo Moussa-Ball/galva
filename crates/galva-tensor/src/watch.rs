@@ -126,6 +126,42 @@ pub fn enabled() -> bool {
     ENABLED.with(|e| e.get())
 }
 
+thread_local! {
+    /// Replay mode (ADR 0018 slice 8): everything watch does, plus the
+    /// autopsy — when the fault is found, the producing operation's inputs
+    /// are measured and dumped. `galva debug` is this mode, and nothing else:
+    /// deterministic re-execution means the same fault fires at the same
+    /// step, so the replay needs no capture machinery at all.
+    static REPLAY: Cell<bool> = const { Cell::new(false) };
+    /// The program's entry file — the replay hint names it verbatim.
+    static PROGRAM_FILE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+pub fn enable_replay() {
+    REPLAY.with(|r| r.set(true));
+}
+
+pub fn replay() -> bool {
+    REPLAY.with(|r| r.get())
+}
+
+pub fn set_program_file(path: &str) {
+    PROGRAM_FILE.with(|f| *f.borrow_mut() = Some(path.to_string()));
+}
+
+/// The exact words every sentinel report ends with (ADR 0018 §5) — the
+/// command is the replay: re-execution is deterministic, the same fault
+/// fires at the same step. Pointless inside the replay itself.
+pub fn replay_hint() -> String {
+    if replay() {
+        return String::new();
+    }
+    match PROGRAM_FILE.with(|f| f.borrow().clone()) {
+        Some(file) => format!("\nreplay this step: galva debug {file}"),
+        None => String::new(),
+    }
+}
+
 /// The interpreter sets the site of the expression it is evaluating. One
 /// thread-local write per expression — nothing against tree-walking cost,
 /// and the uniform rule covers operators, methods and builtins alike.
@@ -312,8 +348,9 @@ pub fn check_gradient_norms(named: &[(String, f64, usize)]) {
                     r.borrow_mut().insert(name.clone(), step);
                 });
                 eprintln!(
-                    "watch: exploding gradient — step {step}, `{name}` ({} elements): norm {norm:.3e}, {ratio:.0}× its running median {median:.3e}. The run continues — a spike is evidence, not certainty; if values go non-finite, watch stops there.",
-                    count
+                    "watch: exploding gradient — step {step}, `{name}` ({} elements): norm {norm:.3e}, {ratio:.0}× its running median {median:.3e}. The run continues — a spike is evidence, not certainty; if values go non-finite, watch stops there.{}",
+                    count,
+                    replay_hint()
                 );
             }
         }
@@ -388,25 +425,105 @@ fn report_body(
     )
 }
 
+/// The autopsy of the fault's inputs — replay's evidence (ADR 0018 slice
+/// 8). One line per input: what produced it, its shape, and what it was made
+/// of, measured once at the fault. CUDA inputs are copied back for this —
+/// the copy is the point of replay mode, never of watch: the replay trades
+/// performance for information, and the documents say so.
+pub fn autopsy(inputs: &[Rc<crate::Tensor>]) -> String {
+    let mut out = String::from("\ninputs at the fault:");
+    for (i, input) in inputs.iter().enumerate() {
+        let producer = match &input.node {
+            Some(node) => format!("produced by `{}`", node.op.name()),
+            None => "a leaf — data or a parameter".to_string(),
+        };
+        let shape = input
+            .axes
+            .iter()
+            .map(|a| format!("{}={}", a.name, a.size))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let data: Vec<f32> = match &input.storage {
+            crate::Storage::Cpu(values) => values.clone(),
+            crate::Storage::Cuda(buf) => buf
+                .copy_to_host()
+                .map(|bytes| {
+                    bytes
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|c| f32::from_le_bytes(*c))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        let mut sum = 0f64;
+        let mut finite = 0usize;
+        let mut non_finite = 0usize;
+        for v in &data {
+            if v.is_finite() {
+                finite += 1;
+                sum += *v as f64;
+                if *v < min {
+                    min = *v;
+                }
+                if *v > max {
+                    max = *v;
+                }
+            } else {
+                non_finite += 1;
+            }
+        }
+        let body = if finite == 0 {
+            format!(
+                "no finite values at all — {non_finite} non-finite out of {}",
+                data.len()
+            )
+        } else {
+            let mean = sum / finite as f64;
+            let finite_word = if non_finite == 0 {
+                "all finite".to_string()
+            } else {
+                format!("{non_finite} non-finite inside")
+            };
+            format!("{finite_word}, min {min}, max {max}, mean {mean:.4}")
+        };
+        out.push_str(&format!("\n  input {i} — {producer} [{shape}]: {body}"));
+    }
+    out
+}
+
 /// The production funnel calls here for every tensor the engine makes while
 /// watch is on. Finite is the silent, zero-report happy path; the first
 /// non-finite value becomes the sentinel error — one root cause in plain
-/// words, never the cascade downstream.
-pub(crate) fn scan_produced(stats: ScanStats, op_name: &str) -> Result<(), TensorError> {
+/// words, never the cascade downstream. In replay mode the report grows the
+/// inputs' autopsy — the evidence the replay exists for.
+pub(crate) fn scan_produced(
+    stats: ScanStats,
+    op_name: &str,
+    inputs: &[Rc<crate::Tensor>],
+) -> Result<(), TensorError> {
     if stats.finite() {
         return Ok(());
     }
     let in_backward = in_backward_watch();
     let phase = if in_backward { "backward" } else { "forward" };
     let layer = current_layer();
-    Err(TensorError(report_body(
+    let mut body = report_body(
         &stats,
         op_name,
         phase,
         step(),
         layer.as_deref(),
         in_backward,
-    )))
+    );
+    if replay() {
+        body.push_str(&autopsy(inputs));
+    }
+    body.push_str(&replay_hint());
+    Err(TensorError(body))
 }
 
 /// The CUDA drain's report — the same words built from recorded provenance,
@@ -508,8 +625,9 @@ pub fn observe_dead_relu(site: &Site, layer: Option<Rc<str>>, all_zero: bool) {
             .map(|l| format!(", in layer `{l}`"))
             .unwrap_or_default();
         eprintln!(
-            "watch: dead relu — step {step}{layer}, at {}: the output has been exactly all-zero for {DEAD_RELU_THRESHOLD} consecutive steps — these units cannot fire again, their gradient is exactly zero forever. Statistical sentinel: evidence, not certainty; the threshold is {DEAD_RELU_THRESHOLD} consecutive steps.",
-            site_line(site)
+            "watch: dead relu — step {step}{layer}, at {}: the output has been exactly all-zero for {DEAD_RELU_THRESHOLD} consecutive steps — these units cannot fire again, their gradient is exactly zero forever. Statistical sentinel: evidence, not certainty; the threshold is {DEAD_RELU_THRESHOLD} consecutive steps.{}",
+            site_line(site),
+            replay_hint()
         );
     }
 }
@@ -543,8 +661,9 @@ pub fn observe_router(site: &Site, layer: Option<Rc<str>>, mean_row_sumsq: f64) 
             .map(|l| format!(", in layer `{l}`"))
             .unwrap_or_default();
         eprintln!(
-            "watch: router collapse — step {step}{layer}, at {}: the softmax has been saturated near one-hot for {ROUTER_COLLAPSE_THRESHOLD} consecutive steps (mean row sum-of-squares {mean_row_sumsq:.3} against the {ROUTER_COLLAPSE_SUMSQ} threshold) — in a router, one expert takes everything and the others never train. Statistical sentinel: evidence, not certainty; the threshold is {ROUTER_COLLAPSE_THRESHOLD} consecutive steps.",
-            site_line(site)
+            "watch: router collapse — step {step}{layer}, at {}: the softmax has been saturated near one-hot for {ROUTER_COLLAPSE_THRESHOLD} consecutive steps (mean row sum-of-squares {mean_row_sumsq:.3} against the {ROUTER_COLLAPSE_SUMSQ} threshold) — in a router, one expert takes everything and the others never train. Statistical sentinel: evidence, not certainty; the threshold is {ROUTER_COLLAPSE_THRESHOLD} consecutive steps.{}",
+            site_line(site),
+            replay_hint()
         );
     }
 }

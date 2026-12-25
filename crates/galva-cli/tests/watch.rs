@@ -421,3 +421,64 @@ fn cuda_router_collapse_is_detected() {
         "the sentinel fires on CUDA:\n{stderr}"
     );
 }
+
+// ---- T7: replay — `galva debug` is deterministic re-execution ----
+
+#[test]
+fn sentinel_reports_carry_the_replay_line() {
+    // ADR 0018 §5: when a sentinel fires, the report ends with the exact
+    // command — the deterministic re-execution is the replay.
+    let (_stdout, stderr, _ok) = run_fault("deadrelu-hint", DEAD_RELU, &[]);
+    assert!(
+        stderr.contains("replay this step: galva debug"),
+        "the hint is in the warning:\n{stderr}"
+    );
+}
+
+const REPLAY_FAULT: &str = "\
+big = tensor([1.0, 90.0, 3.0], axes: [dim: 3])
+scale = tensor([2.0, 2.0, 2.0], axes: [dim: 3])
+y = big * scale
+z = exp(y)
+print(\"done\")
+";
+
+#[test]
+fn debug_dumps_the_inputs_statistics_at_the_fault() {
+    // exp(y) overflows because y holds 180 — the replay says exactly that:
+    // the producing operation, and what its inputs were made of.
+    let root = workspace_root();
+    let path = root.join(format!(".fault-replay-{}.gva", std::process::id()));
+    std::fs::write(&path, REPLAY_FAULT).expect("written");
+    let out = Command::new(env!("CARGO_BIN_EXE_galva"))
+        .arg("debug")
+        .arg("--device")
+        .arg("cpu")
+        .arg(&path)
+        .current_dir(&root)
+        .output()
+        .expect("runs");
+    let _ = std::fs::remove_file(&path);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "the fault still stops the run");
+    assert!(
+        stderr.contains("produced by `exp`"),
+        "same operation, deterministic:\n{stderr}"
+    );
+    assert!(stderr.contains("input"), "the inputs are dumped:\n{stderr}");
+    assert!(
+        stderr.contains("180"),
+        "the input's max names the cause — 180 overflows exp:\n{stderr}"
+    );
+}
+
+#[test]
+fn watch_mode_does_not_dump_inputs() {
+    // The input autopsy is replay's — watch stays lean: same detection,
+    // no statistics the user did not ask for.
+    let (_stdout, stderr, _ok) = run_fault("watch-noautopsy", REPLAY_FAULT, &[]);
+    assert!(
+        !stderr.contains("min"),
+        "watch does not pay for replay's evidence:\n{stderr}"
+    );
+}

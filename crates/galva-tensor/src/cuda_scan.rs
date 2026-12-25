@@ -112,6 +112,11 @@ struct Pending {
     step: u64,
     layer: Option<Rc<str>>,
     in_backward: bool,
+    /// The producing operation's inputs, retained only in replay mode: the
+    /// drain fires after the forward context is gone, so the autopsy's
+    /// evidence must be kept alive. Retention is replay's cost, never
+    /// watch's — outside replay this vec is empty (ADR 0018 slice 8).
+    inputs: Vec<Rc<crate::Tensor>>,
 }
 
 struct Arena {
@@ -150,7 +155,7 @@ fn scan_module(device: &galva_cuda::CudaDevice) -> Result<Rc<CudaModule>> {
 /// fused elementwise variants, ADR 0018 slice 5 phase 2) write their
 /// atomics there directly, and the standalone scan kernel is launched with
 /// it for everything else.
-fn begin(len: usize, op_name: &'static str) -> Result<u64> {
+fn begin(len: usize, op_name: &'static str, inputs: &[Rc<crate::Tensor>]) -> Result<u64> {
     ARENA.with(|cell| {
         let mut cell = cell.borrow_mut();
         if cell.is_none() {
@@ -166,7 +171,7 @@ fn begin(len: usize, op_name: &'static str) -> Result<u64> {
             // real training: steps are far smaller than 8192 operations.
             drop(cell);
             drain()?;
-            return begin(len, op_name);
+            return begin(len, op_name, inputs);
         }
         let slot = arena.used;
         arena.used += 1;
@@ -178,6 +183,11 @@ fn begin(len: usize, op_name: &'static str) -> Result<u64> {
             step: crate::watch::step(),
             layer: crate::watch::current_layer(),
             in_backward: crate::watch::in_backward_watch(),
+            inputs: if crate::watch::replay() {
+                inputs.to_vec()
+            } else {
+                Vec::new()
+            },
         });
         Ok(arena.buf.device_ptr() + (slot * SLOT_BYTES) as u64)
     })
@@ -214,16 +224,22 @@ pub(crate) fn begin_fused(
     device: &galva_cuda::CudaDevice,
     len: usize,
     op_name: &'static str,
+    inputs: &[Rc<crate::Tensor>],
 ) -> Result<u64> {
     ensure(device)?;
-    begin(len, op_name)
+    begin(len, op_name, inputs)
 }
 
 /// Record one produced CUDA tensor for scanning: bump-allocate a slot,
 /// launch the scan kernel behind the producer, remember the provenance.
 /// The host does nothing else — no copy, no sync, the pipeline never drains
 /// for watching.
-pub(crate) fn record(buf: &CudaBuffer, len: usize, op_name: &'static str) -> Result<()> {
+pub(crate) fn record(
+    buf: &CudaBuffer,
+    len: usize,
+    op_name: &'static str,
+    inputs: &[Rc<crate::Tensor>],
+) -> Result<()> {
     if len == 0 {
         return Ok(());
     }
@@ -236,7 +252,7 @@ pub(crate) fn record(buf: &CudaBuffer, len: usize, op_name: &'static str) -> Res
         ))
     })?;
     ensure(&device)?;
-    let slot_ptr = begin(len, op_name)?;
+    let slot_ptr = begin(len, op_name, inputs)?;
     ARENA.with(|cell| {
         let cell = cell.borrow();
         let arena = cell.as_ref().expect("arena initialized above");
@@ -304,13 +320,18 @@ pub(crate) fn drain() -> Result<()> {
                     *f.borrow_mut() = Some((site.clone(), pending.step, pending.in_backward));
                 });
             }
-            fault = Some(crate::watch::deferred_report(
+            let mut body = crate::watch::deferred_report(
                 &stats,
                 pending.op_name,
                 pending.step,
                 pending.layer.as_deref(),
                 pending.in_backward,
-            ));
+            );
+            if crate::watch::replay() {
+                body.push_str(&crate::watch::autopsy(&pending.inputs));
+            }
+            body.push_str(&crate::watch::replay_hint());
+            fault = Some(body);
             break;
         }
         // Zero the used region for reuse — one memset per drain, amortized

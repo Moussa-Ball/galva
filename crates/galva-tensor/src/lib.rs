@@ -248,7 +248,7 @@ impl Tensor {
         // like "exp overflowed". Constant fills are scanned once as data —
         // the pass costs what the allocation already cost.
         if watch::enabled() {
-            watch::scan_produced(watch::scan_detect(&data), "constructor")?;
+            watch::scan_produced(watch::scan_detect(&data), "constructor", &[])?;
         }
         // Creation lands where placement says — the one funnel every
         // constructor pours through, so `--device cuda` needs exactly this
@@ -715,7 +715,7 @@ pub(crate) fn produced(
     // their own birth — they cannot create a non-finite value, so scanning
     // them again would be pure cost.
     if watch::enabled() && !op.moves_data_only() {
-        watch::scan_produced(watch::scan_detect(&data), op.name())?;
+        watch::scan_produced(watch::scan_detect(&data), op.name(), &inputs)?;
     }
     let node = if in_backward() {
         None
@@ -752,7 +752,7 @@ pub(crate) fn produced_fused(
     census::tick(op.name(), data.len());
     if watch::enabled() && nonfinite > 0 {
         // Rescan to classify — this is the error path, not the hot path.
-        watch::scan_produced(watch::scan_slice(&data), op.name())?;
+        watch::scan_produced(watch::scan_slice(&data), op.name(), &inputs)?;
     }
     let node = if in_backward() {
         None
@@ -797,7 +797,7 @@ pub(crate) fn produced_cuda(
     // same stream — no copy, no sync, detection at the step's natural
     // synchronization points. Deferred in time, never in identity.
     if scan == CudaScan::Scan && watch::enabled() && !op.moves_data_only() {
-        cuda_scan::record(&buf, buf.bytes() / 4, op.name())?;
+        cuda_scan::record(&buf, buf.bytes() / 4, op.name(), &inputs)?;
     }
     let node = if in_backward() {
         None

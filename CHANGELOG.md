@@ -45,6 +45,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
        ├─ w [dimIn=8, dim=1] — 8
        └─ b [dim=1] — 1
 
+- `galva debug` — the replay runner. Re-execution is deterministic, so the
+  replay needs no capture machinery: the same fault fires at the same step,
+  and the report grows the autopsy — what each input of the producing
+  operation was made of, measured once at the fault:
+
+      inputs at the fault:
+        input 0 — produced by `mul` [dim=3]: all finite, min 2, max 180, mean 62.6667
+
+  Every sentinel report ends with the exact command — `replay this step:
+  galva debug <file>` — because the answer to "why did this diverge" is
+  read, not guessed. CUDA inputs are copied back for the autopsy: the copy
+  is replay's cost, never watch's, and the documents say so.
 - The statistical sentinels: dead units and router collapse. A `relu`
   output exactly all-zero for 10 consecutive steps cannot fire again — its
   gradient is exactly zero forever — and the report says so with the step,

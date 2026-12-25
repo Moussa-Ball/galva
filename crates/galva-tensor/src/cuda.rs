@@ -375,7 +375,12 @@ pub(crate) fn binary_cuda(
     // allocated before the launch because the kernel needs its address.
     let fused = crate::watch::enabled() && len > 0;
     let slot_ptr = if fused {
-        Some(crate::cuda_scan::begin_fused(&device, len, op.name())?)
+        Some(crate::cuda_scan::begin_fused(
+            &device,
+            len,
+            op.name(),
+            &[a.clone(), b.clone()],
+        )?)
     } else {
         None
     };
@@ -730,7 +735,12 @@ pub(crate) fn unary_cuda(x: &Rc<Tensor>, op: Op) -> Result<Rc<Tensor>> {
     // address as an argument.
     let fused = crate::watch::enabled() && len > 0;
     let slot_ptr = if fused {
-        Some(crate::cuda_scan::begin_fused(&device, len, op.name())?)
+        Some(crate::cuda_scan::begin_fused(
+            &device,
+            len,
+            op.name(),
+            std::slice::from_ref(x),
+        )?)
     } else {
         None
     };
@@ -2054,7 +2064,12 @@ pub(crate) fn unary_backward_cuda(
     // the report names the forward operation whose rule produced the values,
     // on CPU and GPU alike (ADR 0018 slice 4).
     if crate::watch::enabled() {
-        crate::cuda_scan::record(&out_buf, len, op.name())?;
+        crate::cuda_scan::record(
+            &out_buf,
+            len,
+            op.name(),
+            &[input.clone(), output.clone(), grad_out.clone()],
+        )?;
     }
     // Backward intermediates carry no node — the tape does not differentiate
     // itself. The buffer moves into the tensor; raw construction, exactly
@@ -2217,7 +2232,7 @@ pub(crate) fn softmax_backward_cuda(
             })?;
     }
     if crate::watch::enabled() {
-        crate::cuda_scan::record(&out_buf, y.len(), "softmax")?;
+        crate::cuda_scan::record(&out_buf, y.len(), "softmax", &[y.clone(), grad_out.clone()])?;
     }
     Ok(Tensor::raw_cuda(y.axes.clone(), out_buf))
 }
@@ -2282,7 +2297,12 @@ pub(crate) fn cross_entropy_backward_cuda(
             .map_err(|e| crate::TensorError(format!("CUDA ce-backward launch failed — {e}")))?;
     }
     if crate::watch::enabled() {
-        crate::cuda_scan::record(&out_buf, logits.len(), "crossEntropy")?;
+        crate::cuda_scan::record(
+            &out_buf,
+            logits.len(),
+            "crossEntropy",
+            &[logits.clone(), probs.clone()],
+        )?;
     }
     Ok(Tensor::raw_cuda(logits.axes.clone(), out_buf))
 }
@@ -2515,7 +2535,12 @@ pub(crate) fn gather_backward_cuda(
             .map_err(|e| crate::TensorError(format!("CUDA scatter launch failed — {e}")))?;
     }
     if crate::watch::enabled() {
-        crate::cuda_scan::record(&out_buf, input.len(), "gather")?;
+        crate::cuda_scan::record(
+            &out_buf,
+            input.len(),
+            "gather",
+            &[input.clone(), grad_out.clone()],
+        )?;
     }
     Ok(Tensor::raw_cuda(input.axes.clone(), out_buf))
 }

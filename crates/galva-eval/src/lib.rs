@@ -580,6 +580,7 @@ impl Interpreter {
         // errored before any drain point must not leak its pending scans
         // into this one's reports.
         galva_tensor::watch::reset_scan();
+        galva_tensor::watch::set_program_file(&self.current_file);
         let env = self.global_env();
         self.global_scope = Some(env.clone());
         for stmt in &program.stmts {
