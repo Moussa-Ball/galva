@@ -67,6 +67,7 @@ fn perturbed(x: &Rc<Tensor>, index: usize, amount: f32) -> Rc<Tensor> {
 
 #[test]
 fn check_add_mul_broadcast() {
+    galva_tensor::placement::select_cpu();
     let a = randt(&[("batch", 2), ("dim", 3)], 1);
     let b = randt(&[("dim", 3)], 2);
     check(
@@ -81,6 +82,7 @@ fn check_add_mul_broadcast() {
 
 #[test]
 fn check_div_sub() {
+    galva_tensor::placement::select_cpu();
     let a = randt(&[("dim", 3)], 3);
     let b = randt(&[("dim", 3)], 4);
     check(
@@ -95,6 +97,7 @@ fn check_div_sub() {
 
 #[test]
 fn check_elementwise_unary() {
+    galva_tensor::placement::select_cpu();
     let x = randt(&[("dim", 4)], 5);
     check(
         std::slice::from_ref(&x),
@@ -140,6 +143,7 @@ fn check_elementwise_unary() {
 
 #[test]
 fn check_relu() {
+    galva_tensor::placement::select_cpu();
     // positive-only inputs (finite difference breaks exactly at the kink)
     let x = randt(&[("dim", 4)], 6);
     check(
@@ -154,6 +158,7 @@ fn check_relu() {
 
 #[test]
 fn check_matmul() {
+    galva_tensor::placement::select_cpu();
     let x = randt(&[("batch", 2), ("dim", 3)], 7);
     let w = randt(&[("dim", 3), ("hidden", 2)], 8);
     check(
@@ -168,6 +173,7 @@ fn check_matmul() {
 
 #[test]
 fn check_softmax() {
+    galva_tensor::placement::select_cpu();
     let x = randt(&[("batch", 2), ("classes", 3)], 9);
     check(
         &[x],
@@ -188,6 +194,7 @@ fn check_softmax() {
 
 #[test]
 fn check_cross_entropy() {
+    galva_tensor::placement::select_cpu();
     let logits = randt(&[("batch", 2), ("classes", 3)], 10);
     let targets = Tensor::from_data(axes(&[("batch", 2)]), vec![0.0, 2.0]).unwrap();
     // finite differences over the logits only
@@ -210,6 +217,7 @@ fn check_cross_entropy() {
 
 #[test]
 fn check_flat_and_rename_are_transparent() {
+    galva_tensor::placement::select_cpu();
     let x = randt(&[("rows", 2), ("cols", 2)], 11);
     check(
         &[x],
@@ -228,6 +236,7 @@ fn check_flat_and_rename_are_transparent() {
 
 #[test]
 fn check_mean() {
+    galva_tensor::placement::select_cpu();
     let x = randt(&[("batch", 2), ("dim", 2)], 12);
     check(
         &[x],
@@ -238,6 +247,7 @@ fn check_mean() {
 
 #[test]
 fn check_full_mlp_step() {
+    galva_tensor::placement::select_cpu();
     // the real thing: a full training step's gradient flow
     let x = randt(&[("batch", 3), ("pixels", 4)], 13);
     let w1 = randt(&[("pixels", 4), ("hidden", 3)], 14);
@@ -277,6 +287,7 @@ fn check_full_mlp_step() {
 
 #[test]
 fn check_gather_backward() {
+    galva_tensor::placement::select_cpu();
     use galva_tensor::ops::{gather, mul, sum};
     // A small embedding table; indices pick rows with repetition.
     let table_data: Vec<f32> = (0..20).map(|i| (i as f32 * 0.37).sin()).collect();
@@ -336,6 +347,7 @@ fn check_gather_backward() {
 
 #[test]
 fn check_split_backward() {
+    galva_tensor::placement::select_cpu();
     use galva_tensor::ops::{mul, split_axis, sum};
     let data: Vec<f32> = (0..24).map(|i| (i as f32 * 0.29).cos()).collect();
     let eps = 1e-3f32;
@@ -394,6 +406,7 @@ fn check_split_backward() {
 
 #[test]
 fn check_attention_composite_backward() {
+    galva_tensor::placement::select_cpu();
     // The transformer attention path as one composite: projections, split,
     // rename, masked softmax, multi-axis contraction — finite-difference checked
     // on the input projection, the path the tiny GPT depends on.
@@ -497,6 +510,7 @@ fn check_attention_composite_backward() {
 
 #[test]
 fn check_conv_backward() {
+    galva_tensor::placement::select_cpu();
     // conv1d and conv2d, stride and padding included — input and kernel both
     // verified against finite differences, per AGENTS.md §6.
     for (xshape, wshape, stride, pad, label) in [
@@ -557,6 +571,7 @@ fn check_conv_backward() {
 
 #[test]
 fn check_sin_cos_backward() {
+    galva_tensor::placement::select_cpu();
     let x = randt(&[("dim", 4usize)], 21);
     check(
         std::slice::from_ref(&x),
@@ -573,6 +588,7 @@ fn check_sin_cos_backward() {
 
 #[test]
 fn check_concat_backward() {
+    galva_tensor::placement::select_cpu();
     let x = randt(&[("tokens", 2usize), ("dim", 3)], 31);
     let y = randt(&[("tokens", 2usize), ("dim", 2)], 32);
     check(

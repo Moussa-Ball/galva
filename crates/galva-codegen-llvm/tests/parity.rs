@@ -44,7 +44,16 @@ fn assert_output(name: &str, source: &str, expected: &str) {
         "{name}: links — {}",
         String::from_utf8_lossy(&link.stderr)
     );
-    let run = Command::new(&exe).output().unwrap();
+    // The oracle strings are the CPU interpreter's bytes by construction, so
+    // the compiled run pins the CPU in words — without this, `auto` would
+    // place tensor creation on the test machine's GPU and the oracle would
+    // mean nothing. CUDA cross-engine parity is covered where it belongs:
+    // the examples suite and the device-policy matrix, which compare engines
+    // on the same device instead of against a device-specific golden.
+    let run = Command::new(&exe)
+        .env("GALVA_DEVICE", "cpu")
+        .output()
+        .unwrap();
     let _ = std::fs::remove_file(&object);
     let _ = std::fs::remove_file(&exe);
     assert!(run.status.success(), "{name}: exits cleanly");

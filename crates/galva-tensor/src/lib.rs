@@ -366,6 +366,12 @@ impl Tensor {
 /// reading a corpus. Constructors creating tensors directly on-device arrive
 /// with the device-placement slice; this is the honest movement primitive.
 pub fn to_cuda(tensor: &Rc<Tensor>, device: &galva_cuda::CudaDevice) -> Result<Rc<Tensor>> {
+    // Already resident: nothing to do — a single-device machine today, so
+    // CUDA-resident means resident here. Creators funnel through placement
+    // and would otherwise pay a down-and-up roundtrip for nothing.
+    if tensor.on_cuda() {
+        return Ok(tensor.clone());
+    }
     let data = tensor.host_copy()?;
     let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
     let buf = device
@@ -854,6 +860,9 @@ mod storage_tests {
 
     #[test]
     fn cpu_tensors_expose_their_payload_as_a_slice() {
+        // The CPU accessor is CPU behavior — pin it in words: with `auto` the
+        // measured default, unmarked creation lands on the GPU of this machine.
+        crate::placement::select_cpu();
         let t = Tensor::from_data(vec![Axis::new("n", 2)], vec![1.0, 2.0]).unwrap();
         assert_eq!(t.cpu(), &[1.0, 2.0]);
         assert!(!t.on_cuda());

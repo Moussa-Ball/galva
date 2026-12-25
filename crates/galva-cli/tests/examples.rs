@@ -124,6 +124,8 @@ fn train_xor_cuda_device_flag() {
     let cli = env!("CARGO_BIN_EXE_galva");
     let cpu = Command::new(cli)
         .arg("run")
+        .arg("--device")
+        .arg("cpu")
         .arg(root.join("examples/train-xor.gva"))
         .current_dir(&root)
         .output()
@@ -151,6 +153,110 @@ fn train_xor_cuda_device_flag() {
         "CUDA training converged on XOR — got: {text}"
     );
     let _ = cpu;
+}
+
+/// The device-policy matrix, end to end and byte-exact (M6 exit): `auto`
+/// lands where explicit CUDA lands, explicit CPU is honored in words, the
+/// environment selects in compiled binaries, and the SPEC promise — within
+/// one device both engines byte-exact — holds on both devices at once.
+/// Every assertion is an equality the semantics guarantee; nothing here
+/// depends on how the devices' bits differ, only on where they land.
+#[test]
+fn device_policy_matrix_byte_exact() {
+    if !galva_cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = workspace_root();
+    let cli = env!("CARGO_BIN_EXE_galva");
+
+    // A deterministic tensor program — training arithmetic with contractions
+    // and a transcendental, no corpus, no std import, so it lives anywhere.
+    // The probe lives in the temp directory, never in `examples/` — a crash
+    // mid-test must not leak a file the examples suite would pick up. It
+    // needs nothing from the repository tree: no std import, no data files.
+    let probe =
+        std::env::temp_dir().join(format!("galva-device-policy-{}.gva", std::process::id()));
+    std::fs::write(
+        &probe,
+        "rows = 32\ncols = 32\n\
+         w = randn([rows, cols], seed: 1) * 0.1\n\
+         x = randn([rows, cols], seed: 2) * 0.1\n\
+         y = x.dot(w, over: [rows])\n\
+         z = mean(y * y, over: [cols]) ** 0.5\n\
+         v = z.item()\n\
+         print(\"root-mean-square: {v}\")\n",
+    )
+    .expect("the probe writes");
+    let cleanup = || std::fs::remove_file(&probe);
+
+    let interp = |device: Option<&str>| {
+        let mut cmd = Command::new(cli);
+        cmd.arg("run");
+        if let Some(d) = device {
+            cmd.arg("--device").arg(d);
+        }
+        cmd.arg(&probe)
+            .current_dir(&root)
+            .output()
+            .expect("the interpreter runs the probe")
+    };
+    let cpu_bits = interp(Some("cpu"));
+    let cuda_bits = interp(Some("cuda"));
+    let auto_bits = interp(None);
+    assert!(cpu_bits.status.success() && cuda_bits.status.success() && auto_bits.status.success());
+
+    // auto is the measured policy: without a flag, creation lands where
+    // explicit CUDA lands — byte-exact, because within one device there is
+    // nothing left to vary.
+    assert_eq!(
+        auto_bits.stdout, cuda_bits.stdout,
+        "auto must land where explicit cuda lands on a machine with a working GPU"
+    );
+
+    // The compiled engine: same probe, three selections, byte-exact against
+    // the interpreted device bits — the within-device promise both ways.
+    let exe = std::env::temp_dir().join(format!("galva-device-probe-{}", std::process::id()));
+    let build = Command::new(cli)
+        .arg("build")
+        .arg(&probe)
+        .arg("-o")
+        .arg(&exe)
+        .current_dir(&root)
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        build.status.success(),
+        "the probe compiles — {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let compiled = |env: Option<&str>| {
+        let mut cmd = Command::new(&exe);
+        if let Some(e) = env {
+            cmd.env("GALVA_DEVICE", e);
+        }
+        cmd.current_dir(&root)
+            .output()
+            .expect("the compiled probe runs")
+    };
+    let c_cpu = compiled(Some("cpu"));
+    let c_cuda = compiled(Some("cuda"));
+    let c_auto = compiled(None);
+    let _ = std::fs::remove_file(&exe);
+    let _ = cleanup();
+    assert_eq!(
+        c_cpu.stdout, cpu_bits.stdout,
+        "compiled with GALVA_DEVICE=cpu is byte-exact against interpreted --device cpu"
+    );
+    assert_eq!(
+        c_cuda.stdout, cuda_bits.stdout,
+        "compiled with GALVA_DEVICE=cuda is byte-exact against interpreted --device cuda"
+    );
+    assert_eq!(
+        c_auto.stdout, cuda_bits.stdout,
+        "compiled with no environment lands where cuda lands — auto again"
+    );
 }
 
 fn galva_cuda_present() -> bool {

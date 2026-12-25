@@ -483,8 +483,24 @@ fn backward_node(
             let win_sizes: Vec<usize> = slide.iter().map(|(wi, _)| w.axes[*wi].size).collect();
             let n_win: usize = win_sizes.iter().product();
 
-            let mut gx = vec![0.0f32; x.cpu().len()];
-            let mut gw = vec![0.0f32; w.cpu().len()];
+            // The forward's crossing, mirrored: device-resident operands come
+            // down as exact copies, the arithmetic is the host kernel it always
+            // was, and the gradients return to the operands' device — residency
+            // preserved, the roundtrip counted in the census, never hidden.
+            let cross = x.on_cuda() || w.on_cuda() || grad_out.on_cuda();
+            let x_host;
+            let w_host;
+            let go_host;
+            let (xd, wd, gd): (&[f32], &[f32], &[f32]) = if cross {
+                x_host = x.host_copy()?;
+                w_host = w.host_copy()?;
+                go_host = grad_out.host_copy()?;
+                (&x_host, &w_host, &go_host)
+            } else {
+                (x.cpu(), w.cpu(), grad_out.cpu())
+            };
+            let mut gx = vec![0.0f32; xd.len()];
+            let mut gw = vec![0.0f32; wd.len()];
 
             for b in 0..n_batch {
                 let mut b_pos = vec![0usize; batch_axis_count];
@@ -521,7 +537,7 @@ fn backward_node(
                             spos[i] = rem % out_sizes[i];
                             rem /= out_sizes[i];
                         }
-                        let g = grad_out.cpu()[go_out_offset + sp];
+                        let g = gd[go_out_offset + sp];
                         if g == 0.0 {
                             continue;
                         }
@@ -546,8 +562,8 @@ fn backward_node(
                                     w_off += ki * w_strides[slide[i].0];
                                 }
                                 if inside {
-                                    gx[x_off] += g * w.cpu()[w_off];
-                                    gw[w_off] += g * x.cpu()[x_off];
+                                    gx[x_off] += g * wd[w_off];
+                                    gw[w_off] += g * xd[x_off];
                                 }
                             }
                         }
@@ -557,7 +573,24 @@ fn backward_node(
 
             let grad_x = Tensor::from_data(x.axes.clone(), gx)?;
             let grad_w = Tensor::from_data(w.axes.clone(), gw)?;
-            Ok(vec![Some(grad_x), Some(grad_w)])
+            if cross {
+                let device = match (&x.storage, &w.storage) {
+                    (crate::Storage::Cuda(b), _) => b.device(),
+                    (_, crate::Storage::Cuda(b)) => b.device(),
+                    _ => {
+                        // grad_out alone on device — x and w are host: the
+                        // gradients belong with the host operands, nothing
+                        // to cross back.
+                        return Ok(vec![Some(grad_x), Some(grad_w)]);
+                    }
+                };
+                crate::census::tick("conv_host_crossing", grad_x.len() + grad_w.len());
+                let grad_x = crate::to_cuda(&grad_x, &device)?;
+                let grad_w = crate::to_cuda(&grad_w, &device)?;
+                Ok(vec![Some(grad_x), Some(grad_w)])
+            } else {
+                Ok(vec![Some(grad_x), Some(grad_w)])
+            }
         }
         Op::Concat { over, left } => {
             // The gradient of each side is its slice of the output gradient —

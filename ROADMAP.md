@@ -11,7 +11,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | done |
 | M5 | Native CPU compiler (LLVM), `galva build` | done — M4 programs run natively byte-exact, benchmarks in `benches/`; composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers, `concat`/`rope` and the int/float conversions compile byte-exact, deep native errors carry source locations; the fusion campaign is measured to completion (ADR 0016): the compiler-level tensor IR is sequenced to M6, where fusion into GPU kernels is the dominant lever |
-| M6 | CUDA backend | done — tiny-gpt trains on the GTX 1650, per-op parity proven within documented tolerances, within-device determinism byte-exact, CUDA 2x faster than CPU on the standing workload (4.9x at scale); the fused Adam primitive measured -21% wall on device; CUDA Graphs and IR-fusion sequenced openly to M11 |
+| M6 | CUDA backend | done — tiny-gpt trains on the GTX 1650, per-op parity proven within documented tolerances, within-device determinism byte-exact, CUDA 2x faster than CPU on the standing workload (3x at dim-128 scale and widening); the fused Adam primitive measured -21% wall on device; CUDA Graphs and IR-fusion sequenced openly to M11 |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
 | M9 | Brain-inspired computation: neurons, networks, units in simulation | planned |
@@ -417,12 +417,19 @@ convolutions). Work proceeds in slices, parity green at every step:
    explicit documented crossings. tiny-gpt trains end-to-end on the GTX
    1650: loss 4.17 → 2.10 over 2000 steps against the CPU oracle's 2.02,
    trajectories diverging exactly as chaotic amplification of tolerated
-   per-op differences predicts. And the measurement the slice exists for,
-   honestly reported: **at tiny-gpt's size the CPU wins — 21.9 s against
-   46.2 s, 63 MiB against 287 MiB** — because thousands of tiny kernel
-   launches and per-operation allocations dominate. `auto` therefore does
-   not flip: the measured policy is CPU-first until the fusion and memory
-   slices move the crossover, which is exactly what they are for.
+   per-op differences predicts. The first measurement, honestly reported,
+   had the CPU winning 21.9 s against 46.2 s — thousands of tiny kernel
+   launches dominating. Slice 7's fixes reversed it completely: after the
+   cuBLAS handle caching and the fused optimizer, CUDA wins on every
+   measurement of record — and so **`auto` flipped, measured exactly as
+   SPEC §9 says it must**: the default placement probes device 0 lazily at
+   first creation and keeps it when it opens, the CPU otherwise. The full
+   policy matrix is pinned byte-exact in the examples suite — auto lands
+   where explicit CUDA lands, the environment selects in compiled binaries,
+   and within-device cross-engine byte-exactness holds on both devices at
+   once. Golden tests pin `--device cpu` in words where their oracle is the
+   CPU's bytes — machine-independent by construction, as they always should
+   have been.
 7. Fusion — measured first, exactly as the slice demands, and the measurement
    rewrote the plan in the open. The census on device showed contraction at
    63.7% of wall time, not elementwise chains; a microbenchmark isolated the
@@ -441,9 +448,11 @@ convolutions). Work proceeds in slices, parity green at every step:
    careful engineering.
 
    The scaling probe then settled what the fusion budget is worth spending
-   on: at tiny-gpt's toy size the GPU merely ties the CPU (launch-bound), at
-   dim 64 it wins 1.6x, at dim 128 it wins 4.9x — launch overhead is a
-   small-model artifact, arithmetic dominates real ones. The one fusion the
+   on: at toy sizes the GPU merely ties the CPU (launch-bound), and the
+   ratio widens sharply with model width — launch overhead is a small-model
+   artifact, arithmetic dominates real ones. The reproducible curve lives
+   in `benches/scaling.sh`; the exact ratios move as fusion lands, the shape
+   never does. The one fusion the
    measurement justified was the optimizer step itself: twelve elementwise
    kernels per parameter per step, 18-20% of all launches, exactly the kind
    of chain fusion is for. **Done**: `adamFused` is a primitive of the shared
@@ -472,7 +481,7 @@ parity stays byte-exact). **Met** — tiny-gpt trains end-to-end on the GTX 1650
 within-device determinism verified empirically byte-identical five days apart, and the
 compiled binary on CUDA is byte-exact against the interpreter on CUDA — the strongest reading
 of the promise. Speed, published honestly as planned: CUDA beats the CPU oracle 2x on the
-standing workload after the fusion campaign (`benches/device-times.sh`), and 4.9x at
+standing workload after the fusion campaign (`benches/device-times.sh`), and 3x at
 dim-128 scale.
 
 ## M7 — Learning debugger

@@ -35,21 +35,31 @@ cargo run -- fmt examples/fizzbuzz.gva
 cargo run --release -- run --device cuda examples/train-xor.gva
 ```
 
-## Devices : explicite aujourd’hui, automatique une fois mesuré
+## Devices : automatique, mesuré — explicite quand ça compte
 
-Le CPU est le device par défaut pendant la transition CUDA. `--device cuda`
-place la création des tenseurs sur le GPU pour tout le run — entraînement
-compris — et un binaire compilé fait de même avec `GALVA_DEVICE=cuda` dans son
-environnement. Un tenseur vit là où il a été créé ; mélanger les devices dans
-une même opération est une erreur, jamais un transfert silencieux. La mesure
-honnête, faite sur l’exemple du projet et reproductible dans `benches/` : sur
-la charge tiny-gpt de référence, CUDA est désormais environ **2× plus rapide**
-que le CPU sur la GTX 1650 de la machine de développement — et l’écart
-s’agrandit avec la taille (4,9× à dim 128), parce que le coût de lancement
-est un artefact des petits modèles alors que l’arithmétique domine les vrais.
-Le device par défaut reste le CPU pour l’instant — choix conservateur le
-temps que la politique automatique soit conçue — mais pour tout entraînement
-sérieux, `--device cuda` est la recommandation mesurée.
+`auto` est le défaut et la politique est mesurée, pas devinée : le GPU quand
+l’un s’ouvre, le CPU sinon. CUDA bat l’oracle CPU sur chaque banc de référence —
+2× sur la charge tiny-gpt standard, taille jouet incluse, et 3× à dim 128,
+parce que le coût de lancement est un artefact des petits modèles alors que
+l’arithmétique domine les vrais (les harnais sont dans `benches/`). La sonde
+est paresseuse — les programmes scalaires ne la paient jamais — et silencieuse :
+une machine sans GPU fonctionnel tourne simplement sur CPU, ce qui y est la
+bonne réponse.
+
+`--device cpu` ou `--device cuda` sélectionne explicitement pour tout le run —
+entraînement compris — et un binaire compilé fait de même avec
+`GALVA_DEVICE=cuda` (ou `cpu`) dans son environnement. Un tenseur vit là où il
+a été créé ; mélanger les devices dans une même opération est une erreur,
+jamais un transfert silencieux. Une sélection explicite gagne toujours, sur
+`auto` comme sur l’environnement.
+
+Une note de transition honnête : les convolutions calculent sur l’hôte pour
+l’instant — les noyaux vision sont le travail de M10. Sur un run GPU elles
+traversent ouvertement (les opérandes descendent, l’arithmétique tourne
+bit pour bit, les résultats remontent), donc les programmes vision sont
+corrects partout et inchangés — simplement pas encore accélérés. Entraîner
+de la vision à grande échelle épingle `--device cpu` d’ici là ; le recensement
+des ops compte chaque traversée, donc le coût est mesuré, jamais caché.
 
 ## Prévu : la vraie installation
 

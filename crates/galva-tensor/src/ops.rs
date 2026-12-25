@@ -1095,6 +1095,31 @@ pub fn conv(
     let win_sizes: Vec<usize> = slide.iter().map(|(wi, _)| w.axes[*wi].size).collect();
     let n_win: usize = win_sizes.iter().product();
 
+    // The honest device crossing (SPEC §9, transition state): convolutions
+    // compute on the host today — the sliding-window kernel belongs to the
+    // vision milestone, not the transformer's. Device-resident operands are
+    // copied down, the arithmetic runs bit-for-bit as it always has, and the
+    // output returns to the operands' device, so a tensor still lives where
+    // it was created and programs mean the same on every machine. Vision
+    // training at scale pins `--device cpu` until M10 — the roundtrips are
+    // documented, never hidden.
+    if x.on_cuda() != w.on_cuda() {
+        return err(
+            "one operand lives on the GPU and the other on the CPU — operations              never transfer silently. Move data explicitly with `device`"
+                .to_string(),
+        );
+    }
+    let cross = x.on_cuda();
+    let x_host;
+    let w_host;
+    let (xd, wd): (&[f32], &[f32]) = if cross {
+        x_host = x.host_copy()?;
+        w_host = w.host_copy()?;
+        (&x_host, &w_host)
+    } else {
+        (x.cpu(), w.cpu())
+    };
+
     let mut data = vec![0.0f32; n_batch * n_out * n_spatial];
     for b in 0..n_batch {
         // Decompose the batch counter into input batch positions.
@@ -1145,7 +1170,7 @@ pub fn conv(
                             w_off += ki * w_strides[slide[i].0];
                         }
                         if inside {
-                            acc += x.cpu()[x_off] * w.cpu()[w_off];
+                            acc += xd[x_off] * wd[w_off];
                         }
                     }
                 }
@@ -1154,16 +1179,35 @@ pub fn conv(
         }
     }
 
-    Ok(produced(
-        Op::Conv {
-            over: over.to_string(),
-            stride,
-            pads: pads.to_vec(),
-        },
-        vec![x.clone(), w.clone()],
-        out_axes,
-        data,
-    ))
+    let op = Op::Conv {
+        over: over.to_string(),
+        stride,
+        pads: pads.to_vec(),
+    };
+    let inputs = vec![x.clone(), w.clone()];
+    if cross {
+        // Back to the operands' device — residency is preserved end to end.
+        let device = match (&x.storage, &w.storage) {
+            (Storage::Cuda(b), _) => b.device(),
+            (_, Storage::Cuda(b)) => b.device(),
+            _ => return err("conv crossing without a device operand — engine bug".to_string()),
+        };
+        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let buf = device.alloc(bytes.len().max(4)).map_err(|e| {
+            TensorError(format!("returning the convolution to the GPU failed — {e}"))
+        })?;
+        if !bytes.is_empty() {
+            buf.copy_from_host(&bytes).map_err(|e| {
+                TensorError(format!("returning the convolution to the GPU failed — {e}"))
+            })?;
+        }
+        // The crossing is measured, never hidden: the census shows it beside
+        // the conv itself, so a vision run reports exactly what residency cost.
+        crate::census::tick("conv_host_crossing", data.len());
+        Ok(crate::produced_cuda(op, inputs, out_axes, buf))
+    } else {
+        Ok(produced(op, inputs, out_axes, data))
+    }
 }
 
 // ---- concat: join two tensors along a named axis ----

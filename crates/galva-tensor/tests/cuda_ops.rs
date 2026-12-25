@@ -62,6 +62,7 @@ fn shaped(axes: &[(&str, usize)], seed: u64) -> Rc<Tensor> {
 
 #[test]
 fn add_same_shape_is_byte_exact_on_device() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let a = shaped(&[("batch", 4), ("dim", 8)], 7);
@@ -75,6 +76,7 @@ fn add_same_shape_is_byte_exact_on_device() {
 
 #[test]
 fn all_four_arithmetic_ops_and_every_comparison_are_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let a = shaped(&[("n", 37)], 3);
@@ -122,6 +124,7 @@ fn all_four_arithmetic_ops_and_every_comparison_are_byte_exact() {
 
 #[test]
 fn broadcasting_walks_the_odometer_correctly_on_device() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // [batch: 3, dim: 4] + [dim: 4] — the classic row broadcast, stride zero on batch.
@@ -140,6 +143,7 @@ fn broadcasting_walks_the_odometer_correctly_on_device() {
 
 #[test]
 fn size_one_axes_and_scalar_operands_decompose_as_zero_strides() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let a = shaped(&[("batch", 1), ("dim", 5)], 17);
@@ -160,6 +164,7 @@ fn size_one_axes_and_scalar_operands_decompose_as_zero_strides() {
 
 #[test]
 fn multi_block_launches_cover_every_element() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // 100_000 elements — hundreds of blocks, exercise of the bounds check.
@@ -173,6 +178,7 @@ fn multi_block_launches_cover_every_element() {
 
 #[test]
 fn rank_three_walks_decompose_every_coordinate() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let a = shaped(&[("batch", 2), ("seq", 3), ("dim", 4)], 37);
@@ -185,6 +191,7 @@ fn rank_three_walks_decompose_every_coordinate() {
 
 #[test]
 fn mixed_devices_are_refused_in_plain_words() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let a = shaped(&[("n", 4)], 43);
@@ -200,6 +207,7 @@ fn mixed_devices_are_refused_in_plain_words() {
 
 #[test]
 fn cpu_behavior_is_untouched_when_nothing_is_on_device() {
+    galva_tensor::placement::select_cpu();
     // No skip: this one is CPU-only and must hold on every machine.
     let a = shaped(&[("n", 8)], 53);
     let b = shaped(&[("n", 8)], 59);
@@ -214,6 +222,7 @@ fn cuda_t(t: &Rc<Tensor>, dev: &galva_cuda::CudaDevice) -> Rc<Tensor> {
 
 #[test]
 fn arrange_permutation_is_byte_exact_on_device() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // [batch: 2, dim: 3] arranged to [dim: 3, batch: 2] — a real transpose,
@@ -229,6 +238,7 @@ fn arrange_permutation_is_byte_exact_on_device() {
 
 #[test]
 fn arrange_expansion_broadcasts_through_zero_strides() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // [dim: 3] arranged to [batch: 2, dim: 3] — the input lacks the leading
@@ -243,6 +253,7 @@ fn arrange_expansion_broadcasts_through_zero_strides() {
 
 #[test]
 fn arrange_size_one_axes_behave_on_device() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let t = shaped(&[("batch", 1), ("dim", 4)], 71);
@@ -278,6 +289,7 @@ fn assert_within_tolerance(cpu: &Rc<Tensor>, gpu_result: &Rc<Tensor>, label: &st
 
 #[test]
 fn matmul_matches_cpu_within_documented_tolerance() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let a = shaped(&[("m", 6), ("k", 5)], 101);
@@ -292,6 +304,7 @@ fn matmul_matches_cpu_within_documented_tolerance() {
 
 #[test]
 fn batched_contraction_matches_cpu_within_tolerance() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // Shared batch axis: three independent 4×5 · 5×2 products.
@@ -307,6 +320,7 @@ fn batched_contraction_matches_cpu_within_tolerance() {
 
 #[test]
 fn contraction_with_transpose_heavy_layouts_matches() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // Axes deliberately out of canonical order on both sides — the arrange
@@ -323,6 +337,7 @@ fn contraction_with_transpose_heavy_layouts_matches() {
 
 #[test]
 fn cuda_contraction_is_run_to_run_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // cuBLAS is deterministic per its own contract: same inputs, same hardware,
@@ -346,6 +361,7 @@ fn cuda_contraction_is_run_to_run_byte_exact() {
 
 #[test]
 fn sum_over_one_axis_is_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("batch", 4), ("dim", 6)], 139);
@@ -357,6 +373,7 @@ fn sum_over_one_axis_is_byte_exact() {
 
 #[test]
 fn mean_to_a_scalar_is_byte_exact_division_included() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("batch", 5), ("dim", 7)], 149);
@@ -369,6 +386,7 @@ fn mean_to_a_scalar_is_byte_exact_division_included() {
 
 #[test]
 fn interleaved_reduced_axes_keep_the_cpus_accumulation_order() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // [a, r1, b, r2] reducing r1 and r2 — non-reduced axes interleave with
@@ -385,6 +403,7 @@ fn interleaved_reduced_axes_keep_the_cpus_accumulation_order() {
 
 #[test]
 fn large_fiber_reduction_is_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // 60k elements into 100 outputs — fibers long enough to make ordering
@@ -430,6 +449,7 @@ fn measure_error(cpu: &Tensor, gpu: &Tensor) -> (f64, f64) {
 
 #[test]
 fn neg_relu_sqrt_are_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     for (label, f) in [
@@ -450,6 +470,7 @@ fn neg_relu_sqrt_are_byte_exact() {
 
 #[test]
 fn exp_error_is_measured_not_assumed() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // The domain that matters for training: logits and scaled scores live
@@ -471,6 +492,7 @@ fn exp_error_is_measured_not_assumed() {
 
 #[test]
 fn tanh_error_is_measured_not_assumed() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let gpu_in = unary_sweep(&dev, -10.0, 10.0, 65536);
@@ -491,6 +513,7 @@ fn tanh_error_is_measured_not_assumed() {
 
 #[test]
 fn sigmoid_error_is_measured_not_assumed() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let gpu_in = unary_sweep(&dev, -20.0, 20.0, 65536);
@@ -505,6 +528,7 @@ fn sigmoid_error_is_measured_not_assumed() {
 
 #[test]
 fn log_sin_cos_positive_domain_measured() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // Positive domain for log; rope-scale angles for sin/cos — the domains
@@ -536,6 +560,7 @@ fn log_sin_cos_positive_domain_measured() {
 
 #[test]
 fn pow_base_and_const_positive_domain_measured() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // rope's exact usage: theta ** (positive or negative small exponents),
@@ -561,6 +586,7 @@ fn pow_base_and_const_positive_domain_measured() {
 
 #[test]
 fn softmax_matches_cpu_within_measured_tolerance() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // Real attention shape: heads × tokens × keys, softmax over keys.
@@ -585,6 +611,7 @@ fn softmax_matches_cpu_within_measured_tolerance() {
 
 #[test]
 fn softmax_over_a_middle_axis_matches() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("batch", 3), ("dim", 8), ("pos", 5)], 167);
@@ -600,6 +627,7 @@ fn softmax_over_a_middle_axis_matches() {
 
 #[test]
 fn narrow_carves_batches_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("batch", 8), ("dim", 5)], 173);
@@ -611,6 +639,7 @@ fn narrow_carves_batches_byte_exact() {
 
 #[test]
 fn narrow_on_a_middle_axis_is_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("batch", 3), ("tokens", 10), ("dim", 4)], 179);
@@ -622,6 +651,7 @@ fn narrow_on_a_middle_axis_is_byte_exact() {
 
 #[test]
 fn split_axis_moves_nothing_and_shares_the_allocation() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("batch", 2), ("dim", 12)], 181);
@@ -646,6 +676,7 @@ fn split_axis_moves_nothing_and_shares_the_allocation() {
 
 #[test]
 fn gather_embedding_lookup_is_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // The transformer case exactly: vocab × dim embedding, token ids gathered.
@@ -663,6 +694,7 @@ fn gather_embedding_lookup_is_byte_exact() {
 
 #[test]
 fn gather_rejects_out_of_range_in_the_ops_own_words() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let emb = shaped(&[("vocab", 10), ("dim", 4)], 193);
@@ -680,6 +712,7 @@ fn gather_rejects_out_of_range_in_the_ops_own_words() {
 
 #[test]
 fn argmax_is_byte_exact_including_tie_breaking() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // Ties placed deliberately: two equal maxima — the first must win,
@@ -702,6 +735,7 @@ fn argmax_is_byte_exact_including_tie_breaking() {
 
 #[test]
 fn argmax_on_shaped_data_matches_cpu() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("tokens", 8), ("vocab", 32)], 197);
@@ -713,6 +747,7 @@ fn argmax_on_shaped_data_matches_cpu() {
 
 #[test]
 fn cross_entropy_matches_cpu_within_measured_tolerance() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // Training-realistic: tokens × vocab logits, integer targets.
@@ -737,6 +772,7 @@ fn cross_entropy_matches_cpu_within_measured_tolerance() {
 
 #[test]
 fn concat_joins_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("tokens", 4), ("dim", 3)], 211);
@@ -749,6 +785,7 @@ fn concat_joins_byte_exact() {
 
 #[test]
 fn concat_on_a_middle_axis_matches() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     let x = shaped(&[("batch", 2), ("heads", 3), ("dim", 4)], 227);
@@ -782,6 +819,7 @@ fn backward_of(x: &Rc<Tensor>, out: &Rc<Tensor>) -> Rc<Tensor> {
 
 #[test]
 fn unary_backward_runs_on_device_and_matches() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // exp: forward differs within tolerance, backward is exact given it —
@@ -797,6 +835,7 @@ fn unary_backward_runs_on_device_and_matches() {
 
 #[test]
 fn relu_backward_is_byte_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // Comparisons and selects only — no arithmetic, no tolerance anywhere.
@@ -809,6 +848,7 @@ fn relu_backward_is_byte_exact() {
 
 #[test]
 fn composed_training_step_backward_runs_on_device() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // A miniature of the transformer step: contract (linear), relu, softmax,
@@ -842,6 +882,7 @@ fn composed_training_step_backward_runs_on_device() {
 
 #[test]
 fn full_attention_like_backward_is_byte_exact_where_exact() {
+    galva_tensor::placement::select_cpu();
     skip_without_gpu!();
     let dev = device();
     // The transformer core: gather embedding, contract, softmax, narrow,

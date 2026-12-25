@@ -61,7 +61,32 @@ optimizer ops where the composition launched 6 840 — at tiny-gpt's toy sizes
 launch overhead, not arithmetic, was the optimizer's cost. Honest framing:
 this is a small-model win; at large sizes arithmetic dominates everything
 (the dim-128 scaling probe already has CUDA 4.9x faster than CPU), and the
-fusion costs nothing there either.
+fusion costs nothing there either — see `scaling.sh` below.
+
+## `scaling.sh` — the model-width curve, CPU vs CUDA (M6)
+
+```bash
+bash benches/scaling.sh
+```
+
+The measurement behind `auto`'s policy: the same tiny-gpt step at growing
+model widths (dim 32 / 64 / 128, headDim following, 100 steps), wall time on
+both devices. The launch overhead that dominates toy sizes is fixed cost;
+arithmetic grows with the model — the curve shows the GPU pulling away
+exactly as the physics says it must.
+
+Measured on the dev machine of record, release build, post-fusion:
+
+| dim | cpu | cuda | ratio |
+|---|---|---|---|
+| 32 | 1.07 s | 0.70 s | 1.5x |
+| 64 | 1.68 s | 1.10 s | 1.5x |
+| 128 | 3.5 s | 1.14 s | **3.1x** |
+
+Read the shape, not just the numbers: CUDA is flat from dim 64 to 128
+(launch-bound still, arithmetic not yet dominant) while the CPU scales with
+the arithmetic — the ratio widens with scale and never inverts. That is why
+`auto` is the GPU when one works, at every size, not a policy by width.
 
 ## `fib` — native vs interpreter (M5 slice 1)
 

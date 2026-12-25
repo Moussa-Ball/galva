@@ -5,6 +5,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Changed — M6: `auto` is the device policy, measured as SPEC §9 demands
+
+- The default placement flipped to the measured policy: the GPU when one
+  opens, the CPU otherwise — lazy at first tensor creation, silent on
+  fallback. CUDA beats the CPU oracle on every measurement of record, toy
+  sizes included (2x on the standing workload, 3x at dim-128 scale and
+  widening — benches/scaling.sh), so
+  the SPEC's target state is now the behavior. Explicit selection always
+  wins: `--device cpu|cuda`, then `GALVA_DEVICE` (`cpu` honored as well as
+  `cuda`), then `auto`. The device-policy matrix is pinned byte-exact in
+  the examples suite — auto lands where explicit CUDA lands, within-device
+  cross-engine byte-exactness on both devices at once — and golden tests
+  pin `--device cpu` where their oracle is the CPU's bytes.
+- Convolutions cross honestly on device runs: not yet implemented on the GPU
+  (the vision milestone's kernels), they copy operands down, compute bit-for-bit
+  on the host and return results to the operands' device — programs mean the
+  same on every machine, verified byte-identical on learn-conv between
+  `--device cpu` and `auto`. The op census counts every crossing; training
+  vision at scale pins `--device cpu` until M10.
+
 ### Added — M6 slice 7: the fused Adam primitive, bit-exact by proof
 
 - `adamFused(p, m, v, lrT)` — one Adam step fused in the engine, behind

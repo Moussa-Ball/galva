@@ -172,8 +172,8 @@ USAGE:
 
 COMMANDS:
     run <file.gva>     Run a Galva program in the reference interpreter
-                       (--device cpu|cuda — tensors created on that device;
-                       cpu is the default during the CUDA transition)
+                       (--device cpu|cuda — explicit selection, wins over
+                       everything; default auto: the GPU when one works)
     check <path>…      Parse and statically check files or directories
     fmt <file.gva>…    Format files in place (layout normalization, v1)
     build <file.gva>   Compile to a native executable via LLVM 18
@@ -215,16 +215,17 @@ fn format_files(args: &[String]) -> ExitCode {
 
 fn run(args: &[String]) -> ExitCode {
     // `--device cpu|cuda` selects where tensors are created for the whole run
-    // (SPEC §9): the CPU is the default during the CUDA transition, explicit
-    // selection first, `auto`'s policy lands measured. Anything else in flag
-    // position is the file path.
-    let mut device = "cpu";
+    // (SPEC §9): explicit selection always wins; without the flag, `auto` —
+    // the measured policy — probes the GPU lazily at first creation and falls
+    // back to the CPU when none works. Anything else in flag position is the
+    // file path.
+    let mut device = "auto";
     let mut path = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--device" {
             let Some(value) = args.get(i + 1) else {
-                eprintln!("`--device` needs a value: cpu or cuda");
+                eprintln!("`--device` needs a value: auto, cpu or cuda");
                 return ExitCode::FAILURE;
             };
             device = value.as_str();
@@ -242,7 +243,8 @@ fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match device {
-        "cpu" => {}
+        "auto" => {}
+        "cpu" => galva_tensor::placement::select_cpu(),
         "cuda" => {
             if let Err(err) = galva_tensor::placement::select_cuda(0) {
                 eprintln!("{}", err.0);
@@ -250,7 +252,7 @@ fn run(args: &[String]) -> ExitCode {
             }
         }
         other => {
-            eprintln!("unknown device `{other}` — expected cpu or cuda");
+            eprintln!("unknown device `{other}` — expected auto, cpu or cuda");
             return ExitCode::FAILURE;
         }
     }

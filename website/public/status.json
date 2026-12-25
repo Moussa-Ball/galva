@@ -37,7 +37,7 @@
   "M6": {
    "title": "CUDA backend",
    "state": "done",
-   "note": "tiny-gpt trains end-to-end on the GTX 1650 — per-op parity proven within documented tolerances, within-device determinism byte-exact across days and engines. CUDA beats the CPU oracle 2x on the standing benchmark and 4.9x at dim-128 scale (benches/device-times.sh). The fused Adam primitive — byte-identical to the composition it replaces, proven in the test suite — cut device wall time a further 21% (benches/adam-fusion.sh). CUDA Graphs and IR-driven fusion are sequenced openly to M11, measurement recorded in ROADMAP slice 7."
+   "note": "tiny-gpt trains end-to-end on the GTX 1650 — per-op parity proven within documented tolerances, within-device determinism byte-exact across days and engines. CUDA beats the CPU oracle 2x on the standing benchmark (benches/device-times.sh) and 3x at dim-128 scale, widening with the model (benches/scaling.sh). The fused Adam primitive — byte-identical to the composition it replaces, proven in the test suite — cut device wall time a further 21% (benches/adam-fusion.sh). `auto` is the measured device policy: the GPU when one works, and the device-policy matrix is pinned byte-exact in the test suite. CUDA Graphs and IR-driven fusion are sequenced openly to M11, measurement recorded in ROADMAP slice 7."
   },
   "M7": {
    "title": "Learning debugger",

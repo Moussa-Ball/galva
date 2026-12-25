@@ -383,20 +383,29 @@ up = Linear(dim, hidden * 2, copies: experts, spread: gpus)
 
 - `@precision(t)` sets the default dtype inside a layer or model. Numerically sensitive
   standard operations (norms, softmax) compute internally in `f32` unless told otherwise.
-- `device: auto` is the default everywhere: the best available GPU, otherwise the CPU.
+- `device: auto` is the default everywhere: the best available GPU, otherwise the CPU —
+  and the policy is measured, not guessed: CUDA beats the CPU oracle on every benchmark
+  of record, toy sizes included, so `auto` probes device 0 lazily at the first tensor
+  creation and keeps it when it opens. A machine without a working GPU simply runs on
+  the CPU, silently — that is the correct answer there, not a degradation.
   Devices are explicit when it matters — a run selects its device (`galva run --device cpu|cuda`),
   and a tensor lives where it was created; mixing devices in one operation is a compile-time
-  or diagnostic error, never a silent transfer. During the CUDA transition (M6) the CPU is
-  the default device and `auto`'s full policy lands measured, not guessed.
+  or diagnostic error, never a silent transfer. An explicit selection always wins:
+  over `auto`, and over the environment.
   Compiled binaries have no flag of their own yet; they select with the
-  `GALVA_DEVICE=cuda` environment variable — placement is process
-  configuration, as `CUDA_VISIBLE_DEVICES` already is — and an explicit
-  selection always wins over the environment.
+  `GALVA_DEVICE=cuda|cpu` environment variable — placement is process
+  configuration, as `CUDA_VISIBLE_DEVICES` already is.
 - Numerics across devices are honest about floating point: within one device both engines
   are byte-exact; across devices — where summation order legitimately differs — comparisons
   use relative tolerance 1e-5 per element (absolute 1e-6 near zero). GPU kernels are
   deterministic: fixed reduction orders, no floating-point atomics — same seed, same data,
   same device, same bits.
+- Device is an accelerator, never a semantics: a program means the same on every machine.
+  Operations not yet implemented on device — convolutions today, the vision milestone's
+  work — cross honestly: operands copy down, the arithmetic runs on the host bit-for-bit
+  as it always has, results return to the operands' device. The crossing is counted in
+  the op census, never hidden; training vision at scale pins `--device cpu` until the
+  kernels land, and the documentation says so.
 - `spread: gpus` shards a member across devices; the compiler inserts the communication.
 
 ## 10. Training
@@ -419,7 +428,7 @@ train(model, data, epochs: 3, optimizer: AdamW(lr: 3e-4), loss: crossEntropy)
 - An optimizer is an object value built by a constructor — `AdamW(lr: 3e-4)` — carrying
   its own state parallel to the parameter traversal, in plain Galva in `galva.optim`.
 - `loss:` is an ordinary function value of `(prediction, target)`.
-- `device: auto` remains the default everywhere; the CPU is the default device during the CUDA transition (§9).
+- `device: auto` is the default everywhere, the measured policy of §9: the GPU when one works, the CPU otherwise — and `train` inherits the placement of the tensors it is given.
 
 Low level:
 

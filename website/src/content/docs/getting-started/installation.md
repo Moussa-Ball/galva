@@ -35,20 +35,28 @@ cargo run -- fmt examples/fizzbuzz.gva
 cargo run --release -- run --device cuda examples/train-xor.gva
 ```
 
-## Devices: explicit today, automatic when measured
+## Devices: automatic, measured — explicit when it matters
 
-The CPU is the default device during the CUDA transition. `--device cuda` moves
-tensor creation onto the GPU for the whole run — training included — and a
-compiled binary does the same with `GALVA_DEVICE=cuda` in its environment.
-A tensor lives where it was created; mixing devices in one operation is an
-error, never a silent transfer. The honest measurement, made on the project's
-own example and reproducible in `benches/`: on the standing tiny-gpt workload
-CUDA is now about **2x faster** than the CPU on the dev machine's GTX 1650 —
-and the gap widens with size (4.9x at dim 128), because launch overhead is a
-small-model artifact while arithmetic dominates real ones. The default device
-stays the CPU for now — a conservative choice while the automatic policy is
-designed — but for any serious training run, `--device cuda` is the measured
-recommendation.
+`auto` is the default and the policy is measured, not guessed: the GPU when one
+opens, the CPU otherwise. CUDA beats the CPU oracle on every benchmark of
+record — 2x on the standing tiny-gpt workload, toy size included, and 3x at
+dim-128 scale, because launch overhead is a small-model artifact while
+arithmetic dominates real ones (`benches/` has the harnesses). The probe is
+lazy — scalar programs never pay for it — and silent: a machine without a
+working GPU simply runs on the CPU, which is the correct answer there.
+
+`--device cpu` or `--device cuda` selects explicitly for the whole run —
+training included — and a compiled binary does the same with
+`GALVA_DEVICE=cuda` (or `cpu`) in its environment. A tensor lives where it was
+created; mixing devices in one operation is an error, never a silent transfer.
+An explicit selection always wins, over `auto` and over the environment.
+
+One honest transition note: convolutions compute on the host for now — the
+vision kernels are M10's work. On a GPU run they cross openly (operands copy
+down, arithmetic runs bit-for-bit, results return), so vision programs are
+correct everywhere and unchanged — just not yet accelerated. Training vision
+at scale pins `--device cpu` until then; the op census counts every crossing,
+so the cost is measured, never hidden.
 
 ## Planned: the real install
 

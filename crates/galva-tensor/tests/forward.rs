@@ -9,6 +9,7 @@ fn axes(pairs: &[(&str, usize)]) -> Vec<Axis> {
 
 #[test]
 fn elementwise_broadcasting_by_name() {
+    galva_tensor::placement::select_cpu();
     // a[batch 2, dim 3] + b[dim 3] broadcasts over batch.
     let a = Tensor::from_data(
         axes(&[("batch", 2), ("dim", 3)]),
@@ -23,6 +24,7 @@ fn elementwise_broadcasting_by_name() {
 
 #[test]
 fn outer_product_by_name_union() {
+    galva_tensor::placement::select_cpu();
     // a[batch 2] * b[dim 3] — disjoint names produce the outer product.
     let a = Tensor::from_data(axes(&[("batch", 2)]), vec![1.0, 2.0]).unwrap();
     let b = Tensor::from_data(axes(&[("dim", 3)]), vec![1.0, 2.0, 3.0]).unwrap();
@@ -33,6 +35,7 @@ fn outer_product_by_name_union() {
 
 #[test]
 fn mismatched_shared_axis_is_an_error_in_plain_words() {
+    galva_tensor::placement::select_cpu();
     let a = Tensor::zeros(axes(&[("dim", 3)]));
     let b = Tensor::zeros(axes(&[("dim", 4)]));
     let err = add(&a, &b).unwrap_err();
@@ -46,6 +49,7 @@ fn mismatched_shared_axis_is_an_error_in_plain_words() {
 
 #[test]
 fn matmul_is_contraction() {
+    galva_tensor::placement::select_cpu();
     // x[batch 2, dim 3] @ w[dim 3, hidden 2] → [batch 2, hidden 2]
     let x = Tensor::from_data(
         axes(&[("batch", 2), ("dim", 3)]),
@@ -65,6 +69,7 @@ fn matmul_is_contraction() {
 
 #[test]
 fn contraction_with_batch_axes() {
+    galva_tensor::placement::select_cpu();
     // Batched matmul: a[batch 2, dim 2], b[batch 2, dim 2, hidden 1] — hmm use
     // simpler: vectors per batch contracted pointwise.
     let a = Tensor::from_data(axes(&[("batch", 2), ("dim", 2)]), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
@@ -76,6 +81,7 @@ fn contraction_with_batch_axes() {
 
 #[test]
 fn reductions_remove_axes() {
+    galva_tensor::placement::select_cpu();
     let x = Tensor::from_data(axes(&[("batch", 2), ("dim", 2)]), vec![1.0, 2.0, 3.0, 4.0]).unwrap();
     let s = sum(&x, &["dim".to_string()]).unwrap();
     assert_eq!(s.axes, axes(&[("batch", 2)]));
@@ -87,6 +93,7 @@ fn reductions_remove_axes() {
 
 #[test]
 fn softmax_rows_sum_to_one() {
+    galva_tensor::placement::select_cpu();
     let x = Tensor::from_data(
         axes(&[("batch", 2), ("classes", 3)]),
         vec![1.0, 2.0, 3.0, 1.0, 1.0, 1.0],
@@ -103,6 +110,7 @@ fn softmax_rows_sum_to_one() {
 
 #[test]
 fn cross_entropy_matches_manual_computation() {
+    galva_tensor::placement::select_cpu();
     // one example, two classes, correct class 0 with logits [2, 0].
     let logits = Tensor::from_data(axes(&[("batch", 1), ("classes", 2)]), vec![2.0, 0.0]).unwrap();
     let targets = Tensor::from_data(axes(&[("batch", 1)]), vec![0.0]).unwrap();
@@ -119,6 +127,7 @@ fn cross_entropy_matches_manual_computation() {
 
 #[test]
 fn flat_merges_axes_row_major() {
+    galva_tensor::placement::select_cpu();
     let x = Tensor::from_data(
         axes(&[("batch", 1), ("rows", 2), ("cols", 2)]),
         vec![1.0, 2.0, 3.0, 4.0],
@@ -133,6 +142,7 @@ fn flat_merges_axes_row_major() {
 
 #[test]
 fn rename_changes_meaning() {
+    galva_tensor::placement::select_cpu();
     let x = Tensor::from_data(axes(&[("tokens", 2)]), vec![1.0, 2.0]).unwrap();
     let r = x
         .rename(&[("tokens".to_string(), "keys".to_string())])
@@ -143,6 +153,7 @@ fn rename_changes_meaning() {
 
 #[test]
 fn scalar_broadcast() {
+    galva_tensor::placement::select_cpu();
     let x = Tensor::from_data(axes(&[("dim", 2)]), vec![2.0, 4.0]).unwrap();
     let out = mul(&x, &Tensor::scalar(0.5)).unwrap();
     assert_eq!(out.cpu(), vec![1.0, 2.0]);

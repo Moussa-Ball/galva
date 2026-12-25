@@ -78,6 +78,10 @@ fn bits_of(t: &Rc<Tensor>) -> Vec<u32> {
 
 #[test]
 fn adam_step_cpu_is_bit_exact_against_the_composition() {
+    // The host arithmetic path is the point of this test — pin it in words,
+    // or `auto` would place creation on the GPU and the host kernel would
+    // never be exercised on a machine that has one.
+    galva_tensor::placement::select_cpu();
     let (p, m, v) = shaped(42);
     let (pn_f, mn_f, vn_f) = adam_step(&p, &m, &v, 0.001, 0.9, 0.999, 1e-8).expect("fused");
     let (pn_u, mn_u, vn_u) = unfused(&p, &m, &v, 0.001);
@@ -101,12 +105,12 @@ fn adam_step_cuda_is_bit_exact_against_the_composition_on_device() {
     let p = galva_tensor::to_cuda(&pc, &dev).expect("up");
     // The gradient must travel with the parameter — clone_leaf keeps residency
     // only when it is set after the move, so set it on the device copy.
-    {
+    let g_up = {
         let g = pc.grad.borrow();
-        let g_up = galva_tensor::to_cuda(&Rc::new((**g.as_ref().expect("g")).clone_leaf()), &dev)
-            .expect("up g");
-        *p.grad.borrow_mut() = Some(Box::new((*g_up).clone_leaf()));
-    }
+        galva_tensor::to_cuda(&Rc::new((**g.as_ref().expect("g")).clone_leaf()), &dev)
+            .expect("up g")
+    };
+    *p.grad.borrow_mut() = Some(Box::new((*g_up).clone_leaf()));
     let m = galva_tensor::to_cuda(&mc, &dev).expect("up");
     let v = galva_tensor::to_cuda(&vc, &dev).expect("up");
     let (pn_f, mn_f, vn_f) = adam_step(&p, &m, &v, 0.001, 0.9, 0.999, 1e-8).expect("fused");
