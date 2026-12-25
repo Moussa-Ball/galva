@@ -501,7 +501,10 @@ dim-128 scale.
 - `galva explain`, `watch` sentinels, first-NaN localisation in forward and backward,
   snapshots and `replay`, terminal views. (Local web views left the scope on
   2026-12-25 — Moussa: it is a programming language, the debugger is a terminal
-  instrument. ADR 0018.)
+  instrument. ADR 0018. Snapshots are sequenced out as future work by the same ADR:
+  they are a cost optimization of the replay — start mid-run instead of from zero —
+  and change cost, never semantics, so the deterministic re-execution shipped without
+  them.)
 
 Slices, architecture in ADR 0018:
 
