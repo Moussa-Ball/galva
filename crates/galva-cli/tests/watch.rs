@@ -162,3 +162,112 @@ fn unknown_debug_level_is_a_cli_error_in_plain_words() {
         "plain words:\n{stderr}"
     );
 }
+
+fn cuda_present() -> bool {
+    std::path::Path::new("/dev/nvidia0").exists() || std::path::Path::new("/dev/nvidiactl").exists()
+}
+
+#[test]
+fn cuda_forward_fault_is_detected_with_exact_provenance() {
+    if !cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    // The device-side scan (ADR 0018 slice 5): detection is deferred to the
+    // step boundary, but the report must be identical in identity — the op,
+    // the layer, the counts, and the exact source frame of the producing
+    // expression, never whatever ran at the drain.
+    let source = "layer Exploder(dim) {\n  w = randn([dimIn: 3, dim: 3], seed: 1)\n  run(x) {\n    y = x.dot(w, over: [dimIn])\n    return exp(y * 100.0)\n  }\n}\nnet = Exploder(3)\nx = tensor([1.0, 2.0, 3.0], axes: [dimIn: 3])\nz = net(x)\nprint(\"done\")\n";
+    let (_stdout, stderr, ok) = run_fault("cuda-exploder", source, &["--device", "cuda"]);
+    assert!(!ok, "the sentinel stops the run:\n{stderr}");
+    for expected in [
+        "watch: first non-finite values in forward",
+        "produced by `exp` in layer `Exploder`",
+        "2 +Inf out of 3 values",
+        "its inputs were finite, this operation created them",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in:\n{stderr}"
+        );
+    }
+    // The frame points at the exp call — the producing expression — with the
+    // same columns the CPU scan reports.
+    assert!(
+        stderr.contains("return exp(y * 100.0)"),
+        "the source frame shows the producing line:\n{stderr}"
+    );
+}
+
+#[test]
+fn cuda_exploding_gradient_matches_cpu_exactly() {
+    if !cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    // The device-side norm reduction must report the same numbers as the
+    // host computation — the sentinel is meaningless if the devices disagree.
+    let source = "w = tensor([10.0], axes: [dim: 1])\nfor step in 0..30 {\n  loss = sum(w * w, over: [dim])\n  loss.backward()\n  w = w.descend(2.0)\n}\nprint(\"done\")\n";
+    let (_o_cuda, e_cuda, ok_cuda) = run_fault("cuda-explode", source, &["--device", "cuda"]);
+    let (_o_cpu, e_cpu, ok_cpu) = run_fault("cpu-explode", source, &["--device", "cpu"]);
+    assert!(
+        ok_cuda && ok_cpu,
+        "a spike is a warning, both runs continue"
+    );
+    for expected in [
+        "watch: exploding gradient",
+        "step 9",
+        "`w`",
+        "3.937e5",
+        "243×",
+    ] {
+        assert!(
+            e_cuda.contains(expected),
+            "cuda report missing `{expected}`:\n{e_cuda}"
+        );
+    }
+    let line_cuda = e_cuda
+        .lines()
+        .find(|l| l.contains("exploding gradient"))
+        .expect("cuda report exists");
+    let line_cpu = e_cpu
+        .lines()
+        .find(|l| l.contains("exploding gradient"))
+        .expect("cpu report exists");
+    assert_eq!(
+        line_cuda, line_cpu,
+        "the devices report the same sentinel exactly"
+    );
+}
+
+#[test]
+fn cuda_healthy_training_stays_silent() {
+    if !cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    let source = "w = tensor([1.0], axes: [dim: 1])\nfor step in 0..20 {\n  loss = sum(w * w, over: [dim])\n  loss.backward()\n  w = w.descend(0.1)\n}\nprint(\"done\")\n";
+    let (_stdout, stderr, ok) = run_fault("cuda-healthy", source, &["--device", "cuda"]);
+    assert!(ok);
+    assert!(
+        !stderr.contains("exploding gradient") && !stderr.contains("non-finite"),
+        "no false positive on healthy CUDA training:\n{stderr}"
+    );
+}
+
+#[test]
+fn cuda_backward_fault_names_the_forward_op() {
+    if !cuda_present() {
+        eprintln!("no CUDA device — skipping GPU test, as documented");
+        return;
+    }
+    // sqrt's backward rule divides by zero where the forward output was zero —
+    // on GPU the scan must still name the forward op whose rule produced it.
+    let source = "w = tensor([0.0], axes: [dim: 1])\ny = sqrt(w)\nloss = sum(y, over: [dim])\nloss.backward()\nprint(\"done\")\n";
+    let (_stdout, stderr, ok) = run_fault("cuda-backward", source, &["--device", "cuda"]);
+    assert!(!ok, "the backward fault stops the run:\n{stderr}");
+    assert!(
+        stderr.contains("backward") && stderr.contains("sqrt"),
+        "the report names the forward op in the backward phase:\n{stderr}"
+    );
+}

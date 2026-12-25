@@ -15,14 +15,16 @@ use std::rc::Rc;
 
 use crate::TensorError;
 
-/// Where in the user's program a tensor was born — file, line, column.
-/// A plain-data type because galva-tensor is a leaf crate: the interpreter
-/// converts its spans, the engine never interprets them.
+/// Where in the user's program a tensor was born — file and byte offsets of
+/// the expression. A plain-data type because galva-tensor is a leaf crate:
+/// the interpreter hands its spans over unchanged and the engine never
+/// interprets them — they come back verbatim when a deferred report needs
+/// its frame (ADR 0018 slice 5).
 #[derive(Clone, Debug)]
 pub struct Site {
     pub file: Rc<str>,
-    pub line: u32,
-    pub col: u32,
+    pub start: usize,
+    pub end: usize,
 }
 
 /// What the scan found in one tensor.
@@ -127,11 +129,34 @@ pub fn enabled() -> bool {
 /// The interpreter sets the site of the expression it is evaluating. One
 /// thread-local write per expression — nothing against tree-walking cost,
 /// and the uniform rule covers operators, methods and builtins alike.
-pub fn set_site(file: Rc<str>, line: u32, col: u32) {
+pub fn set_site(file: Rc<str>, start: usize, end: usize) {
     if !enabled() {
         return;
     }
-    CURRENT_SITE.with(|s| *s.borrow_mut() = Some(Site { file, line, col }));
+    CURRENT_SITE.with(|s| *s.borrow_mut() = Some(Site { file, start, end }));
+}
+
+/// The end of the program is a scan drain point: a forward-only run that
+/// never copies a tensor back still gets its detection before exiting.
+/// Errs with the deferred fault's report, exactly like a synchronous scan.
+pub fn end_of_program() -> crate::Result<()> {
+    if !enabled() {
+        return Ok(());
+    }
+    crate::cuda_scan::end_of_program()
+}
+
+/// The recorded provenance of a deferred GPU fault — the interpreter reads
+/// this when the error surfaces, so the rendered span is the producing
+/// expression's, not whatever happens to be evaluating at the drain.
+pub fn take_fault_site() -> Option<(Site, u64, bool)> {
+    crate::cuda_scan::take_fault()
+}
+
+/// Reset the deferred scan state — called when a program ends, however it
+/// ends, so the next program in the process starts clean.
+pub fn reset_scan() {
+    crate::cuda_scan::reset();
 }
 
 pub fn current_site() -> Option<Site> {
@@ -139,6 +164,22 @@ pub fn current_site() -> Option<Site> {
         return None;
     }
     CURRENT_SITE.with(|s| s.borrow().clone())
+}
+
+/// The raw current site for the interpreter's stack discipline — unlike
+/// `current_site`, available whether or not watch is on, so the restore is
+/// always the exact inverse of the save.
+pub fn site_now() -> Option<Site> {
+    CURRENT_SITE.with(|s| s.borrow().clone())
+}
+
+/// Restore a site saved with `site_now` — the parent expression's, after a
+/// subexpression returns. No-op cost: one thread-local write.
+pub fn restore_site(site: Option<Site>) {
+    if !enabled() {
+        return;
+    }
+    CURRENT_SITE.with(|s| *s.borrow_mut() = site);
 }
 
 pub fn enter_layer(name: Rc<str>) {
@@ -301,20 +342,17 @@ fn describe(stats: &ScanStats) -> String {
     format!("{} out of {} values", parts.join(", "), stats.len)
 }
 
-/// The production funnel calls here for every tensor the engine makes while
-/// watch is on. Finite is the silent, zero-report happy path; the first
-/// non-finite value becomes the sentinel error — one root cause in plain
-/// words, never the cascade downstream.
-pub(crate) fn scan_produced(stats: ScanStats, op_name: &str) -> Result<(), TensorError> {
-    if stats.finite() {
-        return Ok(());
-    }
-    let phase = if in_backward_watch() {
-        "backward"
-    } else {
-        "forward"
-    };
-    let layer = current_layer()
+/// The shared wording of the non-finite report — one message shape whether
+/// detection is synchronous (CPU) or deferred to the step boundary (CUDA).
+fn report_body(
+    stats: &ScanStats,
+    op_name: &str,
+    phase: &str,
+    step: u64,
+    layer: Option<&str>,
+    in_backward: bool,
+) -> String {
+    let layer = layer
         .map(|l| format!(" in layer `{l}`"))
         .unwrap_or_default();
     // Under watch every tensor is scanned at birth, so anything that reached
@@ -324,7 +362,7 @@ pub(crate) fn scan_produced(stats: ScanStats, op_name: &str) -> Result<(), Tenso
     // program; in backward they are the fused per-element arithmetic of a
     // backward rule (slice 3 names the rule — the mechanism rides the tape).
     let created = if op_name == "constructor" {
-        if in_backward_watch() {
+        if in_backward {
             "created inside the fused arithmetic of a backward rule".to_string()
         } else {
             "the numbers entering the program were already non-finite — check the data itself"
@@ -338,9 +376,44 @@ pub(crate) fn scan_produced(stats: ScanStats, op_name: &str) -> Result<(), Tenso
     } else {
         format!("`{op_name}`")
     };
-    Err(TensorError(format!(
-        "watch: first non-finite values in {phase} — step {}, produced by {producer}{layer}: {} — {created}",
+    format!(
+        "watch: first non-finite values in {phase} — step {step}, produced by {producer}{layer}: {} — {created}",
+        describe(stats),
+    )
+}
+
+/// The production funnel calls here for every tensor the engine makes while
+/// watch is on. Finite is the silent, zero-report happy path; the first
+/// non-finite value becomes the sentinel error — one root cause in plain
+/// words, never the cascade downstream.
+pub(crate) fn scan_produced(stats: ScanStats, op_name: &str) -> Result<(), TensorError> {
+    if stats.finite() {
+        return Ok(());
+    }
+    let in_backward = in_backward_watch();
+    let phase = if in_backward { "backward" } else { "forward" };
+    let layer = current_layer();
+    Err(TensorError(report_body(
+        &stats,
+        op_name,
+        phase,
         step(),
-        describe(&stats),
+        layer.as_deref(),
+        in_backward,
     )))
+}
+
+/// The CUDA drain's report — the same words built from recorded provenance,
+/// because detection there fires at the step boundary, in a context that no
+/// longer remembers the producing operation (ADR 0018 slice 5: deferred in
+/// time, never in identity).
+pub(crate) fn deferred_report(
+    stats: &ScanStats,
+    op_name: &str,
+    step: u64,
+    layer: Option<&str>,
+    in_backward: bool,
+) -> String {
+    let phase = if in_backward { "backward" } else { "forward" };
+    report_body(stats, op_name, phase, step, layer, in_backward)
 }

@@ -566,6 +566,7 @@ fn contract_general(
             vec![a.clone(), b.clone()],
             out_axes.to_vec(),
             out_buf,
+            crate::CudaScan::Scan,
         );
     }
 
@@ -1285,7 +1286,7 @@ pub fn conv(
         // The crossing is measured, never hidden: the census shows it beside
         // the conv itself, so a vision run reports exactly what residency cost.
         crate::census::tick("conv_host_crossing", data.len());
-        crate::produced_cuda(op, inputs, out_axes, buf)
+        crate::produced_cuda(op, inputs, out_axes, buf, crate::CudaScan::Scan)
     } else {
         produced(op, inputs, out_axes, data)
     }

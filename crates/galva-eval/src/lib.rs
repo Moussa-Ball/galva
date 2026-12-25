@@ -292,6 +292,10 @@ pub struct Interpreter {
     /// Implicit iteration counters of the enclosing loops, innermost last —
     /// `every N steps` reads the nearest one (ADR 0006).
     loop_counters: Vec<usize>,
+    /// The file currently executing — watch sites carry it so a deferred
+    /// fault report can name its source. Best-effort across modules: the
+    /// entry file, which is where single-file programs live.
+    current_file: std::rc::Rc<str>,
 }
 
 impl Default for Interpreter {
@@ -309,6 +313,7 @@ impl Interpreter {
             loading: Vec::new(),
             building_layer_members: false,
             loop_counters: Vec::new(),
+            current_file: std::rc::Rc::from(""),
         }
     }
 
@@ -319,6 +324,7 @@ impl Interpreter {
         path: &std::path::Path,
     ) -> Result<(), RuntimeError> {
         self.base_dir = path.parent().map(|p| p.to_path_buf());
+        self.current_file = std::rc::Rc::from(path.to_string_lossy().as_ref());
         self.run(program)
     }
 
@@ -553,9 +559,25 @@ impl Interpreter {
     }
 
     fn run_inner(&mut self, program: &Program) -> Result<(), RuntimeError> {
+        // A program starts with a clean scan slate: a previous run that
+        // errored before any drain point must not leak its pending scans
+        // into this one's reports.
+        galva_tensor::watch::reset_scan();
         let env = self.global_env();
         for stmt in &program.stmts {
-            match self.stmt(stmt, &env)? {
+            let flowed = self.stmt(stmt, &env).map_err(|mut err| {
+                // A deferred GPU fault surfaces at the step boundary, inside
+                // whatever expression happened to be evaluating then. Its
+                // true provenance was recorded with the scan: the rendered
+                // frame must be the producing expression, not this one.
+                if err.message.starts_with("watch: first non-finite")
+                    && let Some((site, _, _)) = galva_tensor::watch::take_fault_site()
+                {
+                    err.span = galva_diagnostics::Span::new(site.start, site.end);
+                }
+                err
+            })?;
+            match flowed {
                 Flow::Return(_) => {
                     return Err(RuntimeError::new(
                         stmt.span,
@@ -570,6 +592,24 @@ impl Interpreter {
                 }
                 Flow::Normal(_) => {}
             }
+        }
+        // The program ended without hitting a drain point — forward-only
+        // runs that never copy a tensor back still get their detection.
+        if let Err(e) = galva_tensor::watch::end_of_program() {
+            let mut err = RuntimeError::new(
+                program
+                    .stmts
+                    .last()
+                    .map(|s| s.span)
+                    .unwrap_or(galva_diagnostics::Span::new(0, 0)),
+                e.0,
+            );
+            if err.message.starts_with("watch: first non-finite")
+                && let Some((site, _, _)) = galva_tensor::watch::take_fault_site()
+            {
+                err.span = galva_diagnostics::Span::new(site.start, site.end);
+            }
+            return Err(err);
         }
         Ok(())
     }
@@ -1046,6 +1086,21 @@ impl Interpreter {
     // ---- expressions ----
 
     fn expr(&mut self, expr: &Expr, env: &Env) -> Result<Value, RuntimeError> {
+        // Watch provenance: every tensor born inside this expression carries
+        // its site, so a fault report — synchronous on CPU, deferred to the
+        // step boundary on GPU — points at the code that caused it. The
+        // discipline is a stack: subexpressions overwrite the site while
+        // they evaluate and the parent restores its own on their return —
+        // so a tensor is always attributed to the expression whose own
+        // evaluation produced it, never to an operand.
+        let prior_site = galva_tensor::watch::site_now();
+        galva_tensor::watch::set_site(self.current_file.clone(), expr.span.start, expr.span.end);
+        let outcome = self.expr_inner(expr, env);
+        galva_tensor::watch::restore_site(prior_site);
+        outcome
+    }
+
+    fn expr_inner(&mut self, expr: &Expr, env: &Env) -> Result<Value, RuntimeError> {
         match &expr.kind {
             ExprKind::Int(raw) => parse_int(raw).map(Value::Int).ok_or_else(|| {
                 RuntimeError::new(expr.span, format!("`{raw}` is not a valid integer"))

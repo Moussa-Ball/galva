@@ -17,10 +17,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (or `GALVA_DEBUG=off`) disables it entirely. Compiled binaries carry no
   debugger yet — the interpreter is where learning is debugged in M7.
 - The scan is fused into the arithmetic loops themselves: `--debug off` does
-  not contain the counting code. Measured cost (`benches/watch-cost.sh`,
-  tiny-gpt 200 steps): CPU +24%, CUDA +163% — the CUDA number is the
-  transitional host-copy scan the milestone's slice 5 replaces with a
-  device-side reduction; both numbers are published, not hidden.
+  not contain the counting code. On GPU the scan runs where the values live —
+  finite-checks fused into the generated elementwise kernels, a standalone
+  reduction behind cuBLAS contractions and the backward kernels, one
+  synchronization per step instead of one copy per operation; gradient norms
+  are reduced on the device in one batched kernel per step. Detection is
+  deferred to the step boundary, never in identity: the report names the same
+  operation, layer, counts and source line as the synchronous CPU scan, and
+  the backward CUDA paths are covered exactly like the forward ones.
+  Measured cost (`benches/watch-cost.sh`, tiny-gpt 200 steps): **CPU +22%,
+  CUDA +9,5%** — the CUDA overhead cut from +163% of the transitional design
+  to near the SPEC's few-percent budget, with the remaining consolidation
+  published in ADR 0018 rather than hidden.
 - Gradient health is watched per step: after each backward pass, the norm of
   every named parameter gradient. A norm beyond both an absolute floor and
   a large multiple of its own running median is reported once, with its

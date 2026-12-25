@@ -15,6 +15,8 @@ pub mod adam;
 pub mod backward;
 mod census;
 pub(crate) mod cuda;
+pub(crate) mod cuda_norm;
+pub(crate) mod cuda_scan;
 pub mod data;
 pub mod ops;
 pub mod placement;
@@ -403,6 +405,11 @@ impl Tensor {
         match &self.storage {
             Storage::Cpu(v) => Ok(v.clone()),
             Storage::Cuda(buf) => {
+                // A natural synchronization point: the device-side watch scan
+                // drains here, before poisoned numbers could be read as fine.
+                if watch::enabled() {
+                    cuda_scan::drain()?;
+                }
                 let bytes = buf.copy_to_host().map_err(|e| {
                     TensorError(format!("reading a tensor back from the GPU failed — {e}"))
                 })?;
@@ -757,20 +764,31 @@ pub(crate) fn produced_fused(
     }))
 }
 
+/// How a produced CUDA tensor is scanned for watch: `Scan` launches the
+/// standalone reduction kernel behind the producer; `Fused` means the
+/// producer counted non-finite values in its own write loop already — the
+/// elementwise watch variants of ADR 0018 slice 5 phase 2 — and only the
+/// bookkeeping happened, before the launch.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum CudaScan {
+    Scan,
+    Fused,
+}
+
 pub(crate) fn produced_cuda(
     op: Op,
     inputs: Vec<Rc<Tensor>>,
     axes: Vec<Axis>,
     buf: galva_cuda::CudaBuffer,
+    scan: CudaScan,
 ) -> Result<Rc<Tensor>> {
     census::tick(op.name(), buf.bytes() / 4);
-    // The device-side scan of ADR 0018 slice 5 is not built yet: watch on
-    // GPU copies the result back and scans it on the host — correct and
-    // complete, paid in PCIe crossings, exactly the shape the slice exists
-    // to replace. The bench measures it and the docs say it.
-    if watch::enabled() && !op.moves_data_only() {
-        let host = crate::cuda::host_copy_buffer(&buf)?;
-        watch::scan_produced(watch::scan_slice(&host), op.name())?;
+    // The device-side scan of ADR 0018 slice 5: a reduction kernel counts
+    // non-finite values into the arena, launched behind the producer on the
+    // same stream — no copy, no sync, detection at the step's natural
+    // synchronization points. Deferred in time, never in identity.
+    if scan == CudaScan::Scan && watch::enabled() && !op.moves_data_only() {
+        cuda_scan::record(&buf, buf.bytes() / 4, op.name())?;
     }
     let node = if in_backward() {
         None

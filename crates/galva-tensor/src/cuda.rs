@@ -21,22 +21,6 @@ use galva_cuda::{CudaModule, KernelArg};
 
 use crate::{Axis, Op, Result, Storage, Tensor, err, produced_cuda};
 
-/// A device buffer's numbers on the host, for the watch scan — the scan runs
-/// before the tensor exists, so Tensor::host_copy cannot serve here. This is
-/// the transitional shape of ADR 0018 slice 5: correct, complete, paid in
-/// PCIe crossings until the device-side reduction replaces it.
-pub(crate) fn host_copy_buffer(buf: &galva_cuda::CudaBuffer) -> Result<Vec<f32>> {
-    let bytes = buf.copy_to_host().map_err(|e| {
-        crate::TensorError(format!("reading a tensor back from the GPU failed — {e}"))
-    })?;
-    Ok(bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| f32::from_le_bytes(*c))
-        .collect())
-}
-
 /// The widest rank the generated kernels decompose — beyond it the op says so
 /// in words rather than truncating. Real Galva programs live at rank ≤ 4.
 const MAX_RANK: usize = 8;
@@ -129,12 +113,15 @@ fn binary_op_key(op: &Op) -> &'static str {
 /// Generate the PTX of one monomorphized elementwise kernel: the modulo
 /// decomposition of the flat output index is unrolled at generation time —
 /// registers throughout, nothing in local memory.
-fn binary_ptx(name: &str, core: &str, rank: usize) -> String {
+fn binary_ptx(name: &str, core: &str, rank: usize, watch: bool) -> String {
     let mut params = String::new();
     for pos in 0..rank {
         params.push_str(&format!(
             "    .param .u32 {name}_sz{pos},\n    .param .u32 {name}_as{pos},\n    .param .u32 {name}_bs{pos},\n"
         ));
+    }
+    if watch {
+        params.push_str(&format!("    .param .u64 {name}_flags,\n"));
     }
     // Strip the trailing comma of the final parameter line.
     if !params.is_empty() {
@@ -142,7 +129,17 @@ fn binary_ptx(name: &str, core: &str, rank: usize) -> String {
         params.pop();
         params.push('\n');
     }
-    let trailing_comma = if rank > 0 { "," } else { "" };
+    let trailing_comma = if rank > 0 || watch { "," } else { "" };
+    let epilogue = if watch {
+        watch_epilogue(name, "%rd6")
+    } else {
+        String::new()
+    };
+    let (ureg, dreg, preg) = if watch {
+        ("%r<14>", "%rd<8>", "%p<6>")
+    } else {
+        ("%r<12>", "%rd<6>", "%p<3>")
+    };
 
     let mut walk = String::new();
     for pos in (0..rank).rev() {
@@ -169,10 +166,10 @@ fn binary_ptx(name: &str, core: &str, rank: usize) -> String {
     .param .u32 {name}_n{trailing_comma}
 {params})
 {{
-    .reg .u32 %r<12>;
-    .reg .u64 %rd<6>;
+    .reg .u32 {ureg};
+    .reg .u64 {dreg};
     .reg .f32 %f<4>;
-    .reg .pred %p<3>;
+    .reg .pred {preg};
 
     ld.param.u64 %rd1, [{name}_out];
     ld.param.u64 %rd2, [{name}_a];
@@ -200,7 +197,7 @@ fn binary_ptx(name: &str, core: &str, rank: usize) -> String {
 
     mad.wide.u32 %rd4, %r2, 4, %rd1;
     st.global.f32 [%rd4], %f3;
-
+{epilogue}
 DONE:
     ret;
 }}
@@ -297,13 +294,18 @@ fn module_for(
     device: &galva_cuda::CudaDevice,
     op: &Op,
     rank: usize,
+    watch: bool,
 ) -> Result<(Rc<CudaModule>, String)> {
-    let key_str = binary_op_key(op);
+    let key_str = if watch {
+        format!("{}_w", binary_op_key(op))
+    } else {
+        binary_op_key(op).to_string()
+    };
     let name = format!("ew_{key_str}_r{rank}");
     let device_key = device.ordinal() as u64;
     let cached = MODULES.with(|m| {
         m.borrow()
-            .get(&(device_key, key_str.to_string(), rank))
+            .get(&(device_key, key_str.clone(), rank))
             .cloned()
     });
     if let Some(module) = cached {
@@ -311,7 +313,7 @@ fn module_for(
     }
     let core =
         binary_core(op).expect("binary_core covers every dispatched op - dispatch bug otherwise");
-    let ptx = binary_ptx(&name, core, rank);
+    let ptx = binary_ptx(&name, core, rank, watch);
     let module = Rc::new(device.load_ptx(&ptx).map_err(|e| {
         crate::TensorError(format!(
             "generated PTX for {name} was rejected - engine bug: {e}"
@@ -319,7 +321,7 @@ fn module_for(
     })?);
     MODULES.with(|m| {
         m.borrow_mut()
-            .insert((device_key, key_str.to_string(), rank), module.clone())
+            .insert((device_key, key_str.clone(), rank), module.clone())
     });
     Ok((module, name))
 }
@@ -369,8 +371,17 @@ pub(crate) fn binary_cuda(
 
     let out_buf = alloc_f32(&device, len)?;
 
+    // The fused watch variant counts in its own write loop — the slot is
+    // allocated before the launch because the kernel needs its address.
+    let fused = crate::watch::enabled() && len > 0;
+    let slot_ptr = if fused {
+        Some(crate::cuda_scan::begin_fused(&device, len, op.name())?)
+    } else {
+        None
+    };
+
     if len > 0 {
-        let (module, name) = module_for(&device, &op, rank)?;
+        let (module, name) = module_for(&device, &op, rank, fused)?;
         let kernel = module
             .kernel(&name)
             .map_err(|e| crate::TensorError(format!("kernel {name} missing - engine bug: {e}")))?;
@@ -385,12 +396,20 @@ pub(crate) fn binary_cuda(
             args.push(KernelArg::U32(fits_u32(a_step[pos], "stride")?));
             args.push(KernelArg::U32(fits_u32(b_step[pos], "stride")?));
         }
+        if let Some(slot) = slot_ptr {
+            args.push(KernelArg::U64(slot));
+        }
         kernel
             .launch(len.div_ceil(128) as u32, 128, &args)
             .map_err(|e| crate::TensorError(format!("CUDA elementwise launch failed - {e}")))?;
     }
 
-    produced_cuda(op, vec![a.clone(), b.clone()], axes.to_vec(), out_buf)
+    let scan = if fused {
+        crate::CudaScan::Fused
+    } else {
+        crate::CudaScan::Scan
+    };
+    produced_cuda(op, vec![a.clone(), b.clone()], axes.to_vec(), out_buf, scan)
 }
 
 /// Data movement on-device — the CUDA path of `arrange`'s general case.
@@ -406,6 +425,7 @@ pub(crate) fn arrange_cuda(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tens
         vec![tensor.clone()],
         axes.to_vec(),
         out_buf,
+        crate::CudaScan::Scan,
     )
 }
 
@@ -460,7 +480,7 @@ pub(crate) fn arrange_cuda_buffer(
                 })?);
                 MODULES.with(|m| {
                     m.borrow_mut()
-                        .insert((device_key, key_str.to_string(), rank), module.clone())
+                        .insert((device_key, key_str.clone(), rank), module.clone())
                 });
                 module
             }
@@ -591,7 +611,74 @@ fn unary_op_key(op: &Op) -> String {
 /// Unary kernels are flat maps — storage is always dense row-major, so no
 /// decomposition exists at all: one thread per element, one load, the scalar
 /// core, one store. The simplest kernel shape in the engine.
-fn unary_ptx(name: &str, core: &str) -> String {
+/// The fused finite-check epilogue of the watch variants: three predicates
+/// per written value — never executed atomics on the happy path, the one
+/// classification that matters on the fault path — counting into the scan
+/// slot exactly as the standalone scan kernel does. A handful of ALU
+/// instructions on a memory-bound kernel; the SPEC's "fused into existing
+/// kernels" verbatim. The non-finite-everywhere pathology serializes
+/// atomics, and that is fine: it is the fault path, which ends the run.
+fn watch_epilogue(name: &str, flags_reg: &str) -> String {
+    format!(
+        "    ld.param.u64 {flags_reg}, [{name}_flags];\n\
+             \x20   setp.nan.f32 %p2, %f3, %f3;\n\
+             \x20   @%p2 atom.global.add.u32 %r7, [{flags_reg}], 1;\n\
+             \x20   setp.eq.f32 %p3, %f3, 0f7F800000;\n\
+             \x20   @%p3 atom.global.add.u32 %r7, [{flags_reg}+4], 1;\n\
+             \x20   setp.eq.f32 %p4, %f3, 0fFF800000;\n\
+             \x20   @%p4 atom.global.add.u32 %r7, [{flags_reg}+8], 1;\n"
+    )
+}
+
+fn unary_ptx(name: &str, core: &str, watch: bool) -> String {
+    let (flags_param, epilogue, regs) = if watch {
+        (
+            format!(
+                "    .param .u64 {name}_flags,
+"
+            ),
+            watch_epilogue(name, "%rd5"),
+            ("    .reg .u32 %r<8>;
+    .reg .u64 %rd<6>;
+    .reg .f32 %f<6>;
+    .reg .pred %p<6>;"),
+        )
+    } else {
+        (
+            String::new(),
+            String::new(),
+            ("    .reg .u32 %r<8>;
+    .reg .u64 %rd<5>;
+    .reg .f32 %f<6>;
+    .reg .pred %p<3>;"),
+        )
+    };
+    // Parameter order is fixed: flags last when present — the launch sites
+    // marshal exactly this order.
+    let params = if watch {
+        format!(
+            "    .param .u64 {name}_out,
+    .param .u64 {name}_in,
+    .param .u32 {name}_len,
+{flags_param}"
+        )
+    } else {
+        format!(
+            "    .param .u64 {name}_out,
+    .param .u64 {name}_in,
+    .param .u32 {name}_len
+"
+        )
+    };
+    // Strip the trailing comma of the final parameter line.
+    let params = {
+        let mut p = params;
+        while p.ends_with('\n') || p.ends_with(',') {
+            p.pop();
+        }
+        p.push('\n');
+        p
+    };
     format!(
         r"
 .version 8.0
@@ -599,15 +686,9 @@ fn unary_ptx(name: &str, core: &str) -> String {
 .address_size 64
 
 .visible .entry {name}(
-    .param .u64 {name}_out,
-    .param .u64 {name}_in,
-    .param .u32 {name}_len
-)
+{params})
 {{
-    .reg .u32 %r<8>;
-    .reg .u64 %rd<5>;
-    .reg .f32 %f<6>;
-    .reg .pred %p<3>;
+{regs}
 
     ld.param.u64 %rd1, [{name}_out];
     ld.param.u64 %rd2, [{name}_in];
@@ -626,7 +707,7 @@ fn unary_ptx(name: &str, core: &str) -> String {
     {core}
     mad.wide.u32 %rd4, %r2, 4, %rd1;
     st.global.f32 [%rd4], %f3;
-
+{epilogue}
 DONE:
     ret;
 }}
@@ -643,8 +724,22 @@ pub(crate) fn unary_cuda(x: &Rc<Tensor>, op: Op) -> Result<Rc<Tensor>> {
     let len = x.len();
     let device = in_buf.device();
     let out_buf = alloc_f32(&device, len)?;
+    // The fused watch variant counts non-finite values in its own write
+    // loop — no scan kernel behind it at all (ADR 0018 slice 5 phase 2).
+    // The slot is allocated before the launch because the kernel needs its
+    // address as an argument.
+    let fused = crate::watch::enabled() && len > 0;
+    let slot_ptr = if fused {
+        Some(crate::cuda_scan::begin_fused(&device, len, op.name())?)
+    } else {
+        None
+    };
     if len > 0 {
-        let key = unary_op_key(&op);
+        let key = if fused {
+            format!("{}_w", unary_op_key(&op))
+        } else {
+            unary_op_key(&op).to_string()
+        };
         let name = format!("un_{key}");
         let device_key = device.ordinal() as u64;
         let cache_key = (device_key, key.clone(), 0);
@@ -654,11 +749,13 @@ pub(crate) fn unary_cuda(x: &Rc<Tensor>, op: Op) -> Result<Rc<Tensor>> {
             None => {
                 let core = unary_core(&op)
                     .expect("unary_core covers every dispatched op - dispatch bug otherwise");
-                let module = Rc::new(device.load_ptx(&unary_ptx(&name, &core)).map_err(|e| {
-                    crate::TensorError(format!(
-                        "generated PTX for {name} was rejected - engine bug: {e}"
-                    ))
-                })?);
+                let module = Rc::new(device.load_ptx(&unary_ptx(&name, &core, fused)).map_err(
+                    |e| {
+                        crate::TensorError(format!(
+                            "generated PTX for {name} was rejected - engine bug: {e}"
+                        ))
+                    },
+                )?);
                 MODULES.with(|m| m.borrow_mut().insert(cache_key, module.clone()));
                 module
             }
@@ -666,19 +763,24 @@ pub(crate) fn unary_cuda(x: &Rc<Tensor>, op: Op) -> Result<Rc<Tensor>> {
         let kernel = module
             .kernel(&name)
             .map_err(|e| crate::TensorError(format!("kernel {name} missing - engine bug: {e}")))?;
+        let mut args = vec![
+            KernelArg::U64(out_buf.device_ptr()),
+            KernelArg::U64(in_buf.device_ptr()),
+            KernelArg::U32(len as u32),
+        ];
+        if let Some(slot) = slot_ptr {
+            args.push(KernelArg::U64(slot));
+        }
         kernel
-            .launch(
-                (len as u32).div_ceil(128),
-                128,
-                &[
-                    KernelArg::U64(out_buf.device_ptr()),
-                    KernelArg::U64(in_buf.device_ptr()),
-                    KernelArg::U32(len as u32),
-                ],
-            )
+            .launch((len as u32).div_ceil(128), 128, &args)
             .map_err(|e| crate::TensorError(format!("CUDA unary launch failed - {e}")))?;
     }
-    produced_cuda(op, vec![x.clone()], x.axes.clone(), out_buf)
+    let scan = if fused {
+        crate::CudaScan::Fused
+    } else {
+        crate::CudaScan::Scan
+    };
+    produced_cuda(op, vec![x.clone()], x.axes.clone(), out_buf, scan)
 }
 
 /// Softmax over one axis - one thread per fiber, the CPU's exact three-pass
@@ -836,6 +938,7 @@ pub(crate) fn softmax_cuda(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
         vec![x.clone()],
         x.axes.clone(),
         out_buf,
+        crate::CudaScan::Scan,
     )
 }
 
@@ -1042,6 +1145,7 @@ pub(crate) fn narrow_cuda(
         vec![x.clone()],
         out_axes,
         out_buf,
+        crate::CudaScan::Scan,
     )
 }
 
@@ -1195,6 +1299,7 @@ pub(crate) fn gather_cuda(x: &Rc<Tensor>, indices: &Rc<Tensor>, pos: usize) -> R
         vec![x.clone(), indices.clone()],
         axes,
         out_buf,
+        crate::CudaScan::Scan,
     )
 }
 
@@ -1323,6 +1428,7 @@ pub(crate) fn argmax_cuda(x: &Rc<Tensor>, pos: usize) -> Result<Rc<Tensor>> {
         vec![x.clone()],
         axes,
         out_buf,
+        crate::CudaScan::Scan,
     )
 }
 
@@ -1664,6 +1770,7 @@ pub(crate) fn concat_cuda(
         vec![x.clone(), y.clone()],
         out_axes,
         out_buf,
+        crate::CudaScan::Scan,
     )
 }
 
@@ -1818,6 +1925,13 @@ pub(crate) fn unary_backward_cuda(
                 ],
             )
             .map_err(|e| crate::TensorError(format!("CUDA backward launch failed — {e}")))?;
+    }
+    // Watch scans backward arithmetic exactly like forward arithmetic — the
+    // raw construction here bypasses produced_cuda, so the scan is explicit:
+    // the report names the forward operation whose rule produced the values,
+    // on CPU and GPU alike (ADR 0018 slice 4).
+    if crate::watch::enabled() {
+        crate::cuda_scan::record(&out_buf, len, op.name())?;
     }
     // Backward intermediates carry no node — the tape does not differentiate
     // itself. The buffer moves into the tensor; raw construction, exactly
@@ -1979,6 +2093,9 @@ pub(crate) fn softmax_backward_cuda(
                 crate::TensorError(format!("CUDA softmax-backward launch failed — {e}"))
             })?;
     }
+    if crate::watch::enabled() {
+        crate::cuda_scan::record(&out_buf, y.len(), "softmax")?;
+    }
     Ok(Tensor::raw_cuda(y.axes.clone(), out_buf))
 }
 
@@ -2040,6 +2157,9 @@ pub(crate) fn cross_entropy_backward_cuda(
                 ],
             )
             .map_err(|e| crate::TensorError(format!("CUDA ce-backward launch failed — {e}")))?;
+    }
+    if crate::watch::enabled() {
+        crate::cuda_scan::record(&out_buf, logits.len(), "crossEntropy")?;
     }
     Ok(Tensor::raw_cuda(logits.axes.clone(), out_buf))
 }
@@ -2270,6 +2390,9 @@ pub(crate) fn gather_backward_cuda(
                 ],
             )
             .map_err(|e| crate::TensorError(format!("CUDA scatter launch failed — {e}")))?;
+    }
+    if crate::watch::enabled() {
+        crate::cuda_scan::record(&out_buf, input.len(), "gather")?;
     }
     Ok(Tensor::raw_cuda(input.axes.clone(), out_buf))
 }
@@ -2706,5 +2829,11 @@ pub(crate) fn reduce_cuda(
             .map_err(|e| crate::TensorError(format!("CUDA reduction launch failed — {e}")))?;
     }
 
-    produced_cuda(op, vec![x.clone()], out_axes, out_buf)
+    produced_cuda(
+        op,
+        vec![x.clone()],
+        out_axes,
+        out_buf,
+        crate::CudaScan::Scan,
+    )
 }

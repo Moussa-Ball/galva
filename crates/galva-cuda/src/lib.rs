@@ -492,6 +492,68 @@ impl CudaBuffer {
         }
     }
 
+    /// Copy a byte range of the allocation back to host memory — the watch
+    /// scan drains only the slots a step actually used, never the whole arena.
+    pub fn copy_range_to_host(&self, offset: usize, len: usize) -> Result<Vec<u8>> {
+        if offset + len > self.bytes {
+            return Err(CudaError {
+                message: format!(
+                    "copy_range_to_host of [{offset}, {}) in a {}-byte allocation — out of range",
+                    offset + len,
+                    self.bytes
+                ),
+                what: "cuMemcpyDtoH",
+                code: None,
+            });
+        }
+        let fns = ffi::driver()?;
+        let mut out = vec![0u8; len];
+        if len == 0 {
+            return Ok(out);
+        }
+        // SAFETY: dst valid for len, src owned for len, range checked above.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuMemcpyDtoH_v2)(
+                    out.as_mut_ptr() as *mut c_void,
+                    self.ptr + offset as u64,
+                    len,
+                ),
+                "cuMemcpyDtoH",
+            )?;
+        }
+        Ok(out)
+    }
+
+    /// Fill a byte range with one repeated 32-bit word — the scan arena
+    /// re-zeroes only its used region after a drain.
+    pub fn fill_range_u32(&self, offset: usize, len: usize, word: u32) -> Result<()> {
+        if offset + len > self.bytes || !len.is_multiple_of(4) || !offset.is_multiple_of(4) {
+            return Err(CudaError {
+                message: format!(
+                    "fill_range_u32 of [{offset}, {}) in a {}-byte allocation — out of range or unaligned",
+                    offset + len,
+                    self.bytes
+                ),
+                what: "cuMemsetD32",
+                code: None,
+            });
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let fns = ffi::driver()?;
+        // SAFETY: range checked above, element count is len / 4 exactly.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuMemsetD32_v2)(self.ptr + offset as u64, word, len / 4),
+                "cuMemsetD32",
+            )
+        }
+    }
+
     /// Copy the whole allocation back to host memory.
     pub fn copy_to_host(&self) -> Result<Vec<u8>> {
         let fns = ffi::driver()?;

@@ -182,6 +182,83 @@ layer context, steps and the CLI-facing reports. The dependency direction
 stays downward; the layout line in AGENTS.md becomes true in the same change
 that creates the crate.
 
+### 9. GPU detection is device-side, asynchronous, and exactly attributed
+
+The transitional host-copy scan (slice 2) paid one synchronization plus one
+PCIe crossing per operation — measured at +163% on CUDA, the cost of
+serializing a pipeline that exists to be asynchronous. Slice 5 replaces it
+with the design the SPEC words name, in two measured phases:
+
+**Phase 1 — the scan moves to the device, the sync moves to the step.**
+Every produced tensor is scanned by a small standalone reduction kernel,
+launched on the same stream right after its producer: grid-stride,
+per-thread counters in registers, one atomic per thread at the end — never
+per element, so a fully-NaN tensor costs no serialization. The counters
+(three u32: NaN, +inf, -inf) land in a slot in a device-side arena, one slot
+per operation in program order. No copy, no sync, no host involvement per
+operation — the pipeline never drains for watching. Detection happens at
+natural synchronization points, where the engine syncs anyway or amortized
+rarely enough not to matter: the end of each backward pass, any tensor copy
+to host, the end of the program, and arena wraparound. The drain is one copy
+of the used arena region plus one scan of the slots in program order — one
+sync per step at most, never one per operation.
+
+The semantics are unchanged and exact: execution order equals launch order
+on the single stream, so the earliest non-zero slot in program order is the
+operation that created the first non-finite value — the same report, the
+same line, the same cause attribution. What changes is only *when* the run
+stops: at the end of the step containing the fault rather than in the middle
+of it. The ADR honest-words apply: detection is deferred in time, never in
+identity. Data-movement ops keep their exemption — they cannot create
+non-finite values.
+
+**Phase 2 — fusion into the generated kernels, where measurement justifies.**
+The elementwise PTX kernels (unary, binary) are generated in Rust and already
+monomorphized per op; generating a watch variant that tests each written
+value in registers — a handful of ALU instructions on a memory-bound kernel —
+and atomically counting per-slot is the literal reading of the SPEC's "fused
+into existing kernels". Whether it beats phase 1's extra kernel launch is a
+measurement, not a guess: both are built, the bench decides, the loser is
+deleted. cuBLAS contractions cannot be fused — their outputs keep the
+standalone scan kernel, which the contraction-heavy workloads amortize.
+
+`--debug off` launches no scan kernels, allocates no arena, records nothing:
+off costs nothing on GPU exactly as on CPU.
+
+**What the measurement said, and what it drove (landed).** Phase 1 alone
+(scan kernels behind every producer) measured CUDA +36% — inside no budget.
+Profiling by elimination then found what the scan kernels were hiding: the
+gradient-norm computation of slice 4 copied every named gradient across the
+bus each step — dozens of transfers, about 90% of watch's CUDA cost, exposed
+once the scan no longer dominated. The consolidation landed in three parts,
+each measured by `benches/watch-cost.sh` on the hardware of record:
+
+1. the finite-check fused into the generated elementwise kernels (unary,
+   binary) — three predicates per written value, predicated atomics that
+   never execute on the happy path — with the scan kernel kept behind cuBLAS
+   contractions, softmax, reductions and the backward kernels, which the
+   coverage tests proved necessary: the backward CUDA paths constructed
+   tensors raw and the scan saw nothing at all;
+2. gradient norms reduced where the gradients live — one batched kernel per
+   step (a device-side table of pointers, one launch, one copy back)
+   replacing dozens of per-gradient host copies, with the f64-atomic
+   reordering noise (~1e-16) documented against the sentinel's 100× decision
+   ratio;
+3. the scan drain wired to the step's natural synchronization points —
+   backward end, any tensor copy to host, program end — so the pipeline
+   synchronizes once per step at most.
+
+Measured result, same bench, same machine: **CUDA +9,5%** (1,15 s vs 1,05 s)
+against the +163% of the transitional scan, **CPU +22%** (2,51 s vs 2,06 s).
+The CPU number is the honest residual: the counting fused into the scalar
+write loops costs arithmetic in ALU-bound loops, and the per-step norm pass
+re-reads every gradient on the host. Whether SIMD-friendly counting or
+fusing the norm into the leaf write-back closes it is the next measurement —
+the number is published here so that work is measured against it. The CUDA
+number stands near the SPEC's few-percent budget; the residual is the scan
+kernels behind cuBLAS contractions, which cannot be fused into a library
+kernel, published rather than hidden.
+
 ## Alternatives considered
 
 - **Capturing interpreter state for replay** (snapshots of environments,

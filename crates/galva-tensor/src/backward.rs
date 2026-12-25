@@ -26,6 +26,13 @@ pub fn backward(loss: &Rc<Tensor>) -> Result<()> {
     crate::watch::backward_begin();
     let outcome = backward_inner(loss);
     crate::watch::backward_end();
+    // The step's natural synchronization point: device-side scan results for
+    // every operation of the step are answered here, one copy for all —
+    // never one per operation (ADR 0018 slice 5). Detection of the forward
+    // pass's faults lands here too: still the step they belong to.
+    if outcome.is_ok() && crate::watch::enabled() {
+        crate::cuda_scan::drain()?;
+    }
     outcome
 }
 
@@ -99,10 +106,13 @@ fn backward_inner(loss: &Rc<Tensor>) -> Result<()> {
     // Gradient health (ADR 0018 slice 4): per-step norms of every tensor the
     // interpreter named — the parameters the user recognizes. Norms are
     // accumulated in f64 because squaring large gradients overflows f32 long
-    // before the norm itself is remarkable. On CUDA the gradients cross the
-    // bus for this, like the scan does — slice 5 replaces both crossings.
+    // before the norm itself is remarkable. CUDA gradients are reduced where
+    // they live — one kernel per gradient, one copy per step for all of them
+    // (slice 5); host copies of megabytes were the measured cost of watch on
+    // GPU, and they are gone.
     if crate::watch::enabled() {
         let mut named: Vec<(String, f64, usize)> = Vec::new();
+        let mut cuda_grads: Vec<(&galva_cuda::CudaBuffer, usize, String)> = Vec::new();
         for tensor in nodes.values() {
             let Some(name) = crate::watch::lookup_name(tensor.id) else {
                 continue;
@@ -110,9 +120,25 @@ fn backward_inner(loss: &Rc<Tensor>) -> Result<()> {
             let Some(grad) = adjoints.get(&tensor.id) else {
                 continue;
             };
-            let data = grad.host_copy()?;
-            let sq: f64 = data.iter().map(|&v| (v as f64) * (v as f64)).sum();
-            named.push((name, sq, data.len()));
+            match &grad.storage {
+                crate::Storage::Cpu(data) => {
+                    let sq: f64 = data.iter().map(|&v| (v as f64) * (v as f64)).sum();
+                    named.push((name, sq, data.len()));
+                }
+                crate::Storage::Cuda(buf) => {
+                    cuda_grads.push((buf, grad.len(), name));
+                }
+            }
+        }
+        if !cuda_grads.is_empty() {
+            let refs: Vec<(&galva_cuda::CudaBuffer, usize)> = cuda_grads
+                .iter()
+                .map(|(buf, len, _)| (*buf, *len))
+                .collect();
+            let sqs = crate::cuda_norm::squared_norms(&refs)?;
+            for ((_, len, name), sq) in cuda_grads.into_iter().zip(sqs) {
+                named.push((name, sq, len));
+            }
         }
         crate::watch::check_gradient_norms(&named);
     }
