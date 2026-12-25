@@ -406,11 +406,20 @@ impl Interpreter {
                     ));
                 }
                 let batches = lead.size / n;
-                // The batching is metadata-only: row b sits at b*n*inner in
-                // both layouts, so the data does not move — wherever it lives.
+                let kept = batches * n;
+                // The tail drop is a real data movement when there is one —
+                // narrow first, on whatever device the data lives. After it,
+                // the batching itself is metadata-only: row b sits at
+                // b*n*inner in both layouts.
+                let trimmed = if kept == lead.size {
+                    tensor.clone()
+                } else {
+                    galva_tensor::ops::narrow(tensor, &lead.name, 0, kept)
+                        .map_err(|e| RuntimeError::new(span, e.0))?
+                };
                 let mut axes = vec![Axis::new("batch", batches), Axis::new(lead.name.clone(), n)];
                 axes.extend(tensor.axes[1..].iter().cloned());
-                let out = tensor
+                let out = trimmed
                     .relabel_leaf(axes)
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
