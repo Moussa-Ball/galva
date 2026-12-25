@@ -1,0 +1,191 @@
+# 0018 — Learning debugger architecture (M7)
+
+- **Status:** accepted
+- **Date:** 2026-12-25
+
+## Context
+
+M7 builds the fourth pillar: debuggable learning. The roadmap scope is
+`galva explain`, `watch` sentinels, first-NaN localization in forward and
+backward, snapshots and `replay` — terminal views, with the exit criterion
+that injected faults (exploding gradients, NaN, dead units, router collapse)
+are each detected and reported with the layer, step and source line.
+
+Three properties the project already owns shape everything:
+
+1. **Determinism is proven, not hoped for.** Same seed, same data, same device
+   — same bits, verified byte-identical five days apart on real hardware. No
+   mainstream framework has this: CUDA training there is nondeterministic by
+   default, so a failing run cannot be faithfully re-executed. In Galva it
+   can, and that turns the hardest part of a learning debugger — reproducing
+   the failure — into a triviality.
+2. **Both engines share one tensor implementation.** Instrumentation inside
+   `galva-tensor` serves the interpreter and compiled binaries at once.
+3. **Every expression carries a span in the interpreter**, and the tape
+   already records which op produced every tensor. What is missing is the
+   connection between the two: tape nodes know the op, not the source line.
+
+One more honest fact: the interpreter buffers `print` output until the
+program ends — and loses it entirely when the program errors. The prints
+before a crash never appear. A debugger cannot work on top of that, and the
+behavior is wrong on its own terms.
+
+Product decisions taken with Moussa on 2026-12-25: terminal only, no local
+web views in this milestone (the roadmap line is updated in the same change);
+the debugger targets the interpreter — compiled binaries are documented
+honestly as not instrumented in M7; `explain` is first the structural anatomy
+of a model; replay is deterministic re-execution.
+
+## Decision
+
+### 1. Provenance: the tape learns where it comes from
+
+In watch mode, every tape node records the source site of the expression
+whose evaluation produced it: file, line, column. The mechanism is a
+thread-local current-site slot in `galva-tensor`, set by the interpreter
+around each tensor-op dispatch and read when a node is created. Nested
+internal operations (canonicalization inside a contraction, for instance)
+inherit the dispatch-level site, which is the user's mental model: the op
+they wrote. Recording costs one branch and two words per node when watch is
+on, nothing when off.
+
+Training steps are counted by `backward()` calls — the one boundary every
+training loop shares, whether written by hand or produced by `train`. Layer
+context is a thread-local stack in the interpreter: entering a layer's `run`
+pushes the layer's name, so a report can say which layer was executing.
+
+### 2. Detection: non-finite values are found where they are born
+
+In watch mode, the engine scans every produced tensor for NaN and ±Inf and
+reports the first non-finite value with everything the provenance knows:
+forward or backward, step count, the operation, the source site, the layer
+being run, and the kind of failure (overflow producing Inf, NaN arithmetic,
+0/0, log of a non-positive, and so on when the op implies it). The first
+non-finite is reported, never a cascade: one root cause in plain words
+instead of a thousand downstream NaNs.
+
+The scan is also a statistics pass — min, max, zero fraction — collected in
+the same memory sweep at negligible marginal cost. Those per-op statistics
+are what the higher sentinels (dead units, router collapse) and the replay
+instrumentation are built from.
+
+The cost budget is the SPEC's: a few percent, measured — never asserted. The
+first implementation is a scan after each op on CPU; if measurement breaks
+the budget, detection moves inside the kernel loops (the data is already in
+registers — the fusion the SPEC anticipates), and the ADR record says what
+was measured. On GPU the same logic applies with a device-side reduction;
+the measurement decides the shape, the honesty rule does not move.
+
+### 3. `watch` is the default for training, as the SPEC says
+
+`galva run` executes with watch on. `--debug off` (or `GALVA_DEBUG=off`)
+disables instrumentation entirely — no recording, no scans, no cost, the
+SPEC's `off` level verbatim. Programs that never call `backward` (no
+training) still get forward detection: a NaN in ordinary arithmetic is never
+a training-only concern. When measurement of the scan cost is in, the
+default is revisited if and only if the measured cost breaks the budget —
+and SPEC is updated in the same change, whichever way it goes.
+
+### 4. Reports are sentences, in the terminal, and the program stops
+
+A firing sentinel prints to stderr in the diagnostics style — what fired,
+the step, the operation, the source site rendered with the code frame, what
+the values looked like — and the run stops there. Continuing past the first
+NaN produces only noise; the user who genuinely wants to continue gets the
+flag (`--keep-going` is not built until someone needs it — no speculative
+surface). Terminal only: no web view exists in this milestone, by Moussa's
+decision.
+
+### 5. `replay` is deterministic re-execution
+
+When a sentinel fires, the report ends with the exact command:
+
+```
+replay this step: galva debug examples/tiny-gpt.gva
+```
+
+`galva debug` re-runs the program with full instrumentation. Because
+execution is deterministic, the same fault fires at the same step in the
+same operation — there is nothing to capture. At the failing step the
+instrumented pass dumps the anatomy of the fault: the producing operation,
+its inputs' statistics from the scan pass, the step, the layer, the source
+frame. SPEC's "rewind to the last snapshot" language describes the target
+optimization — periodic snapshots let the replay start mid-run instead of
+from zero — but snapshots change cost, never semantics, so they are future
+work documented as such, not a behavior difference.
+
+### 6. `galva explain` is the anatomy of a model
+
+`galva explain file.gva` interprets the program in explain mode: layer and
+model construction is recorded, `train` becomes a no-op (data loading runs —
+construction must see real shapes), and at the end the anatomy prints: the
+layer tree with member names, shapes and per-member parameter counts, totals,
+in construction order. That is the structural reading of SPEC §17 — what a
+newcomer needs first: how many parameters, where, shaped how. The
+step-by-step execution trace the SPEC sentence can also read as is a later
+slice, honestly sequenced: it requires a traced forward pass, which is its
+own design.
+
+### 7. The higher sentinels are documented heuristics, not magic
+
+- **Exploding gradients**: after each backward, per-leaf gradient norms are
+  computed (leaves are few — the cost is small). A sentinel fires when a
+  leaf's norm exceeds both an absolute floor and a large multiple of its own
+  running median — spikes, not mere largeness, because a healthy large norm
+  is not a fault.
+- **Dead units**: from the scan statistics, a `relu` output that is exactly
+  all-zero step after step means the unit cannot fire again — the gradient
+  there is zero forever. The sentinel fires after a documented number of
+  consecutive all-zero steps.
+- **Router collapse**: in a mixture-of-experts written in Galva, routing is a
+  softmax whose output concentrates. The sentinel fires when the maximum
+  routing weight saturates near 1 for a documented consecutive-step count.
+  The fault-injection suite carries a small router model written in plain
+  Galva for exactly this.
+
+Each heuristic is written down next to its sentinel with its threshold, and
+each threshold is in the report when it fires. No silent numerology.
+
+### 8. Crate layout
+
+`galva-debug` — new crate, depending on `galva-tensor` only: the scan funnels,
+statistics, sentinel state machines and report rendering. `galva-tensor`
+itself gains only the minimal hooks (the current-site slot, the watch flag,
+the production funnel calling into the scan when watch is on), because the
+operations live there and cannot depend upward. `galva-eval` wires sites,
+layer context, steps and the CLI-facing reports. The dependency direction
+stays downward; the layout line in AGENTS.md becomes true in the same change
+that creates the crate.
+
+## Alternatives considered
+
+- **Capturing interpreter state for replay** (snapshots of environments,
+  closures, tensors): the honest implementation is a deep serialization of
+  the entire object graph — weeks of machinery for what determinism gives
+  free. Rejected; re-execution is identical bits by proof, not by hope.
+- **Opt-in watch** instead of default-on: safer for performance, and wrong
+  for the product. The sentinel that is off when you need it saves nothing.
+  The SPEC says default, the cost budget is measured, and the measurement —
+  not the fear — decides.
+- **Detection in the CLI or eval layer** rather than the engine: misses
+  everything the engine produces internally (canonicalization intermediates,
+  backward temporaries) and serves only one engine. Rejected — detection
+  lives where tensors are born.
+- **Autopsy-only debugging** (scan the loss each step, bisect after failure):
+  cheaper per step and far slower per answer — bisecting a 2000-step run is
+  ten runs of guessing. The per-op scan is the direct answer to the direct
+  question. Rejected as the primary mechanism.
+
+## Consequences
+
+- SPEC §17 is rewritten in the same change: the debugger levels verbatim, the
+  report semantics, `galva debug` as the replay runner, `galva explain` as
+  the anatomy, terminal-only.
+- ROADMAP M7 gains its slice plan; the "local web views" words leave the
+  scope line with the decision recorded — Moussa, 2026-12-25.
+- The interpreter's output streams live: `print` writes immediately, and a
+  program that errors no longer swallows everything it printed before the
+  error. Golden tests compare streams, so their content is unchanged — the
+  change is when and whether output appears, not what it says.
+- Compiled binaries are not instrumented in M7; the docs say so plainly.
+  The engine-level hooks serve them structurally when the time comes.

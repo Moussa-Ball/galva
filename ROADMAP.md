@@ -12,7 +12,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M4 | Standard library for networks and training | done |
 | M5 | Native CPU compiler (LLVM), `galva build` | done — M4 programs run natively byte-exact, benchmarks in `benches/`; composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers, `concat`/`rope` and the int/float conversions compile byte-exact, deep native errors carry source locations; the fusion campaign is measured to completion (ADR 0016): the compiler-level tensor IR is sequenced to M6, where fusion into GPU kernels is the dominant lever |
 | M6 | CUDA backend | done — tiny-gpt trains on the GTX 1650, per-op parity proven within documented tolerances, within-device determinism byte-exact, CUDA 2x faster than CPU on the standing workload (3x at dim-128 scale and widening); the fused Adam primitive measured -21% wall on device; CUDA Graphs and IR-fusion sequenced openly to M11 |
-| M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
+| M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | in progress |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
 | M9 | Brain-inspired computation: neurons, networks, units in simulation | planned |
 | M10 | Modalities and deployment: vision, audio, RL/agents, WASM/WebGPU, `serve` | planned |
@@ -499,7 +499,25 @@ dim-128 scale.
 ## M7 — Learning debugger
 
 - `galva explain`, `watch` sentinels, first-NaN localisation in forward and backward,
-  snapshots and `replay`, terminal and local web views.
+  snapshots and `replay`, terminal views. (Local web views left the scope on
+  2026-12-25 — Moussa: it is a programming language, the debugger is a terminal
+  instrument. ADR 0018.)
+
+Slices, architecture in ADR 0018:
+
+1. Live output — `print` streams immediately; a program that errors no longer
+   swallows everything it printed. Debugger prerequisite and a fix on its own.
+2. Provenance — tape nodes record source sites in watch mode; steps count by
+   `backward()` calls; layer context rides the run stack.
+3. First non-finite in forward — CPU scan, fault-injection tests first, cost
+   measured against the SPEC budget and published either way.
+4. Backward localization and gradient norms — exploding-gradient sentinel.
+5. GPU detection — device-side, fused, measured.
+6. `galva explain` — the anatomy: layer tree, shapes, parameter counts.
+7. Dead-unit and router-collapse sentinels; the injected-fault suite is the
+   exit criterion and is written first, not last.
+8. `galva debug` — deterministic replay: the failing step re-executed and
+   dumped, byte-identical by determinism, not by capture.
 
 **Exit:** injected faults (exploding gradients, NaN, dead units, router collapse) are each
 detected and reported with the layer, step and source line.

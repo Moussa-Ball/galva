@@ -18,7 +18,7 @@ Galva is built in twelve milestones, each with a verifiable finish line. This pa
 | M4 | Standard library: layers, attention, optimizers, `train` | Available |
 | M5 | Native CPU compiler | **Available** |
 | M6 | CUDA backend | **Available** |
-| M7 | Learning debugger | Planned |
+| M7 | Learning debugger | In progress |
 | M8 | Editor tooling | Planned |
 | M9 | Brain-inspired computation | Planned |
 | M10 | Modalities and deployment | Planned |

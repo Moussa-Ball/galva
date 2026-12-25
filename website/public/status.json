@@ -41,7 +41,8 @@
   },
   "M7": {
    "title": "Learning debugger",
-   "state": "planned"
+   "state": "in-progress",
+   "note": "ADR 0018 written: terminal instrument, interpreter-first, watch on by default during training, replay as deterministic re-execution. No web views — Moussa's call: a programming language's debugger is a terminal instrument."
   },
   "M8": {
    "title": "Editor tooling",

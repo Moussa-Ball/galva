@@ -649,8 +649,8 @@ they came from (`why`), and a likely `fix`. Each code has a documentation page.
 | `galva build file.gva` | native executable (CPU code + embedded GPU kernels + memory plan) |
 | `galva build --lib` | shared library with a C ABI |
 | `galva build --target wasm-webgpu` | browser build |
-| `galva explain file.gva` | readable step-by-step view of a model with shapes and sizes |
-| `galva debug` | learning debugger (watch, NaN trace, replay) |
+| `galva explain file.gva` | the anatomy of a model: layer tree, member shapes, parameter counts |
+| `galva debug file.gva` | re-run with full instrumentation — the replay runner |
 | `galva test`, `galva fmt` | tests and formatter |
 
 A built model executable exposes `generate`, `serve`, `train` and `inspect` subcommands.
@@ -659,9 +659,37 @@ A built model executable exposes `generate`, `serve`, `train` and `inspect` subc
 
 | Level | Behaviour | Cost goal |
 |---|---|---|
-| `off` | debug code not generated | none |
-| `watch` (default for training) | NaN/Inf flags and norms fused into existing kernels | a few percent, to be measured |
-| `replay` | when a watch fires, rewind to the last snapshot and replay that step fully instrumented | paid only on failure |
+| `off` | debug code not generated — `--debug off` or `GALVA_DEBUG=off` | none |
+| `watch` (default for training) | NaN/Inf detection and statistics fused into production, gradient norms per step | a few percent, to be measured |
+| `replay` | when a watch fires, re-execute deterministically and replay that step fully instrumented | paid only on failure |
+
+The debugger is a terminal instrument — values, sentences and source frames, never a
+service to run. Its semantics (ADR 0018):
+
+- **watch is the default for training.** Every tensor the engine produces is scanned for
+  NaN and ±Inf. The first non-finite value stops the run with a report that names the
+  step (counted by `backward()` calls), forward or backward, the operation, the layer
+  being run, and the source line — rendered with the code frame, like every diagnostic.
+  One root cause in plain words, never a cascade of downstream NaNs. The scan also
+  collects per-op statistics (min, max, zero fraction) in the same memory pass.
+- **Gradient health** is watched per step: after each backward, per-leaf gradient norms.
+  A norm that spikes — beyond both an absolute floor and a large multiple of its own
+  running median — is reported with its numbers. A healthy large norm is not a fault;
+  a spike is.
+- **Dead units and router collapse** are statistical sentinels over the scan's own
+  numbers: a `relu` output that is all-zero for many consecutive steps cannot fire
+  again; a routing softmax whose maximum weight saturates near 1 for many consecutive
+  steps has collapsed. Each threshold is documented next to its sentinel and printed
+  when it fires.
+- **replay is re-execution, not capture.** Execution is deterministic — same seed, same
+  data, same device, same bits — so `galva debug` simply runs the program again with
+  full instrumentation: the fault fires again at the same step, and the instrumented
+  pass dumps the producing operation and its inputs' statistics. Snapshots (restarting
+  mid-run instead of from zero) are a cost optimization of identical semantics —
+  future work, documented as such.
+- `galva explain` interprets the program in explain mode: construction of layers and
+  models is recorded, `train` is a no-op, and the anatomy prints at the end — the layer
+  tree, member shapes, per-member and total parameter counts.
 
 ## 18. Open questions
 
