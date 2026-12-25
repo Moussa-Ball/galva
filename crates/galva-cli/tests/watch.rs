@@ -121,6 +121,39 @@ fn the_second_step_is_counted() {
 }
 
 #[test]
+fn exploding_gradients_are_reported_with_the_name_and_the_numbers() {
+    // lr high enough to diverge — w alternates sign and triples every step,
+    // so gradients explode while every value stays finite: exactly the
+    // failure the scan cannot see and the norm sentinel exists for.
+    let source = "w = tensor([10.0], axes: [dim: 1])\nfor step in 0..30 {\n  loss = sum(w * w, over: [dim])\n  loss.backward()\n  w = w.descend(2.0)\n}\nprint(\"done\")\n";
+    let (stdout, stderr, ok) = run_fault("explode", source, &[]);
+    assert!(ok, "a spike is a warning, the run continues: {stderr}");
+    assert!(stdout.contains("done"), "the run completes");
+    for expected in ["watch: exploding gradient", "`w`", "its running median"] {
+        assert!(
+            stderr.contains(expected),
+            "missing `{expected}` in:\n{stderr}"
+        );
+    }
+    // And it fires once — the repetition is noise, not information.
+    let count = stderr.matches("exploding gradient").count();
+    assert_eq!(count, 1, "reported once, not every step:\n{stderr}");
+}
+
+#[test]
+fn healthy_training_does_not_cry_wolf() {
+    // A healthy small training loop — gradients shrink as loss falls, nothing
+    // anywhere near the spike thresholds. The sentinel stays silent.
+    let source = "w = tensor([1.0], axes: [dim: 1])\nfor step in 0..20 {\n  loss = sum(w * w, over: [dim])\n  loss.backward()\n  w = w.descend(0.1)\n}\nprint(\"done\")\n";
+    let (_stdout, stderr, ok) = run_fault("healthy", source, &[]);
+    assert!(ok);
+    assert!(
+        !stderr.contains("exploding gradient"),
+        "no false positive on healthy training:\n{stderr}"
+    );
+}
+
+#[test]
 fn unknown_debug_level_is_a_cli_error_in_plain_words() {
     let (_stdout, stderr, ok) = run_fault("bad-level", EXP_OVERFLOW, &["--debug", "verbose"]);
     assert!(!ok);

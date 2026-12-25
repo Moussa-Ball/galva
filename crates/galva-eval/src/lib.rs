@@ -215,6 +215,7 @@ fn lookup(env: &Env, name: &str) -> Option<Value> {
 fn assign(env: &Env, name: &str, value: Value) {
     // Write to the nearest existing binding; otherwise declare in the current scope.
     if env.borrow().vars.contains_key(name) {
+        watch_name(name, &value);
         env.borrow_mut().vars.insert(name.to_string(), value);
         return;
     }
@@ -225,11 +226,23 @@ fn assign(env: &Env, name: &str, value: Value) {
         assign(&parent, name, value);
         return;
     }
+    watch_name(name, &value);
     env.borrow_mut().vars.insert(name.to_string(), value);
 }
 
 fn declare(env: &Env, name: &str, value: Value) {
+    watch_name(name, &value);
     env.borrow_mut().vars.insert(name.to_string(), value);
+}
+
+/// Tensors learn the name they are bound to (ADR 0018 slice 4): gradient
+/// health is reported against `w` and `tokEmbed`, the names the user wrote —
+/// never against engine internals. One thread-local insertion per binding,
+/// gated inside the watch module when the debugger is off.
+fn watch_name(name: &str, value: &Value) {
+    if let Value::Tensor(tensor) = value {
+        galva_tensor::watch::name_tensor(tensor.id, name);
+    }
 }
 
 // Errors and control flow

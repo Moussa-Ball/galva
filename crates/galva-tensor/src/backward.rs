@@ -96,6 +96,26 @@ fn backward_inner(loss: &Rc<Tensor>) -> Result<()> {
             *tensor.grad.borrow_mut() = Some(Box::new((**grad).clone_leaf()));
         }
     }
+    // Gradient health (ADR 0018 slice 4): per-step norms of every tensor the
+    // interpreter named — the parameters the user recognizes. Norms are
+    // accumulated in f64 because squaring large gradients overflows f32 long
+    // before the norm itself is remarkable. On CUDA the gradients cross the
+    // bus for this, like the scan does — slice 5 replaces both crossings.
+    if crate::watch::enabled() {
+        let mut named: Vec<(String, f64, usize)> = Vec::new();
+        for tensor in nodes.values() {
+            let Some(name) = crate::watch::lookup_name(tensor.id) else {
+                continue;
+            };
+            let Some(grad) = adjoints.get(&tensor.id) else {
+                continue;
+            };
+            let data = grad.host_copy()?;
+            let sq: f64 = data.iter().map(|&v| (v as f64) * (v as f64)).sum();
+            named.push((name, sq, data.len()));
+        }
+        crate::watch::check_gradient_norms(&named);
+    }
     Ok(())
 }
 

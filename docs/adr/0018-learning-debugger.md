@@ -92,6 +92,15 @@ is the transitional host-copy scan exactly as this ADR sequence predicted:
 slice 5 replaces it with a device-side reduction fused into the kernels,
 which is also what makes the SPEC's few-percent budget reachable on GPU.
 
+Slice 4 (gradient health) added its own cost, measured in the same bench:
+CPU watch now totals **+24%** over off. The cause is visible in the open:
+norms are computed for every named tensor in the graph, and names stick to
+large activation temporaries as much as to parameters. Fusing the norm
+accumulation into the gradient write-back (which already copies the data on
+CPU) and restricting the check to true parameters is slice-5 consolidation
+work — the number is published here so the consolidation can be measured
+against it.
+
 ### 3. `watch` is the default for training, as the SPEC says
 
 `galva run` executes with watch on. `--debug off` (or `GALVA_DEBUG=off`)

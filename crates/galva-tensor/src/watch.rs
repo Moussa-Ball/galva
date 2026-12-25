@@ -181,6 +181,105 @@ pub fn backward_end() {
         STEP.with(|s| s.set(s.get() + 1));
     }
 }
+// The interpreter names tensors as it binds them (ADR 0018 slice 4):
+// gradient health is reported against the names the user wrote, never
+// against engine internals. Keyed by tensor id; entries for dead ids are
+// harmless because a backward pass only looks up ids in its own graph —
+// growth is bounded by a simple reset far beyond real debugging runs.
+thread_local! {
+    static NAMES: RefCell<std::collections::HashMap<u64, String>> =
+        RefCell::new(std::collections::HashMap::new());
+    /// Per-name norm history — a small ring, enough for a running median.
+    static NORM_HISTORY: RefCell<std::collections::HashMap<String, Vec<f64>>> =
+        RefCell::new(std::collections::HashMap::new());
+    /// A name reports its spike once per run — the first time is the
+    /// diagnosis, the repetitions are noise.
+    static REPORTED: RefCell<std::collections::HashMap<String, u64>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Register the name a tensor was just bound to. Called from the
+/// interpreter's assign/declare funnels; a no-op when watch is off.
+pub fn name_tensor(id: u64, name: &str) {
+    if !enabled() {
+        return;
+    }
+    NAMES.with(|n| {
+        let mut n = n.borrow_mut();
+        // Bounded memory: past one hundred thousand names the registry
+        // resets — far beyond a debugging run, and re-populated naturally
+        // as the program keeps assigning.
+        if n.len() > 100_000 {
+            n.clear();
+        }
+        n.insert(id, name.to_string());
+    });
+}
+
+/// The gradient-health check at the end of a backward pass (slice 4).
+/// `leaves` is (tensor id, squared norm, element count) for every graph
+/// tensor that carries a gradient this step — the norms arrive pre-squared
+/// because the engine measured them where the data lives.
+///
+/// The sentinel fires when a norm is beyond BOTH an absolute floor and a
+/// large multiple of its own running median — a healthy large norm is not
+/// a fault, a spike is. The thresholds are here in the open, not hidden in
+/// the report: floor 1e4, ratio 100, after 4 steps of baseline. It prints
+/// and the run continues: a spike is statistical evidence, not certainty —
+/// unlike a NaN, which is certain.
+pub fn check_gradient_norms(named: &[(String, f64, usize)]) {
+    if !enabled() {
+        return;
+    }
+    const FLOOR: f64 = 1e4;
+    const RATIO: f64 = 100.0;
+    const WARMUP: usize = 4;
+    let step = step();
+    for (name, sq_norm, count) in named {
+        let norm = sq_norm.sqrt();
+        let verdict = NORM_HISTORY.with(|h| {
+            let mut h = h.borrow_mut();
+            let history = h.entry(name.clone()).or_default();
+            let verdict = if history.len() >= WARMUP && norm > FLOOR {
+                let mut sorted = history.clone();
+                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let median = sorted[sorted.len() / 2];
+                if median > 0.0 && norm > RATIO * median {
+                    Some((median, norm / median))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            history.push(norm);
+            if history.len() > 16 {
+                history.remove(0);
+            }
+            verdict
+        });
+        if let Some((median, ratio)) = verdict {
+            let already = REPORTED.with(|r| r.borrow().contains_key(name));
+            if !already {
+                REPORTED.with(|r| {
+                    r.borrow_mut().insert(name.clone(), step);
+                });
+                eprintln!(
+                    "watch: exploding gradient — step {step}, `{name}` ({} elements): norm {norm:.3e}, {ratio:.0}× its running median {median:.3e}. The run continues — a spike is evidence, not certainty; if values go non-finite, watch stops there.",
+                    count
+                );
+            }
+        }
+    }
+}
+
+/// The name a tensor was bound to, if the interpreter registered one.
+pub fn lookup_name(id: u64) -> Option<String> {
+    if !enabled() {
+        return None;
+    }
+    NAMES.with(|n| n.borrow().get(&id).cloned())
+}
 
 pub fn in_backward_watch() -> bool {
     enabled() && IN_BACKWARD.with(|b| b.get())

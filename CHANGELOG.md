@@ -18,9 +18,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   debugger yet — the interpreter is where learning is debugged in M7.
 - The scan is fused into the arithmetic loops themselves: `--debug off` does
   not contain the counting code. Measured cost (`benches/watch-cost.sh`,
-  tiny-gpt 200 steps): CPU +15%, CUDA +163% — the CUDA number is the
+  tiny-gpt 200 steps): CPU +24%, CUDA +163% — the CUDA number is the
   transitional host-copy scan the milestone's slice 5 replaces with a
   device-side reduction; both numbers are published, not hidden.
+- Gradient health is watched per step: after each backward pass, the norm of
+  every named parameter gradient. A norm beyond both an absolute floor and
+  a large multiple of its own running median is reported once, with its
+  numbers — `watch: exploding gradient — step 9, `w`: norm 3.9e5, 243× its
+  running median` — and the run continues: a spike is evidence, not
+  certainty. Healthy training stays silent; the injected-fault suite proves
+  both directions.
 
 
 ### Fixed — readiness audit of M0–M6
