@@ -64,17 +64,33 @@ being run, and the kind of failure (overflow producing Inf, NaN arithmetic,
 non-finite is reported, never a cascade: one root cause in plain words
 instead of a thousand downstream NaNs.
 
-The scan is also a statistics pass — min, max, zero fraction — collected in
-the same memory sweep at negligible marginal cost. Those per-op statistics
-are what the higher sentinels (dead units, router collapse) and the replay
-instrumentation are built from.
+The statistics pass the original text imagined here — min, max, zero fraction
+on every tensor — was measured and abandoned for the hot path: collecting
+statistics doubled the scan's cost, and the sentinels that need them are
+later slices. The watch scan detects, nothing else; the error path rescans
+to classify, once per run, where cost is invisible. Per-op statistics return
+with the sentinels that consume them (slice 7) and the replay dump (slice 8),
+scoped to what uses them.
 
-The cost budget is the SPEC's: a few percent, measured — never asserted. The
-first implementation is a scan after each op on CPU; if measurement breaks
-the budget, detection moves inside the kernel loops (the data is already in
-registers — the fusion the SPEC anticipates), and the ADR record says what
-was measured. On GPU the same logic applies with a device-side reduction;
-the measurement decides the shape, the honesty rule does not move.
+The cost budget is the SPEC's: a few percent, measured — never asserted.
+Measurement drove the implementation through three shapes, all reproduced
+by `benches/watch-cost.sh` on the hardware of record (tiny-gpt, 200 steps):
+
+1. scan after each op, with statistics: CPU +42% — budget broken;
+2. scan after each op, detection only: CPU +23% — still broken;
+3. **detection fused into the write loops** (landed): the CPU elementwise
+   loops — `binary`, `unary`, and the backward rules — count non-finite
+   values in registers as they write, so the scan never re-reads memory.
+   A const-generic `SCAN` parameter means `--debug off` does not even
+   contain the counting code: the SPEC's `off` costs nothing, literally.
+
+Measured with the fusion in place: **CPU +15%** (2,61 s vs 2,27 s),
+**CUDA +163%** (3,08 s vs 1,17 s). The CPU number is the honest state of
+slice 3 — above the budget, published rather than hidden, attacked by the
+remaining fusion work (reductions, softmax, contractions). The CUDA number
+is the transitional host-copy scan exactly as this ADR sequence predicted:
+slice 5 replaces it with a device-side reduction fused into the kernels,
+which is also what makes the SPEC's few-percent budget reachable on GPU.
 
 ### 3. `watch` is the default for training, as the SPEC says
 

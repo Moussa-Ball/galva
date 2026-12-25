@@ -677,11 +677,21 @@ impl Interpreter {
             }
             StmtKind::Neuron(_) => Err(self.unsupported(stmt.span, "`neuron`", "milestone M9")),
             StmtKind::Agent(_) => Err(self.unsupported(stmt.span, "`agent`", "milestone M10")),
-            StmtKind::RunDef { .. } => Err(self.unsupported(stmt.span, "`run` outside a layer", "no milestone — `run` belongs inside a layer or model")),
-            StmtKind::Interface { .. } => Err(self.unsupported(stmt.span, "sense/act interfaces", "milestone M10")),
-            StmtKind::Parallel { .. } => Err(self.unsupported(stmt.span, "`parallel`", "milestone M11")),
+            StmtKind::RunDef { .. } => Err(self.unsupported(
+                stmt.span,
+                "`run` outside a layer",
+                "no milestone — `run` belongs inside a layer or model",
+            )),
+            StmtKind::Interface { .. } => {
+                Err(self.unsupported(stmt.span, "sense/act interfaces", "milestone M10"))
+            }
+            StmtKind::Parallel { .. } => {
+                Err(self.unsupported(stmt.span, "`parallel`", "milestone M11"))
+            }
             StmtKind::When { .. } => Err(self.unsupported(stmt.span, "`when`", "milestone M9")),
-            StmtKind::EachStep { .. } => Err(self.unsupported(stmt.span, "`each step`", "milestone M9")),
+            StmtKind::EachStep { .. } => {
+                Err(self.unsupported(stmt.span, "`each step`", "milestone M9"))
+            }
             StmtKind::Every { period, body, .. } => {
                 // ADR 0006: exactly `if counter % N == 0 { body }` against the
                 // nearest enclosing loop's implicit counter.
@@ -1957,7 +1967,12 @@ impl Interpreter {
         };
         let scope = new_env(Some(instance.env.clone()));
         self.bind_params(params, args, &scope, span)?;
-        match self.block(body, &scope)? {
+        // Watch carries the layer being run (ADR 0018): a non-finite report
+        // names it, in plain words, next to the step and the operation.
+        galva_tensor::watch::enter_layer(std::rc::Rc::from(instance.def.name.as_str()));
+        let outcome = self.block(body, &scope);
+        galva_tensor::watch::exit_layer();
+        match outcome? {
             Flow::Return(v) | Flow::Normal(v) => Ok(v),
             Flow::Break | Flow::Continue => Err(RuntimeError::new(
                 span,

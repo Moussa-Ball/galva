@@ -220,6 +220,7 @@ fn run(args: &[String]) -> ExitCode {
     // resolves lazily at the first tensor: the environment, then auto. Every
     // other dashed word is a CLI mistake, never a file name to guess at.
     let mut device = None;
+    let mut debug = None;
     let mut path = None;
     let mut i = 0;
     while i < args.len() {
@@ -233,9 +234,19 @@ fn run(args: &[String]) -> ExitCode {
         } else if let Some(rest) = args[i].strip_prefix("--device=") {
             device = Some(rest);
             i += 1;
+        } else if args[i] == "--debug" {
+            let Some(value) = args.get(i + 1) else {
+                eprintln!("`--debug` needs a value: off or watch");
+                return ExitCode::FAILURE;
+            };
+            debug = Some(value.as_str());
+            i += 2;
+        } else if let Some(rest) = args[i].strip_prefix("--debug=") {
+            debug = Some(rest);
+            i += 1;
         } else if args[i].starts_with('-') {
             eprintln!(
-                "unknown option `{}` — `galva run` accepts `--device auto|cpu|cuda` and one file",
+                "unknown option `{}` — `galva run` accepts `--device auto|cpu|cuda`, `--debug off|watch` and one file",
                 args[i]
             );
             return ExitCode::FAILURE;
@@ -282,6 +293,22 @@ fn run(args: &[String]) -> ExitCode {
             eprintln!("{}", out.text);
         }
         return ExitCode::FAILURE;
+    }
+    // Watch is the default for the interpreter (SPEC §17: default for
+    // training — the interpreter is where training is debugged). `--debug`
+    // wins over `GALVA_DEBUG`; `off` turns the scan off entirely. Compiled
+    // binaries carry no debugger in M7 — the docs say so.
+    let debug_level = match debug {
+        Some(level) => Some(level.to_string()),
+        None => std::env::var("GALVA_DEBUG").ok(),
+    };
+    match debug_level.as_deref() {
+        None | Some("watch") => galva_tensor::watch::enable(),
+        Some("off") => galva_tensor::watch::disable(),
+        Some(other) => {
+            eprintln!("unknown debug level `{other}` — expected off or watch");
+            return ExitCode::FAILURE;
+        }
     }
     let mut interpreter = Interpreter::new();
     if let Err(err) = interpreter.run_file(&parsed.program, std::path::Path::new(&path)) {

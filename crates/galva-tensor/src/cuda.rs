@@ -21,6 +21,22 @@ use galva_cuda::{CudaModule, KernelArg};
 
 use crate::{Axis, Op, Result, Storage, Tensor, err, produced_cuda};
 
+/// A device buffer's numbers on the host, for the watch scan — the scan runs
+/// before the tensor exists, so Tensor::host_copy cannot serve here. This is
+/// the transitional shape of ADR 0018 slice 5: correct, complete, paid in
+/// PCIe crossings until the device-side reduction replaces it.
+pub(crate) fn host_copy_buffer(buf: &galva_cuda::CudaBuffer) -> Result<Vec<f32>> {
+    let bytes = buf.copy_to_host().map_err(|e| {
+        crate::TensorError(format!("reading a tensor back from the GPU failed — {e}"))
+    })?;
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect())
+}
+
 /// The widest rank the generated kernels decompose — beyond it the op says so
 /// in words rather than truncating. Real Galva programs live at rank ≤ 4.
 const MAX_RANK: usize = 8;
@@ -374,12 +390,7 @@ pub(crate) fn binary_cuda(
             .map_err(|e| crate::TensorError(format!("CUDA elementwise launch failed - {e}")))?;
     }
 
-    Ok(produced_cuda(
-        op,
-        vec![a.clone(), b.clone()],
-        axes.to_vec(),
-        out_buf,
-    ))
+    produced_cuda(op, vec![a.clone(), b.clone()], axes.to_vec(), out_buf)
 }
 
 /// Data movement on-device — the CUDA path of `arrange`'s general case.
@@ -388,14 +399,14 @@ pub(crate) fn binary_cuda(
 /// a copy, on every device in the world.
 pub(crate) fn arrange_cuda(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
     let out_buf = arrange_cuda_buffer(tensor, axes)?;
-    Ok(produced_cuda(
+    produced_cuda(
         Op::Arrange {
             axes: axes.to_vec(),
         },
         vec![tensor.clone()],
         axes.to_vec(),
         out_buf,
-    ))
+    )
 }
 
 /// The gather machinery of `arrange_cuda` without the node — for callers like
@@ -667,7 +678,7 @@ pub(crate) fn unary_cuda(x: &Rc<Tensor>, op: Op) -> Result<Rc<Tensor>> {
             )
             .map_err(|e| crate::TensorError(format!("CUDA unary launch failed - {e}")))?;
     }
-    Ok(produced_cuda(op, vec![x.clone()], x.axes.clone(), out_buf))
+    produced_cuda(op, vec![x.clone()], x.axes.clone(), out_buf)
 }
 
 /// Softmax over one axis - one thread per fiber, the CPU's exact three-pass
@@ -818,14 +829,14 @@ pub(crate) fn softmax_cuda(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
             )
             .map_err(|e| crate::TensorError(format!("CUDA softmax launch failed — {e}")))?;
     }
-    Ok(produced_cuda(
+    produced_cuda(
         Op::Softmax {
             over: over.to_string(),
         },
         vec![x.clone()],
         x.axes.clone(),
         out_buf,
-    ))
+    )
 }
 
 /// Split one axis into several on a CUDA tensor — the purest operation in the
@@ -1022,7 +1033,7 @@ pub(crate) fn narrow_cuda(
     let mut offsets = vec![0usize; x.axes.len()];
     offsets[pos] = start;
     let out_buf = launch_copy(x, in_buf, &out_axes, &offsets)?;
-    Ok(produced_cuda(
+    produced_cuda(
         Op::Narrow {
             over: x.axes[pos].name.clone(),
             start,
@@ -1031,7 +1042,7 @@ pub(crate) fn narrow_cuda(
         vec![x.clone()],
         out_axes,
         out_buf,
-    ))
+    )
 }
 
 /// Gather rows by integer indices — embedding lookup, the heartbeat of every
@@ -1177,14 +1188,14 @@ pub(crate) fn gather_cuda(x: &Rc<Tensor>, indices: &Rc<Tensor>, pos: usize) -> R
     let mut axes: Vec<Axis> = x.axes[..pos].to_vec();
     axes.extend(indices.axes.iter().cloned());
     axes.extend(x.axes[pos + 1..].iter().cloned());
-    Ok(produced_cuda(
+    produced_cuda(
         Op::Gather {
             over: x.axes[pos].name.clone(),
         },
         vec![x.clone(), indices.clone()],
         axes,
         out_buf,
-    ))
+    )
 }
 
 /// Argmax along one axis — one thread per fiber, the CPU's exact scan order.
@@ -1305,14 +1316,14 @@ pub(crate) fn argmax_cuda(x: &Rc<Tensor>, pos: usize) -> Result<Rc<Tensor>> {
         .filter(|a| a.name != x.axes[pos].name)
         .cloned()
         .collect();
-    Ok(produced_cuda(
+    produced_cuda(
         Op::Argmax {
             over: x.axes[pos].name.clone(),
         },
         vec![x.clone()],
         axes,
         out_buf,
-    ))
+    )
 }
 
 /// Fused softmax cross-entropy, first stage: one thread per non-class cell
@@ -1645,7 +1656,7 @@ pub(crate) fn concat_cuda(
     }
     let mut out_axes = x.axes.clone();
     out_axes[xo] = Axis::new(over, xs + ys);
-    Ok(produced_cuda(
+    produced_cuda(
         Op::Concat {
             over: over.to_string(),
             left: xs,
@@ -1653,7 +1664,7 @@ pub(crate) fn concat_cuda(
         vec![x.clone(), y.clone()],
         out_axes,
         out_buf,
-    ))
+    )
 }
 
 /// The scalar core of each unary backward rule in PTX — reading `%f1` (input
@@ -2695,5 +2706,5 @@ pub(crate) fn reduce_cuda(
             .map_err(|e| crate::TensorError(format!("CUDA reduction launch failed — {e}")))?;
     }
 
-    Ok(produced_cuda(op, vec![x.clone()], out_axes, out_buf))
+    produced_cuda(op, vec![x.clone()], out_axes, out_buf)
 }

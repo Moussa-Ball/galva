@@ -18,6 +18,7 @@ pub(crate) mod cuda;
 pub mod data;
 pub mod ops;
 pub mod placement;
+pub mod watch;
 
 pub use ops::*;
 
@@ -70,6 +71,10 @@ pub(crate) fn err<T>(message: impl Into<String>) -> Result<T> {
 pub struct Node {
     pub op: Op,
     pub inputs: Vec<Rc<Tensor>>,
+    /// Where in the user's program this tensor was born — recorded only while
+    /// watch is on (ADR 0018): the backward pass reads it to report a
+    /// non-finite gradient against the forward line that caused it.
+    pub site: Option<watch::Site>,
 }
 
 /// Operations that record backward rules. Constructors and data movement
@@ -232,6 +237,13 @@ impl Tensor {
             element_count(&axes).unwrap_or(usize::MAX),
             "data length must match the axes"
         );
+        // Watch scans leaves too: a NaN can enter the program through the
+        // data itself, and "the corpus carried it" is a root cause exactly
+        // like "exp overflowed". Constant fills are scanned once as data —
+        // the pass costs what the allocation already cost.
+        if watch::enabled() {
+            watch::scan_produced(watch::scan_detect(&data), "constructor")?;
+        }
         // Creation lands where placement says — the one funnel every
         // constructor pours through, so `--device cuda` needs exactly this
         // one honest upload site and nothing else. Allocation failure is a
@@ -307,7 +319,11 @@ impl Tensor {
         let node = if in_backward() {
             None
         } else {
-            Some(Node { op, inputs })
+            Some(Node {
+                op,
+                inputs,
+                site: watch::current_site(),
+            })
         };
         Rc::new(Tensor {
             id: next_id(),
@@ -573,6 +589,7 @@ impl Tensor {
                     renames: renames.to_vec(),
                 },
                 inputs: vec![self.clone()],
+                site: watch::current_site(),
             }),
         }))
     }
@@ -628,6 +645,7 @@ impl Tensor {
                     into: into.to_string(),
                 },
                 inputs: vec![self.clone()],
+                site: watch::current_site(),
             }),
         }))
     }
@@ -676,47 +694,124 @@ pub(crate) fn produced(
     inputs: Vec<Rc<Tensor>>,
     axes: Vec<Axis>,
     data: Vec<f32>,
-) -> Rc<Tensor> {
+) -> Result<Rc<Tensor>> {
     census::tick(op.name(), data.len());
+    // Watch scans what arithmetic produced. Data-movement ops (arrange,
+    // narrow, concat…) only permute or copy values that were scanned at
+    // their own birth — they cannot create a non-finite value, so scanning
+    // them again would be pure cost.
+    if watch::enabled() && !op.moves_data_only() {
+        watch::scan_produced(watch::scan_detect(&data), op.name())?;
+    }
     let node = if in_backward() {
         None
     } else {
-        Some(Node { op, inputs })
+        Some(Node {
+            op,
+            inputs,
+            site: watch::current_site(),
+        })
     };
-    Rc::new(Tensor {
+    Ok(Rc::new(Tensor {
         id: next_id(),
         axes,
         storage: Storage::Cpu(data),
         grad: RefCell::new(None),
         node,
-    })
+    }))
 }
 
 /// The CUDA-resident twin of [`produced`]: same node semantics, same census —
 /// the autodiff graph does not care where numbers live, only what they mean.
+/// The fused-scan twin of produced(): the op counted non-finite values in
+/// its own write loop (ADR 0018 — the scan is fused into production, as the
+/// SPEC prices it). The happy path never re-reads the data; a nonzero count
+/// happens once per run, so classifying it then costs nothing anyone feels.
+pub(crate) fn produced_fused(
+    op: Op,
+    inputs: Vec<Rc<Tensor>>,
+    axes: Vec<Axis>,
+    data: Vec<f32>,
+    nonfinite: usize,
+) -> Result<Rc<Tensor>> {
+    census::tick(op.name(), data.len());
+    if watch::enabled() && nonfinite > 0 {
+        // Rescan to classify — this is the error path, not the hot path.
+        watch::scan_produced(watch::scan_slice(&data), op.name())?;
+    }
+    let node = if in_backward() {
+        None
+    } else {
+        Some(Node {
+            op,
+            inputs,
+            site: watch::current_site(),
+        })
+    };
+    Ok(Rc::new(Tensor {
+        id: next_id(),
+        axes,
+        storage: Storage::Cpu(data),
+        grad: RefCell::new(None),
+        node,
+    }))
+}
+
 pub(crate) fn produced_cuda(
     op: Op,
     inputs: Vec<Rc<Tensor>>,
     axes: Vec<Axis>,
     buf: galva_cuda::CudaBuffer,
-) -> Rc<Tensor> {
+) -> Result<Rc<Tensor>> {
     census::tick(op.name(), buf.bytes() / 4);
+    // The device-side scan of ADR 0018 slice 5 is not built yet: watch on
+    // GPU copies the result back and scans it on the host — correct and
+    // complete, paid in PCIe crossings, exactly the shape the slice exists
+    // to replace. The bench measures it and the docs say it.
+    if watch::enabled() && !op.moves_data_only() {
+        let host = crate::cuda::host_copy_buffer(&buf)?;
+        watch::scan_produced(watch::scan_slice(&host), op.name())?;
+    }
     let node = if in_backward() {
         None
     } else {
-        Some(Node { op, inputs })
+        Some(Node {
+            op,
+            inputs,
+            site: watch::current_site(),
+        })
     };
-    Rc::new(Tensor {
+    Ok(Rc::new(Tensor {
         id: next_id(),
         axes,
         storage: Storage::Cuda(std::rc::Rc::new(buf)),
         grad: RefCell::new(None),
         node,
-    })
+    }))
 }
 
 impl Op {
     /// Stable lowercase name for census reporting.
+    /// True when the op only permutes, copies or selects values that were
+    /// scanned at their own birth — it cannot create a non-finite value from
+    /// finite inputs, so watch skips scanning its output. Arithmetic and
+    /// reductions return false: they are exactly where non-finite values
+    /// are born.
+    pub(crate) fn moves_data_only(&self) -> bool {
+        matches!(
+            self,
+            Op::Flat { .. }
+                | Op::Rename { .. }
+                | Op::Arrange { .. }
+                | Op::Gather { .. }
+                | Op::Split { .. }
+                | Op::Argmax { .. }
+                | Op::Narrow { .. }
+                | Op::Concat { .. }
+                | Op::Scalar
+        )
+    }
+
     pub(crate) fn name(&self) -> &'static str {
         match self {
             Op::CmpLt => "cmp_lt",
@@ -803,6 +898,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
                     axes: axes.to_vec(),
                 },
                 inputs: vec![tensor.clone()],
+                site: watch::current_site(),
             }),
         }));
     }
@@ -847,6 +943,7 @@ pub fn arrange(tensor: &Rc<Tensor>, axes: &[Axis]) -> Result<Rc<Tensor>> {
                 axes: axes.to_vec(),
             },
             inputs: vec![tensor.clone()],
+            site: watch::current_site(),
         })
     };
     Ok(Rc::new(Tensor {

@@ -21,6 +21,15 @@ use crate::{Axis, Op, Result, Storage, Tensor, arrange, err};
 pub fn backward(loss: &Rc<Tensor>) -> Result<()> {
     let _t_total = crate::census::time_op("t_backward_all", 0);
     let _nodeless = crate::enter_backward();
+    // Watch counts steps by backward passes: forward+backward of iteration N
+    // are both step N because the counter moves when the pass ends.
+    crate::watch::backward_begin();
+    let outcome = backward_inner(loss);
+    crate::watch::backward_end();
+    outcome
+}
+
+fn backward_inner(loss: &Rc<Tensor>) -> Result<()> {
     if loss.len() != 1 {
         return err(format!(
             "backward needs a single number — this tensor has shape {}",
@@ -130,11 +139,31 @@ fn fused_unary_backward(
     // coordinates in all three tensors — no index arithmetic at all.
     debug_assert_eq!(input.axes, output.axes);
     debug_assert_eq!(output.axes, grad_out.axes);
+    let mut nf = 0usize;
     let mut data = Vec::with_capacity(input.cpu().len());
-    for i in 0..input.cpu().len() {
-        data.push(f(input.cpu()[i], output.cpu()[i], grad_out.cpu()[i]));
+    // Two loops, one arithmetic — the SPEC's `off` pays nothing, not even a
+    // perfectly predicted branch. The fused count makes a non-finite gradient
+    // report against the very operation whose backward rule produced it
+    // (ADR 0018 slice 4).
+    if crate::watch::enabled() {
+        for i in 0..input.cpu().len() {
+            let r = f(input.cpu()[i], output.cpu()[i], grad_out.cpu()[i]);
+            nf += (!r.is_finite()) as usize;
+            data.push(r);
+        }
+    } else {
+        for i in 0..input.cpu().len() {
+            data.push(f(input.cpu()[i], output.cpu()[i], grad_out.cpu()[i]));
+        }
     }
-    Tensor::from_data(input.axes.clone(), data)
+    // Backward never builds tape nodes, so the funnel only scans and wraps.
+    crate::produced_fused(
+        op.clone(),
+        vec![input.clone()],
+        input.axes.clone(),
+        data,
+        nf,
+    )
 }
 
 /// Gradient of each input of one operation, given the output gradient.

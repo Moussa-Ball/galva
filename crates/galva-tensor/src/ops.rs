@@ -12,7 +12,10 @@
 
 use std::rc::Rc;
 
-use crate::{Axis, Op, Result, Storage, Tensor, TensorError, arrange, err, produced, strides_of};
+use crate::{
+    Axis, Op, Result, Storage, Tensor, TensorError, arrange, err, produced, produced_fused,
+    strides_of, watch,
+};
 
 // ---- elementwise binary with named broadcasting ----
 
@@ -90,22 +93,34 @@ fn binary(
     // gradient accumulation, weight arithmetic). Element i means the same
     // coordinates on both sides, so no index arithmetic at all.
     if a.axes == b.axes {
-        let data: Vec<f32> = a
-            .cpu()
-            .iter()
-            .zip(b.cpu().iter())
-            .map(|(x, y)| f(*x, *y))
-            .collect();
-        return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
+        let mut nf = 0;
+        let data = if watch::enabled() {
+            map_binary::<true>(a.cpu(), b.cpu(), &f, &mut nf)
+        } else {
+            map_binary::<false>(a.cpu(), b.cpu(), &f, &mut nf)
+        };
+        return finish_binary(op, a, b, axes, data, nf);
     }
     // Fast path — a plain scalar on either side.
     if b.len() == 1 {
-        let data: Vec<f32> = a.cpu().iter().map(|x| f(*x, b.cpu()[0])).collect();
-        return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
+        let scalar = b.cpu()[0];
+        let mut nf = 0;
+        let data = if watch::enabled() {
+            map_unary::<true>(a.cpu(), |x| f(x, scalar), &mut nf)
+        } else {
+            map_unary::<false>(a.cpu(), |x| f(x, scalar), &mut nf)
+        };
+        return finish_binary(op, a, b, axes, data, nf);
     }
     if a.len() == 1 {
-        let data: Vec<f32> = b.cpu().iter().map(|y| f(a.cpu()[0], *y)).collect();
-        return Ok(produced(op, vec![a.clone(), b.clone()], axes, data));
+        let scalar = a.cpu()[0];
+        let mut nf = 0;
+        let data = if watch::enabled() {
+            map_unary::<true>(b.cpu(), |y| f(scalar, y), &mut nf)
+        } else {
+            map_unary::<false>(b.cpu(), |y| f(scalar, y), &mut nf)
+        };
+        return finish_binary(op, a, b, axes, data, nf);
     }
 
     // General path: resolve every axis position and stride once, then walk
@@ -132,8 +147,15 @@ fn binary(
     let mut data = vec![0.0f32; len];
     let (mut ai, mut bi) = (0usize, 0usize);
     let mut coords = vec![0usize; rank];
+    let scan = watch::enabled();
+    let mut nf = 0usize;
     for flat in 0..len {
-        data[flat] = f(a.cpu()[ai], b.cpu()[bi]);
+        let r = f(a.cpu()[ai], b.cpu()[bi]);
+        // The count is a couple of register operations in a loop already
+        // dominated by index arithmetic — no extra memory pass, and the
+        // branch predicts perfectly since the level is process-stable.
+        nf += (scan && !r.is_finite()) as usize;
+        data[flat] = r;
         // Increment coordinates, last axis fastest (row-major). A wrapped
         // axis returns to zero, so its accumulated stride contribution is
         // subtracted back — no division, no modulo, no lookups.
@@ -149,7 +171,55 @@ fn binary(
             bi -= b_step[pos] * axes[pos].size;
         }
     }
-    Ok(produced(op, vec![a.clone(), b.clone()], axes, data))
+    finish_binary(op, a, b, axes, data, nf)
+}
+
+// ---- fused watch scanning (ADR 0018) ----
+//
+// The scan is fused into the write loops themselves: counting non-finite
+// values costs a couple of integer operations per element in registers, never
+// a second memory pass. `SCAN` is a const parameter, so when watch is off the
+// counting code does not exist in the binary — the SPEC's `off` costs nothing.
+// A nonzero count happens once per run; produced_fused rescans then, in the
+// error path, to classify what it reports.
+
+#[inline(always)]
+fn accounted<const SCAN: bool>(acc: &mut usize, r: f32) -> f32 {
+    if SCAN {
+        *acc += (!r.is_finite()) as usize;
+    }
+    r
+}
+
+fn map_binary<const SCAN: bool>(
+    a: &[f32],
+    b: &[f32],
+    f: impl Fn(f32, f32) -> f32,
+    nf: &mut usize,
+) -> Vec<f32> {
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| accounted::<SCAN>(nf, f(*x, *y)))
+        .collect()
+}
+
+fn map_unary<const SCAN: bool>(x: &[f32], f: impl Fn(f32) -> f32, nf: &mut usize) -> Vec<f32> {
+    x.iter().map(|&v| accounted::<SCAN>(nf, f(v))).collect()
+}
+
+/// The scan-aware tail of the fused loops. The count is simply passed down:
+/// produced_fused looks at it only when watch is on, and when watch is off
+/// the count is statically zero anyway — the const-generic loops did not
+/// contain the counting code.
+fn finish_binary(
+    op: Op,
+    a: &Rc<Tensor>,
+    b: &Rc<Tensor>,
+    axes: Vec<Axis>,
+    data: Vec<f32>,
+    nf: usize,
+) -> Result<Rc<Tensor>> {
+    produced_fused(op, vec![a.clone(), b.clone()], axes, data, nf)
 }
 
 pub fn add(a: &Rc<Tensor>, b: &Rc<Tensor>) -> Result<Rc<Tensor>> {
@@ -208,8 +278,13 @@ fn unary(x: &Rc<Tensor>, op: Op, f: impl Fn(f32) -> f32) -> Result<Rc<Tensor>> {
     if x.on_cuda() {
         return crate::cuda::unary_cuda(x, op);
     }
-    let data = x.cpu().iter().map(|&v| f(v)).collect();
-    Ok(produced(op, vec![x.clone()], x.axes.clone(), data))
+    let mut nf = 0;
+    let data = if watch::enabled() {
+        map_unary::<true>(x.cpu(), &f, &mut nf)
+    } else {
+        map_unary::<false>(x.cpu(), &f, &mut nf)
+    };
+    produced_fused(op, vec![x.clone()], x.axes.clone(), data, nf)
 }
 
 pub fn neg(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
@@ -320,7 +395,7 @@ fn reduce(x: &Rc<Tensor>, over: &[String], divide_by_count: bool, op: Op) -> Res
     }
     let len: usize = out_axes.iter().map(|a| a.size).product();
     data.truncate(len.max(1));
-    Ok(produced(op, vec![x.clone()], out_axes, data))
+    produced(op, vec![x.clone()], out_axes, data)
 }
 
 pub fn sum(x: &Rc<Tensor>, over: &[String]) -> Result<Rc<Tensor>> {
@@ -484,14 +559,14 @@ fn contract_general(
             let canon_tensor = Tensor::raw_cuda(canon_axes, canon_buf);
             crate::cuda::arrange_cuda_buffer(&canon_tensor, out_axes)?
         };
-        return Ok(crate::produced_cuda(
+        return crate::produced_cuda(
             Op::Contract {
                 over: over.to_vec(),
             },
             vec![a.clone(), b.clone()],
             out_axes.to_vec(),
             out_buf,
-        ));
+        );
     }
 
     // Canonical output layout [batch, a-only, b-only]: the inner loop is a
@@ -536,25 +611,25 @@ fn contract_general(
     // straight into the output tensor. The detour through arrange used to
     // copy every contraction output a second time: never materialize a no-op.
     if canon_axes == out_axes {
-        return Ok(produced(
+        return produced(
             Op::Contract {
                 over: over.to_vec(),
             },
             vec![a.clone(), b.clone()],
             out_axes.to_vec(),
             canon_data,
-        ));
+        );
     }
     let canon_tensor = Tensor::raw(canon_axes, canon_data)?;
     let ordered = arrange(&canon_tensor, out_axes)?;
-    Ok(produced(
+    produced(
         Op::Contract {
             over: over.to_vec(),
         },
         vec![a.clone(), b.clone()],
         out_axes.to_vec(),
         ordered.cpu().to_vec(),
-    ))
+    )
 }
 
 // ---- softmax ----
@@ -596,14 +671,14 @@ pub fn softmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
         }
         let _ = stride;
     }
-    Ok(produced(
+    produced(
         Op::Softmax {
             over: over.to_string(),
         },
         vec![x.clone()],
         x.axes.clone(),
         data,
-    ))
+    )
 }
 
 // ---- cross-entropy ----
@@ -672,14 +747,14 @@ pub fn cross_entropy(
         loss += -(logits.cpu()[base + target * inner] - max) + sum_exp.ln();
     }
     let mean = loss / cells as f32;
-    Ok(produced(
+    produced(
         Op::CrossEntropy {
             classes: classes.to_string(),
         },
         vec![logits.clone(), targets.clone()],
         Vec::new(),
         vec![mean],
-    ))
+    )
 }
 
 /// Take `len` consecutive entries along one axis, starting at `start` —
@@ -710,7 +785,7 @@ pub fn narrow(x: &Rc<Tensor>, over: &str, start: usize, len: usize) -> Result<Rc
     }
     let mut axes = x.axes.clone();
     axes[pos] = Axis::new(over, len);
-    Ok(produced(
+    produced(
         Op::Narrow {
             over: over.to_string(),
             start,
@@ -719,7 +794,7 @@ pub fn narrow(x: &Rc<Tensor>, over: &str, start: usize, len: usize) -> Result<Rc
         vec![x.clone()],
         axes,
         data,
-    ))
+    )
 }
 
 /// Gather rows along one axis by integer indices — embedding lookups and batch
@@ -760,14 +835,14 @@ pub fn gather(x: &Rc<Tensor>, indices: &Rc<Tensor>, over: &str) -> Result<Rc<Ten
     let mut axes: Vec<Axis> = x.axes[..pos].to_vec();
     axes.extend(indices.axes.iter().cloned());
     axes.extend(x.axes[pos + 1..].iter().cloned());
-    Ok(produced(
+    produced(
         Op::Gather {
             over: over.to_string(),
         },
         vec![x.clone(), indices.clone()],
         axes,
         data,
-    ))
+    )
 }
 
 /// Split one axis into several, preserving order — `[batch, tokens, dim]` with
@@ -798,7 +873,7 @@ pub fn split_axis(x: &Rc<Tensor>, axis: &str, into: Vec<Axis>) -> Result<Rc<Tens
     let mut axes: Vec<Axis> = x.axes[..pos].to_vec();
     axes.extend(into.iter().cloned());
     axes.extend(x.axes[pos + 1..].iter().cloned());
-    Ok(produced(
+    produced(
         Op::Split {
             axis: axis.to_string(),
             into,
@@ -806,7 +881,7 @@ pub fn split_axis(x: &Rc<Tensor>, axis: &str, into: Vec<Axis>) -> Result<Rc<Tens
         vec![x.clone()],
         axes,
         x.cpu().to_vec(),
-    ))
+    )
 }
 
 /// The index of the largest value along an axis — how generation picks a token.
@@ -842,14 +917,14 @@ pub fn argmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
         data[cell] = best as f32;
     }
     let axes: Vec<Axis> = x.axes.iter().filter(|a| a.name != over).cloned().collect();
-    Ok(produced(
+    produced(
         Op::Argmax {
             over: over.to_string(),
         },
         vec![x.clone()],
         axes,
         data,
-    ))
+    )
 }
 
 /// Positions `0, 1, 2, …` along a fresh axis — index arithmetic in the open,
@@ -1210,9 +1285,9 @@ pub fn conv(
         // The crossing is measured, never hidden: the census shows it beside
         // the conv itself, so a vision run reports exactly what residency cost.
         crate::census::tick("conv_host_crossing", data.len());
-        Ok(crate::produced_cuda(op, inputs, out_axes, buf))
+        crate::produced_cuda(op, inputs, out_axes, buf)
     } else {
-        Ok(produced(op, inputs, out_axes, data))
+        produced(op, inputs, out_axes, data)
     }
 }
 
@@ -1269,7 +1344,7 @@ pub fn concat(x: &Rc<Tensor>, y: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> 
         data.extend_from_slice(&x.cpu()[o * xs * inner..(o + 1) * xs * inner]);
         data.extend_from_slice(&y.cpu()[o * ys * inner..(o + 1) * ys * inner]);
     }
-    Ok(produced(
+    produced(
         Op::Concat {
             over: over.to_string(),
             left: xs,
@@ -1277,7 +1352,7 @@ pub fn concat(x: &Rc<Tensor>, y: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> 
         vec![x.clone(), y.clone()],
         out_axes,
         data,
-    ))
+    )
 }
 
 #[cfg(test)]

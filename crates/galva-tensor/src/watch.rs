@@ -1,18 +1,19 @@
 //! Watch — the M7 learning-debugger instrumentation inside the engine (ADR 0018).
 //!
 //! The design in one paragraph: when watch is on, every tensor the engine
-//! produces is scanned for non-finite values, and the scan collects the
-//! statistics (min, max, zero fraction) the higher sentinels are built from.
-//! Provenance rides thread-locals the interpreter sets around evaluation —
-//! the source site of the expression being evaluated, the layer being run —
-//! so a tape node knows where it came from and a report can name the step,
-//! the operation, the layer and the source line. Everything is a no-op branch
-//! when watch is off: the SPEC's `off` level costs nothing.
+//! produces is checked for non-finite values where it is born — fused into
+//! the arithmetic write loops where the hot paths are, scanned after the fact
+//! where it is not, never re-read on the happy path. Provenance rides
+//! thread-locals the interpreter sets around evaluation — the layer being
+//! run, the step counted by backward passes — so a report names the step,
+//! the operation, the layer and the source line in plain words. Everything
+//! is a no-op branch when watch is off, and the fused counters do not even
+//! exist in the binary: the SPEC's `off` level costs nothing.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use crate::{Op, TensorError};
+use crate::TensorError;
 
 /// Where in the user's program a tensor was born — file, line, column.
 /// A plain-data type because galva-tensor is a leaf crate: the interpreter
@@ -76,6 +77,27 @@ pub fn scan_slice(data: &[f32]) -> ScanStats {
     if data.is_empty() {
         stats.min = 0.0;
         stats.max = 0.0;
+    }
+    stats
+}
+
+/// The detection scan — the hot path of watch. Statistics cost half the pass
+/// and the sentinels that need them are slice 6, so the watch scan detects:
+/// NaN and ±Inf counts, nothing else. Classification for the error report
+/// re-reads the data with scan_slice — once per run, where cost is invisible.
+pub fn scan_detect(data: &[f32]) -> ScanStats {
+    let mut stats = ScanStats {
+        len: data.len(),
+        ..Default::default()
+    };
+    for &v in data {
+        if v.is_nan() {
+            stats.nan += 1;
+        } else if v == f32::INFINITY {
+            stats.pos_inf += 1;
+        } else if v == f32::NEG_INFINITY {
+            stats.neg_inf += 1;
+        }
     }
     stats
 }
@@ -184,11 +206,7 @@ fn describe(stats: &ScanStats) -> String {
 /// watch is on. Finite is the silent, zero-report happy path; the first
 /// non-finite value becomes the sentinel error — one root cause in plain
 /// words, never the cascade downstream.
-pub(crate) fn scan_produced(
-    stats: ScanStats,
-    op: &Op,
-    inputs_finite: bool,
-) -> Result<(), TensorError> {
+pub(crate) fn scan_produced(stats: ScanStats, op_name: &str) -> Result<(), TensorError> {
     if stats.finite() {
         return Ok(());
     }
@@ -200,15 +218,30 @@ pub(crate) fn scan_produced(
     let layer = current_layer()
         .map(|l| format!(" in layer `{l}`"))
         .unwrap_or_default();
-    let created = if inputs_finite {
-        "its inputs were finite — this operation created them"
+    // Under watch every tensor is scanned at birth, so anything that reached
+    // an operation as an input was finite — the operation created the
+    // non-finite values itself. That sentence is the point of the debugger.
+    // Constructors have no inputs: in forward they are data entering the
+    // program; in backward they are the fused per-element arithmetic of a
+    // backward rule (slice 3 names the rule — the mechanism rides the tape).
+    let created = if op_name == "constructor" {
+        if in_backward_watch() {
+            "created inside the fused arithmetic of a backward rule".to_string()
+        } else {
+            "the numbers entering the program were already non-finite — check the data itself"
+                .to_string()
+        }
     } else {
-        "its inputs already carried non-finite values"
+        "its inputs were finite, this operation created them".to_string()
+    };
+    let producer = if op_name == "constructor" {
+        "a tensor constructor".to_string()
+    } else {
+        format!("`{op_name}`")
     };
     Err(TensorError(format!(
-        "watch: first non-finite values in {phase} — step {}, produced by `{}`{layer}: {} — {created}",
+        "watch: first non-finite values in {phase} — step {}, produced by {producer}{layer}: {} — {created}",
         step(),
-        op.name(),
         describe(&stats),
     )))
 }

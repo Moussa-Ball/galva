@@ -97,7 +97,11 @@ fn galva_device_unknown_value_is_an_error() {
 
 #[test]
 fn explicit_auto_overrides_the_environment() {
-    let file = probe("n = 2\nx = zeros([n])\nprint(len(x))\n");
+    // The probe exercises tensor arithmetic, not just creation: placement
+    // decides where the numbers live, so the proof that auto won is a
+    // computation completing — not a len() call, which never applied to
+    // tensors and would fail regardless of where they live.
+    let file = probe("n = 2\nx = zeros([n])\ny = x + x\nprint(y)\n");
     let out = Command::new(env!("CARGO_BIN_EXE_galva"))
         .arg("run")
         .arg("--device")

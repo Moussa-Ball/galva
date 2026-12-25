@@ -5,6 +5,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — M7, the learning debugger, in progress (ADR 0018)
+
+- `print` streams as it happens. A program that errors no longer swallows
+  everything it printed, and a long training run shows its progress live.
+- `watch` — the first sentinel, on by default in the interpreter. Every tensor
+  the engine produces is checked for NaN and Inf where it is born; the first
+  non-finite value stops the run with a report naming the step, forward or
+  backward, the operation, the layer being run and the exact source line, in
+  plain words — one root cause, never the downstream cascade. `--debug off`
+  (or `GALVA_DEBUG=off`) disables it entirely. Compiled binaries carry no
+  debugger yet — the interpreter is where learning is debugged in M7.
+- The scan is fused into the arithmetic loops themselves: `--debug off` does
+  not contain the counting code. Measured cost (`benches/watch-cost.sh`,
+  tiny-gpt 200 steps): CPU +15%, CUDA +163% — the CUDA number is the
+  transitional host-copy scan the milestone's slice 5 replaces with a
+  device-side reduction; both numbers are published, not hidden.
+
+
 ### Fixed — readiness audit of M0–M6
 
 - Running out of GPU memory is now an ordinary error in both engines. It gives the
