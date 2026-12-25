@@ -29,6 +29,9 @@ macro_rules! driver_fn {
 
         impl $struct_name {
             unsafe fn load(lib: &Library) -> Result<Self, CudaError> {
+                // SAFETY: every symbol is looked up in `lib` with the exact CUDA
+                // driver/cuBLAS ABI declared above; the library is deliberately
+                // leaked before these pointers can be called, so they never dangle.
                 unsafe {
                     Ok(Self {
                         $($name: *lib.get::<unsafe extern "C" fn($($arg),*) -> $ret>(
@@ -53,6 +56,7 @@ driver_fn!(DriverFns,
     cuDevicePrimaryCtxRelease: (CuDevice) -> CuResult,
     cuMemAlloc_v2: (*mut CuDevicePtr, usize) -> CuResult,
     cuMemFree_v2: (CuDevicePtr) -> CuResult,
+    cuMemsetD32_v2: (CuDevicePtr, c_uint, usize) -> CuResult,
     cuMemcpyHtoD_v2: (CuDevicePtr, *const c_void, usize) -> CuResult,
     cuMemcpyDtoH_v2: (*mut c_void, CuDevicePtr, usize) -> CuResult,
     cuModuleLoadDataEx: (*mut CuModule, *const c_void, c_uint, *mut c_int, *mut *mut c_void) -> CuResult,
@@ -91,9 +95,16 @@ static LOADED: OnceLock<Loaded> = OnceLock::new();
 
 fn load_process_wide() -> Loaded {
     let driver: Result<&'static DriverFns, CudaError> = (|| {
+        // SAFETY: loading the system CUDA driver is the process boundary this
+        // crate exists for; the library object is leaked before use, so symbols
+        // cannot be unloaded while function pointers remain callable.
         let lib = unsafe { Library::new("libcuda.so.1") }.map_err(|_| CudaError::no_driver())?;
         let lib: &'static Library = Box::leak(Box::new(lib));
+        // SAFETY: `lib` has just been leaked for the process lifetime, satisfying
+        // the function-table contract for every pointer loaded from it.
         let fns: &'static DriverFns = Box::leak(Box::new(unsafe { DriverFns::load(lib)? }));
+        // SAFETY: `cuInit` is the correctly typed driver entry point loaded above,
+        // and its flags argument is the valid zero value.
         unsafe {
             match (fns.cuInit)(0) {
                 0 => {}
@@ -104,8 +115,12 @@ fn load_process_wide() -> Loaded {
     })();
     let cublas = if driver.is_ok() {
         (|| {
+            // SAFETY: loading the system cuBLAS library is the same intentional
+            // process boundary; the library is leaked before its symbols are used.
             let lib = unsafe { Library::new("libcublas.so.12") }.ok()?;
             let lib: &'static Library = Box::leak(Box::new(lib));
+            // SAFETY: `lib` has just been leaked for the process lifetime, so
+            // the loaded cuBLAS function pointers cannot dangle.
             let fns = unsafe { CublasFns::load(lib) }.ok()?;
             Some(Box::leak(Box::new(fns)) as &'static CublasFns)
         })()

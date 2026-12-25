@@ -33,10 +33,14 @@ PY
 make_twins
 trap 'rm -f examples/.bench-tiny-unfused.gva examples/.bench-tiny-fused.gva' EXIT
 
-# Bit-identity first — the fusion is meaningless if the losses diverge.
-u_loss=$(./target/release/galva run examples/.bench-tiny-unfused.gva 2>/dev/null | grep 'step 100')
-f_loss=$(./target/release/galva run examples/.bench-tiny-fused.gva 2>/dev/null | grep 'step 100')
+# Bit-identity first — the fusion is meaningless if the losses diverge. Pin
+# each device explicitly: `auto` would make the nominal CPU check run on CUDA.
+u_loss=$(./target/release/galva run --device cpu examples/.bench-tiny-unfused.gva 2>/dev/null | grep 'step 100')
+f_loss=$(./target/release/galva run --device cpu examples/.bench-tiny-fused.gva 2>/dev/null | grep 'step 100')
 echo "bit check cpu: unfused [$u_loss] fused [$f_loss]"
+u_loss=$(./target/release/galva run --device cuda examples/.bench-tiny-unfused.gva 2>/dev/null | grep 'step 100')
+f_loss=$(./target/release/galva run --device cuda examples/.bench-tiny-fused.gva 2>/dev/null | grep 'step 100')
+echo "bit check cuda: unfused [$u_loss] fused [$f_loss]"
 
 for dev in cpu cuda; do
   echo "== $dev (alternating, best of 3 each) =="

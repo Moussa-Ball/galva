@@ -578,6 +578,7 @@ impl Interpreter {
             // tensor constructors and operations
             "zeros",
             "ones",
+            "full",
             "randn",
             "tensor",
             "dot",
@@ -1603,6 +1604,7 @@ impl Interpreter {
                 name.as_str(),
                 "zeros"
                     | "ones"
+                    | "full"
                     | "randn"
                     | "weights"
                     | "tensor"
@@ -1625,7 +1627,7 @@ impl Interpreter {
                 // shape lists of constructors, `axes:` of tensor().
                 let is_shape_position = matches!(
                     name.as_str(),
-                    "zeros" | "ones" | "randn" | "weights" | "iota"
+                    "zeros" | "ones" | "full" | "randn" | "weights" | "iota"
                 ) && index == 0
                     && arg.name.is_none()
                     && matches!(arg.value.kind, ExprKind::List(_));

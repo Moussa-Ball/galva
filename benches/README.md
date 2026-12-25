@@ -29,14 +29,13 @@ toolchain), release build, 200-step workload — the M6 crossover evidence:
 
 | device | wall (best of 2) |
 |---|---|
-| cpu | 2.14 s |
-| cuda | 1.41 s |
+| cpu | 2.00 s |
+| cuda | 1.00 s |
 
-CUDA is 1.5x faster at tiny-gpt's size after the cuBLAS handle caching fix
-(before it: 2x slower — the handle was created per contraction, ~230 us of
-heuristics against microseconds of math). The remaining runtime is dominated
-by kernel-launch count, not arithmetic; see ROADMAP M6 slice 7. Post-fusion
-numbers below — run the harness, do not trust this table over it.
+Measured 2026-12-25: CUDA is 2x faster at tiny-gpt's size. Before the cuBLAS handle
+was cached it was 2x slower — the handle was created per contraction, ~230 us against
+microseconds of math. The remaining runtime is dominated by kernel-launch count, not
+arithmetic; see ROADMAP M6 slice 7.
 
 ## `adam-fusion.sh` — the fused optimizer A/B (M6 slice 7)
 
@@ -59,9 +58,8 @@ The mechanism in launch counts: each parameter step was twelve elementwise
 kernels; it is now one. Over 30 tiny-gpt steps the census shows 570 fused
 optimizer ops where the composition launched 6 840 — at tiny-gpt's toy sizes
 launch overhead, not arithmetic, was the optimizer's cost. Honest framing:
-this is a small-model win; at large sizes arithmetic dominates everything
-(the dim-128 scaling probe already has CUDA 4.9x faster than CPU), and the
-fusion costs nothing there either — see `scaling.sh` below.
+this is a small-model win. As models grow, arithmetic takes over from launch
+overhead — see `scaling.sh` below.
 
 ## `scaling.sh` — the model-width curve, CPU vs CUDA (M6)
 
@@ -79,11 +77,12 @@ Measured on the dev machine of record, release build, post-fusion:
 
 | dim | cpu | cuda | ratio |
 |---|---|---|---|
-| 32 | 1.07 s | 0.70 s | 1.5x |
-| 64 | 1.68 s | 1.10 s | 1.5x |
-| 128 | 3.5 s | 1.14 s | **3.1x** |
+| 32 | 1.01 s | 0.69 s | 1.5x |
+| 64 | 1.65 s | 0.67 s | 2.5x |
+| 128 | 2.81 s | 0.70 s | **4.0x** |
 
-Read the shape, not just the numbers: CUDA is flat from dim 64 to 128
+Measured 2026-12-25, best of 2. Earlier the same week dim 128 measured 3.1x, so treat
+the ratio as a range. Read the shape, not just the numbers: CUDA is flat across widths
 (launch-bound still, arithmetic not yet dominant) while the CPU scales with
 the arithmetic — the ratio widens with scale and never inverts. That is why
 `auto` is the GPU when one works, at every size, not a policy by width.

@@ -134,7 +134,7 @@ Progress so far:
   the full attention path, which caught real gradient corruption through `rename`.
 - `examples/tiny-gpt.gva` — a two-layer multi-head GPT written in plain Galva, with
   an Adam optimizer written in Galva itself — trains on tinyshakespeare:
-  loss 2.63 → 1.69 over 2000 steps in the reference interpreter
+  loss 2.63 → 2.05 over 2000 steps in the reference interpreter
   (`cargo run --release -p galva-cli -- run examples/tiny-gpt.gva`). Generation is
   still repetitive: the interpreter's speed caps how much the model can train, and
   greedy decoding amplifies it. The mechanism is proven; quality scales with M5's
@@ -173,7 +173,7 @@ Progress so far:
   writes internally.
 - The tokenizer is trainable (ADR 0013, SPEC §6.6): byte-pair encoding trained
   on the user's own corpus — incremental training and encoding, 1.1MB corpus
-  end to end in seconds, decode byte-exact. `hello.gva` now shows it.
+  end to end in seconds, decode byte-exact. `examples-planned/hello-gpt.gva` now shows it.
 
 **Closure.** Every word of the scope line exists, tested and documented:
 `Linear`, `Embedding`, norms, attention, RoPE, convolutions, optimizers,
@@ -471,13 +471,25 @@ convolutions). Work proceeds in slices, parity green at every step:
    sizes where they pay, the language is in M11's territory (multi-GPU,
    checkpointing, real transformer workloads) — and both are sequenced
    there openly rather than rushed here: the exit criterion of this
-   milestone is correctness, and it is met. This paragraph is the record
-   of the decision, measurement in hand.
+   milestone is correctness, and it is met. Moussa approved the move to M11
+   on 2026-12-25.
+
+8. The readiness audit before M7 (2026-12-25) — **done**. A second look at M0–M6
+   beyond the green suite found real defects, all fixed: running out of GPU memory
+   crashed programs instead of reporting an error; `GALVA_DEVICE=cuda` without a GPU
+   and misspelled values were silently ignored; the cross-device tolerance was
+   ambiguous near zero (ADR 0017 §2 now has one formula, asserted by every
+   single-operation test); convolutions had no GPU tests and gradients no
+   finite-difference checks on the GPU (all 16 gradient checks now run on both
+   devices); `images`, `batched`, `shuffled`, `zeroGrad`, `softmax` as a method,
+   `.shape` and list interpolation did not compile; `E0301` was undocumented. Every
+   `unsafe` block now carries its justification, enforced by a lint, and programs for
+   later milestones moved to `examples-planned/`.
 
 **Exit:** the M4 GPT trains on the GTX 1650 dev machine; parity with the interpreter within
-documented tolerances (cross-device relative 1e-5, absolute 1e-6 near zero — within-device
-parity stays byte-exact). **Met** — tiny-gpt trains end-to-end on the GTX 1650 (loss 4.17 →
-2.10 over 2000 steps), per-op parity proven in the 41-test engine suite on real hardware,
+documented tolerances (cross-device `|cpu - gpu| <= 1e-6 + 1e-5 * |cpu|` per operation —
+within-device parity stays byte-exact). **Met** — tiny-gpt trains end-to-end on the GTX 1650 (loss 4.17 →
+2.10 over 2000 steps), per-op parity proven in the 44-test engine suite on real hardware,
 within-device determinism verified empirically byte-identical five days apart, and the
 compiled binary on CUDA is byte-exact against the interpreter on CUDA — the strongest reading
 of the promise. Speed, published honestly as planned: CUDA beats the CPU oracle 2x on the
@@ -514,5 +526,5 @@ detected and reported with the layer, step and source line.
   times ~1000 launches per step after the Adam fusion) and IR-driven cross-op fusion
   into GPU kernels (ADR 0016's plan, waiting on the IR both share).
 
-**Exit:** `examples/gpt-oss.gva` loads, checks and generates; `spread` runs a model
+**Exit:** `examples-planned/gpt-oss.gva` loads, checks and generates; `spread` runs a model
 across the dev machine's GPUs (inherited from the original M2 exit criterion).

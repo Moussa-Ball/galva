@@ -10,7 +10,7 @@ the oracle for them: construction-order member evaluation, definition-scope
 capture, uniform member access, no `this`. The native compiler must reproduce
 exactly that semantics while keeping the subset's invariants: static typing
 at every use site, exact ownership, byte-exact output. Layers are the
-structural heart of real models — `examples/gpt-oss.gva` is blocked on them —
+structural heart of real models — `examples-planned/gpt-oss.gva` is blocked on them —
 so this is the last large semantic gap between the two engines.
 
 The design questions the interpreter never had to answer:

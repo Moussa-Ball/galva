@@ -26,12 +26,12 @@ fn registry() -> &'static Mutex<BTreeMap<&'static str, Stat>> {
     REG.get_or_init(|| {
         // Print the report at process exit, whatever the main program is.
         // `atexit` without a libc dependency — the symbol is always linked on
-        // the supported platforms. SAFETY: `dump` is a plain function with no
-        // captures, valid for the whole process lifetime; atexit is sound to
-        // call once here during lazy initialization.
+        // the supported platforms.
         unsafe extern "C" fn dump() {
             dump_report();
         }
+        // SAFETY: `dump` is a plain function with no captures, valid for the
+        // whole process lifetime; atexit is called once during lazy initialization.
         unsafe {
             atexit(dump);
         }

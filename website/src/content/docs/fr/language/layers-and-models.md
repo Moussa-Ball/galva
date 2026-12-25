@@ -57,7 +57,7 @@ model GptOss(config) {
 
 `repeat n as i { ... }` en position de membre construit la chaîne de blocs, avec `i` disponible à chaque itération — ici il alterne attention à fenêtre glissante et attention complète, comme le fait la vraie architecture.
 
-Le fichier complet — attention, experts, modèle — fait environ soixante lignes et parse dans le compilateur aujourd’hui. Voyez-le dans `examples/gpt-oss.gva` dans le dépôt.
+Le fichier complet — attention, experts, modèle — fait environ soixante lignes et parse dans le compilateur aujourd’hui. Voyez-le dans `examples-planned/gpt-oss.gva` dans le dépôt.
 
 ## Les couches de la bibliothèque standard
 

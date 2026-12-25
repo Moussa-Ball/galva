@@ -7,7 +7,7 @@ never answered.
 
 ## Context
 
-`hello.gva` — the front page of the site — writes `use galva` bare, and so
+`examples-planned/hello-gpt.gva` — the front page of the site — writes `use galva` bare, and so
 does every beginner reaching for the language. Nothing ever defined it: SPEC
 §15 specifies `use galva.nn` and no more. The result, found by hand-testing:
 
@@ -50,7 +50,7 @@ engines. A typo must never be indistinguishable from intent.
 
 ## Consequences
 
-- `hello.gva`'s first line becomes true; the front page keeps its promise.
+- `examples-planned/hello-gpt.gva`'s first line becomes true; the front page keeps its promise.
 - The checker gains real module-resolution errors — the wrong-program
   catalogue grows accordingly, per the standing discipline.
 - Users' own libraries do not gain re-export machinery in this ADR — the

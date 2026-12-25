@@ -9,14 +9,17 @@ Reads like a thought. Checked before it runs. Native on every machine.
 
 </div>
 
-> **Status: early development.** The language is specified in [`SPEC.md`](SPEC.md)
-> and the compiler is being built milestone by milestone ([`ROADMAP.md`](ROADMAP.md)).
-> Today the full grammar parses and programs really run with `galva run`: the scalar
-> subset — numbers, text, lists, objects, functions, pipes, control flow — plus
-> **named-axis tensors with automatic differentiation**. A small network learns XOR
-> end to end in [`examples/learn-xor.gva`](examples/learn-xor.gva), replayed and
-> verified in the workspace test suite. The pieces not yet built (kernels, the standard library, native
-> compilation) are documented as the target design, not as existing features.
+> **Status: early development.** Galva is built milestone by milestone
+> ([`ROADMAP.md`](ROADMAP.md)); milestones M0 to M6 are done.
+>
+> **Available today:** the checker (names, types, named axes, units), the reference
+> interpreter with automatic differentiation, a standard library for networks and
+> training written in Galva, native compilation through LLVM, and an NVIDIA GPU backend.
+> A small GPT trains on a GTX 1650 ([`examples/tiny-gpt.gva`](examples/tiny-gpt.gva)).
+>
+> **Planned:** the learning debugger, editor tooling, spiking neurons, vision and audio
+> libraries, robotics, serving, hand-written kernels, and large-model loading.
+> [`SPEC.md`](SPEC.md) describes the whole language, including these parts.
 
 ## Why Galva
 
@@ -30,25 +33,37 @@ Galva is a language made only for AI:
   nothing to memorise.
 - **Safe before running.** Tensor axes have names. Shapes, dtypes, units and devices are
   checked at compile time — before a single minute of computation is spent.
-- **Native.** Compiled ahead of time for CPU and GPU, with whole-model optimization.
+- **Native.** Programs compile to machine code and run on CPU or GPU.
 - **Debuggable learning.** Find the first NaN, watch gradient health, replay a failing step,
   and `explain` any model in plain words.
 - **Complete.** Text, vision, audio, video, robotics, reinforcement learning, classical
   machine learning and spiking neurons, in one grammar.
 
 
-### Native compilation
+## Run it
 
-`galva build file.gva -o out` compiles to a native executable through LLVM
-**18** — pinned major version, dynamically linked against the system
-`libLLVM-18.so`. The compiled subset today: integers, floats, strict booleans,
-arithmetic, lazy logic, `if`/`for`/`while`, recursive integer functions,
-`print` — and tensors: `zeros`/`ones`/`randn`/`full` with named axes,
-tensor arithmetic with scalar mixing, flowing through variables, loops and
-branches with correct memory management. Programs outside the subset are
-compile-time errors in plain words; the subset grows slice by slice (M5).
+Building from source needs Rust (pinned in `rust-toolchain.toml`) and LLVM **18**, one
+pinned major version, linked dynamically (`libLLVM-18.so`).
 
-## A taste
+```bash
+cargo build --release
+cargo build --release -p galva-runtime-native
+
+./target/release/galva run examples/learn-xor.gva
+./target/release/galva build examples/learn-xor.gva -o learn-xor
+./learn-xor
+```
+
+Compiled programs print byte for byte what the interpreter prints, and the test suite
+checks it. A construct the native compiler does not support yet is refused at build time
+with error `E0301`; the program still runs with `galva run`.
+
+Tensors are created on the GPU when one works, otherwise on the CPU. Choose explicitly
+with `galva run --device cpu|cuda`, or `GALVA_DEVICE=cpu|cuda` for a compiled program.
+
+## Where it is going
+
+The two samples below show the target design. They parse today but do not run yet.
 
 ```galva
 use galva
@@ -84,6 +99,7 @@ layer Experts(dim, hidden, experts, expertsPerToken) {
 | `crates/` | Compiler, runtime and tools |
 | `std/` | Standard library, written in Galva |
 | `examples/` | Runnable examples |
+| `examples-planned/` | Target-design programs that do not run yet |
 | `website/` | Website and documentation (English and French) |
 | `docs/adr/` | Architecture Decision Records |
 

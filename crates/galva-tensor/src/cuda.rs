@@ -37,6 +37,41 @@ fn fits_u32(n: usize, what: &str) -> Result<u32> {
     })
 }
 
+/// The one GPU-memory exhaustion message. Every driver out-of-memory failure
+/// funnels here — creation, forward temporaries and backward temporaries alike — so
+/// the user never has to decode which internal buffer happened to be the one
+/// that did not fit. The byte count is the allocation's true size; the value
+/// count is the logical f32 count it carries.
+pub(crate) fn gpu_memory_error(values: usize, bytes: usize) -> crate::TensorError {
+    let mib = bytes as f64 / (1024.0 * 1024.0);
+    crate::TensorError(format!(
+        "a tensor of {values} values ({mib:.1} MiB) does not fit in GPU memory — run with `--device cpu`, or set `GALVA_DEVICE=cpu` for a compiled program"
+    ))
+}
+
+/// Allocate device storage for `values` f32 elements, with the crate-wide
+/// out-of-memory wording and checked byte arithmetic.
+pub(crate) fn alloc_f32(
+    device: &galva_cuda::CudaDevice,
+    values: usize,
+) -> Result<galva_cuda::CudaBuffer> {
+    let bytes = values.checked_mul(4).ok_or_else(|| {
+        crate::TensorError(format!(
+            "a tensor of {values} values is too large to address — its byte size overflows usize"
+        ))
+    })?;
+    device.alloc(bytes.max(4)).map_err(|error| {
+        if error.is_out_of_memory() {
+            gpu_memory_error(values, bytes)
+        } else {
+            crate::TensorError(format!(
+                "allocating {values} values on the GPU failed — {}",
+                error.message
+            ))
+        }
+    })
+}
+
 /// The scalar core of each binary operation in PTX, reading `%f1`/`%f2`,
 /// writing `%f3`. Comparisons mirror Rust's float semantics exactly: ordered
 /// comparisons are false when unordered — except `!=`, which is true — and
@@ -316,9 +351,7 @@ pub(crate) fn binary_cuda(
         }
     }
 
-    let out_buf = device
-        .alloc(len * 4)
-        .map_err(|e| crate::TensorError(format!("allocating {len} f32 on the GPU failed - {e}")))?;
+    let out_buf = alloc_f32(&device, len)?;
 
     if len > 0 {
         let (module, name) = module_for(&device, &op, rank)?;
@@ -396,9 +429,7 @@ pub(crate) fn arrange_cuda_buffer(
         }
     }
 
-    let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating arrange output on the GPU failed - {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, out_len)?;
 
     if out_len > 0 {
         let key_str = "gather".to_string();
@@ -462,11 +493,7 @@ pub(crate) fn sgemm_canonical(
     };
     let device = a_buf.device();
     let out_len = batch * m * n;
-    let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating contraction output on the GPU failed - {e}"
-        ))
-    })?;
+    let out_buf = alloc_f32(&device, out_len)?;
     if out_len == 0 {
         return Ok(out_buf);
     }
@@ -604,9 +631,7 @@ pub(crate) fn unary_cuda(x: &Rc<Tensor>, op: Op) -> Result<Rc<Tensor>> {
     };
     let len = x.len();
     let device = in_buf.device();
-    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating unary output on the GPU failed - {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, len)?;
     if len > 0 {
         let key = unary_op_key(&op);
         let name = format!("un_{key}");
@@ -760,9 +785,7 @@ pub(crate) fn softmax_cuda(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
     let len = x.len();
     fits_u32(len, "softmax input length")?;
     let device = in_buf.device();
-    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating softmax output on the GPU failed — {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, len)?;
     if cells > 0 && size > 0 {
         let name = "softmax_f32";
         let device_key = device.ordinal() as u64;
@@ -927,9 +950,7 @@ fn launch_copy(
     fits_u32(out_len, "copy output length")?;
     let in_strides = strides_of(&x.axes);
     let device = in_buf.device();
-    let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating copy output on the GPU failed — {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, out_len)?;
     if out_len > 0 && !x.is_empty() {
         let name = format!("copy_r{rank}");
         let device_key = device.ordinal() as u64;
@@ -1114,15 +1135,11 @@ pub(crate) fn gather_cuda(x: &Rc<Tensor>, indices: &Rc<Tensor>, pos: usize) -> R
     // Indices travel to the device if they are not there — control-plane
     // upload, part of the operation, documented here.
     let idx_bytes: Vec<u8> = idx_host.iter().flat_map(|f| f.to_le_bytes()).collect();
-    let idx_buf = device.alloc((jcount * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating gather indices on the GPU failed — {e}"))
-    })?;
+    let idx_buf = alloc_f32(&device, jcount)?;
     idx_buf
         .copy_from_host(&idx_bytes)
         .map_err(|e| crate::TensorError(format!("uploading gather indices failed — {e}")))?;
-    let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating gather output on the GPU failed — {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, out_len)?;
     if out_len > 0 {
         let name = "gather_rows";
         let device_key = device.ordinal() as u64;
@@ -1249,9 +1266,7 @@ pub(crate) fn argmax_cuda(x: &Rc<Tensor>, pos: usize) -> Result<Rc<Tensor>> {
     let outer: usize = x.axes[..pos].iter().map(|a| a.size).product();
     let cells = outer * inner.max(1);
     let device = in_buf.device();
-    let out_buf = device.alloc((cells * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating argmax output on the GPU failed — {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, cells)?;
     if cells > 0 && size > 0 {
         let name = "argmax_f32";
         let device_key = device.ordinal() as u64;
@@ -1435,19 +1450,11 @@ pub(crate) fn cross_entropy_cuda(
     }
     let device = l_buf.device();
     let t_bytes: Vec<u8> = t_host.iter().flat_map(|f| f.to_le_bytes()).collect();
-    let t_buf = device.alloc((cells * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating cross-entropy targets on the GPU failed — {e}"
-        ))
-    })?;
+    let t_buf = alloc_f32(&device, cells)?;
     t_buf
         .copy_from_host(&t_bytes)
         .map_err(|e| crate::TensorError(format!("uploading targets failed — {e}")))?;
-    let cells_buf = device.alloc((cells * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating cross-entropy cells on the GPU failed — {e}"
-        ))
-    })?;
+    let cells_buf = alloc_f32(&device, cells)?;
     if cells > 0 {
         let name = "ce_cells";
         let device_key = device.ordinal() as u64;
@@ -1600,9 +1607,7 @@ pub(crate) fn concat_cuda(
     let out_len = outer * (xs + ys) * inner.max(1);
     fits_u32(out_len, "concat output length")?;
     let device = x_buf.device();
-    let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating concat output on the GPU failed — {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, out_len)?;
     if out_len > 0 {
         let name = "concat_f32";
         let device_key = device.ordinal() as u64;
@@ -1763,11 +1768,7 @@ pub(crate) fn unary_backward_cuda(
     };
     let len = input.len();
     let device = x_buf.device();
-    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating backward output on the GPU failed — {e}"
-        ))
-    })?;
+    let out_buf = alloc_f32(&device, len)?;
     if len > 0 {
         let key = format!("bun_{}", unary_op_key(op));
         let name = format!("bun_{}_k", unary_op_key(op));
@@ -1824,9 +1825,7 @@ pub(crate) fn ones_seed_cuda(loss: &Rc<Tensor>) -> Result<Rc<Tensor>> {
     };
     let len = loss.len();
     let device = buf.device();
-    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating backward seed on the GPU failed — {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, len)?;
     let ones: Vec<u8> = (0..len.max(1)).flat_map(|_| 1.0f32.to_le_bytes()).collect();
     out_buf
         .copy_from_host(&ones)
@@ -1933,11 +1932,7 @@ pub(crate) fn softmax_backward_cuda(
     let cells = outer * inner.max(1);
     let len = y.len();
     let device = y_buf.device();
-    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating softmax-backward output on the GPU failed — {e}"
-        ))
-    })?;
+    let out_buf = alloc_f32(&device, len)?;
     if cells > 0 && size > 0 {
         let name = "sm_bwd";
         let device_key = device.ordinal() as u64;
@@ -1996,19 +1991,11 @@ pub(crate) fn cross_entropy_backward_cuda(
     let _ = cells;
     let device = p_buf.device();
     let t_bytes: Vec<u8> = targets_host.iter().flat_map(|f| f.to_le_bytes()).collect();
-    let t_buf = device.alloc((targets_host.len() * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating ce-backward targets on the GPU failed — {e}"
-        ))
-    })?;
+    let t_buf = alloc_f32(&device, targets_host.len())?;
     t_buf
         .copy_from_host(&t_bytes)
         .map_err(|e| crate::TensorError(format!("uploading ce-backward targets failed — {e}")))?;
-    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating ce-backward output on the GPU failed — {e}"
-        ))
-    })?;
+    let out_buf = alloc_f32(&device, len)?;
     if len > 0 {
         let name = "ce_bwd";
         let device_key = device.ordinal() as u64;
@@ -2123,11 +2110,7 @@ pub(crate) fn promote_scalar_cuda(scalar: &Rc<Tensor>, like: &Rc<Tensor>) -> Res
     };
     debug_assert_eq!(scalar.len(), 1);
     let device = buf.device();
-    let out_buf = device.alloc(4).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating promoted scalar on the GPU failed — {e}"
-        ))
-    })?;
+    let out_buf = alloc_f32(&device, 1)?;
     out_buf
         .copy_from_host(&scalar.cpu()[0].to_le_bytes())
         .map_err(|e| crate::TensorError(format!("uploading promoted scalar failed — {e}")))?;
@@ -2233,19 +2216,13 @@ pub(crate) fn gather_backward_cuda(
     fits_u32(len, "gather-backward input length")?;
     let device = g_buf.device();
     let i_bytes: Vec<u8> = indices_host.iter().flat_map(|f| f.to_le_bytes()).collect();
-    let i_buf = device.alloc((jcount * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating scatter indices on the GPU failed — {e}"
-        ))
-    })?;
+    let i_buf = alloc_f32(&device, jcount)?;
     i_buf
         .copy_from_host(&i_bytes)
         .map_err(|e| crate::TensorError(format!("uploading scatter indices failed — {e}")))?;
     // The output starts at zero — the scan adds contributions, never assigns.
     let zeros: Vec<u8> = vec![0u8; len.max(1) * 4];
-    let out_buf = device.alloc((len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!("allocating scatter output on the GPU failed — {e}"))
-    })?;
+    let out_buf = alloc_f32(&device, len)?;
     out_buf
         .copy_from_host(&zeros)
         .map_err(|e| crate::TensorError(format!("zeroing scatter output failed — {e}")))?;
@@ -2371,11 +2348,7 @@ pub(crate) fn narrow_backward_cuda(
     let total = input.len();
     fits_u32(total, "narrow-backward input length")?;
     let device = g_buf.device();
-    let out_buf = device.alloc((total * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating narrow-backward output on the GPU failed — {e}"
-        ))
-    })?;
+    let out_buf = alloc_f32(&device, total)?;
     if total > 0 {
         let name = "narrow_bwd";
         let device_key = device.ordinal() as u64;
@@ -2530,14 +2503,9 @@ pub(crate) fn adam_step_cuda(
     };
     let device = p_buf.device();
     let len = p.len();
-    let alloc = |what: &str| -> Result<galva_cuda::CudaBuffer> {
-        device.alloc((len * 4).max(4)).map_err(|e| {
-            crate::TensorError(format!("allocating adam {what} on the GPU failed - {e}"))
-        })
-    };
-    let pn_buf = alloc("pNext")?;
-    let mn_buf = alloc("mNext")?;
-    let vn_buf = alloc("vNext")?;
+    let pn_buf = alloc_f32(&device, len)?;
+    let mn_buf = alloc_f32(&device, len)?;
+    let vn_buf = alloc_f32(&device, len)?;
     if len > 0 {
         fits_u32(len, "adam step length")?;
         let name = "adam_step";
@@ -2688,11 +2656,7 @@ pub(crate) fn reduce_cuda(
 
     let canon_buf = arrange_cuda_buffer(x, &canon_axes)?;
     let device = canon_buf.device();
-    let out_buf = device.alloc((out_len * 4).max(4)).map_err(|e| {
-        crate::TensorError(format!(
-            "allocating reduction output on the GPU failed — {e}"
-        ))
-    })?;
+    let out_buf = alloc_f32(&device, out_len)?;
 
     if out_len > 0 && fiber_len > 0 {
         let name = "reduce_f32";

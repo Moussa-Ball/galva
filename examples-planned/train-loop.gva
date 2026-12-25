@@ -1,5 +1,5 @@
 // A training loop written entirely by hand: full control, no magic.
-// This file parses today; it runs as the compiler milestones land.
+// Planned syntax — waits for roadmap milestone M8 (the high-level GPT API).
 use galva
 
 // The tokenizer is a model too — trained on the corpus, yours to keep.

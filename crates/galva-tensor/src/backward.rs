@@ -48,7 +48,7 @@ pub fn backward(loss: &Rc<Tensor>) -> Result<()> {
     let seed = if loss.on_cuda() {
         crate::cuda::ones_seed_cuda(loss)?
     } else {
-        Tensor::ones(loss.axes.clone())
+        Tensor::ones(loss.axes.clone())?
     };
     let mut adjoints: HashMap<u64, Rc<Tensor>> = HashMap::new();
     adjoints.insert(loss.id, seed);
@@ -681,13 +681,13 @@ fn spread(
     }
     // Expand reduced axes as size 1 in grad, then broadcast-arrange to target sizes.
     let arranged_grad = arrange_shapeless(grad, &axes)?;
-    arrange(&arranged_grad, target_axes).map(|t| {
-        if (scale - 1.0).abs() < f32::EPSILON {
-            t
-        } else {
-            mul(&t, &Tensor::scalar(scale)).unwrap_or(t)
-        }
-    })
+    let arranged = arrange(&arranged_grad, target_axes)?;
+    if (scale - 1.0).abs() < f32::EPSILON {
+        Ok(arranged)
+    } else {
+        let scale = Tensor::scalar(scale)?;
+        mul(&arranged, &scale)
+    }
 }
 
 /// Gradients of a contraction: grad_a = grad_out ⋅ b over b's pass-through axes,

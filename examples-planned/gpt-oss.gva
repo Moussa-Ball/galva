@@ -1,5 +1,5 @@
 // GPT-OSS-20B: mixture-of-experts transformer with sliding-window attention.
-// This file parses today; it runs as the compiler milestones land.
+// Planned syntax — waits for roadmap milestone M11 (large models).
 use galva.nn
 
 config = {

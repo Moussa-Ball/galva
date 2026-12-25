@@ -26,7 +26,7 @@ What you can do with it today:
 cargo run -- run examples/fibonacci.gva
 
 # Parse a file and report every problem, explained in plain sentences
-cargo run -- check examples/gpt-oss.gva
+cargo run -- check examples-planned/gpt-oss.gva
 
 # Normalize the layout of a file
 cargo run -- fmt examples/fizzbuzz.gva
@@ -47,9 +47,14 @@ working GPU simply runs on the CPU, which is the correct answer there.
 
 `--device cpu` or `--device cuda` selects explicitly for the whole run —
 training included — and a compiled binary does the same with
-`GALVA_DEVICE=cuda` (or `cpu`) in its environment. A tensor lives where it was
+`GALVA_DEVICE=cuda` (or `cpu`) in its environment. The flag wins over the
+environment, and the environment wins over `auto`. A tensor lives where it was
 created; mixing devices in one operation is an error, never a silent transfer.
-An explicit selection always wins, over `auto` and over the environment.
+
+Only `auto` falls back to the CPU. If you ask for `cuda` and no GPU works, or if
+`GALVA_DEVICE` holds an unknown value, the program stops and says why. A tensor
+too large for GPU memory is also an error: it gives the size and tells you how to
+run on the CPU.
 
 One honest transition note: convolutions compute on the host for now — the
 vision kernels are M10's work. On a GPU run they cross openly (operands copy

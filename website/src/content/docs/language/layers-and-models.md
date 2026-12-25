@@ -55,7 +55,7 @@ model GptOss(config) {
 
 `repeat n as i { ... }` in a member position builds the chain of blocks, with `i` available per iteration — here it alternates sliding-window and full attention, the way the real architecture does.
 
-The complete file — attention, experts, model — is about sixty lines and parses in the compiler today. See it in `examples/gpt-oss.gva` in the repository.
+The complete file — attention, experts, model — is about sixty lines and parses in the compiler today. See it in `examples-planned/gpt-oss.gva` in the repository.
 
 ## The standard library layers
 

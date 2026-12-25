@@ -74,6 +74,11 @@ fn assert_example_byte_exact(example: &str) {
 }
 
 #[test]
+fn hello_example_byte_exact() {
+    assert_example_byte_exact("hello.gva");
+}
+
+#[test]
 fn fibonacci_example_byte_exact() {
     assert_example_byte_exact("fibonacci.gva");
 }
@@ -257,6 +262,121 @@ fn device_policy_matrix_byte_exact() {
         c_auto.stdout, cuda_bits.stdout,
         "compiled with no environment lands where cuda lands — auto again"
     );
+}
+
+/// The repository promise, mechanically enforced: every runnable example —
+/// the top-level programs and the academy files — is inside the compiled
+/// subset. This is build-only on purpose: execution parity for the training
+/// examples is pinned by the byte-exact tests above, while the compile-half
+/// must cover every `.gva` a user can copy from the tree.
+#[test]
+fn every_runnable_example_builds() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = workspace_root();
+    let cli = env!("CARGO_BIN_EXE_galva");
+    let mut files = Vec::new();
+    for dir in [root.join("examples"), root.join("examples/academy")] {
+        let mut dir_files: Vec<_> = std::fs::read_dir(&dir)
+            .expect("examples directory exists")
+            .map(|entry| entry.expect("readable example entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "gva"))
+            .collect();
+        dir_files.sort();
+        files.extend(dir_files);
+    }
+    assert!(
+        files.len() >= 20,
+        "the example tree must not silently empty — {} files",
+        files.len()
+    );
+    for path in files {
+        let relative = path
+            .strip_prefix(&root)
+            .expect("inside the workspace")
+            .to_string_lossy();
+        let exe = std::env::temp_dir().join(format!(
+            "galva-build-example-{}-{}",
+            std::process::id(),
+            relative.replace(['/', '.'], "-")
+        ));
+        let build = Command::new(cli)
+            .arg("build")
+            .arg(&path)
+            .arg("-o")
+            .arg(&exe)
+            .current_dir(&root)
+            .output()
+            .expect("the compiler runs");
+        let _ = std::fs::remove_file(&exe);
+        assert!(
+            build.status.success(),
+            "{relative}: compiles — {}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+}
+
+/// `galva check examples/ std/` is the command AGENTS.md tells every user
+/// and agent to run; pin it end to end rather than trusting a list in tests.
+#[test]
+fn check_examples_and_std_exits_zero() {
+    let root = workspace_root();
+    let out = Command::new(env!("CARGO_BIN_EXE_galva"))
+        .arg("check")
+        .arg("examples/")
+        .arg("std/")
+        .current_dir(&root)
+        .output()
+        .expect("galva check runs");
+    assert!(
+        out.status.success(),
+        "galva check examples/ std/ must exit 0 — {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("examples/hello.gva: no problems found"),
+        "the new runnable hello example is part of the clean check — {stdout}"
+    );
+}
+
+/// Planned examples are not a broken promise: they document syntax a later
+/// milestone owns, and until that day every one of them must fail `galva run`.
+/// When one starts running, it moves back to `examples/` in the same change.
+#[test]
+fn every_planned_example_fails_to_run() {
+    let root = workspace_root();
+    let cli = env!("CARGO_BIN_EXE_galva");
+    let mut files: Vec<_> = std::fs::read_dir(root.join("examples-planned"))
+        .expect("examples-planned exists")
+        .map(|entry| entry.expect("readable planned example entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "gva"))
+        .collect();
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "the planned-example catalogue must not silently disappear"
+    );
+    for path in files {
+        let out = Command::new(cli)
+            .arg("run")
+            .arg(&path)
+            .current_dir(&root)
+            .output()
+            .expect("galva run starts");
+        assert!(
+            !out.status.success(),
+            "{} is planned syntax and must not run yet",
+            path.display()
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("panicked"),
+            "{} must fail as a language error, never as a compiler panic:
+{stderr}",
+            path.display()
+        );
+    }
 }
 
 fn galva_cuda_present() -> bool {

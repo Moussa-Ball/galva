@@ -28,6 +28,74 @@ fn wrap(tensor: Rc<Tensor>) -> *mut Handle {
     Box::into_raw(Box::new(tensor))
 }
 
+/// Read one tensor handle under the runtime handle contract. Centralizing the
+/// unsafe read is deliberate: the invariant is written once instead of being
+/// repeated — or forgotten — at more than a hundred call sites.
+macro_rules! rt_tensor {
+    ($handle:expr) => {{
+        // SAFETY: compiled code passes only live handles produced by `wrap` and
+        // never uses them after `galva_rt_drop`; the borrow is confined to the
+        // runtime call, before ownership is dropped exactly once.
+        unsafe { read($handle) }
+    }};
+}
+
+/// Read one tokenizer handle under the same runtime handle contract.
+macro_rules! rt_tok {
+    ($handle:expr) => {{
+        // SAFETY: compiled code passes only live tokenizer handles produced by
+        // `wrap_tok` and never uses them after `galva_rt_tokenizer_drop`.
+        unsafe { read_tok($handle) }
+    }};
+}
+
+/// Read one list handle under the same runtime handle contract.
+macro_rules! rt_list {
+    ($handle:expr) => {{
+        // SAFETY: list words are live owned handles produced by `wrap_list`;
+        // compiled code and the runtime ownership tags keep them alive for the
+        // whole borrow and drop them exactly once.
+        unsafe { read_list($handle) }
+    }};
+}
+
+/// Read one object handle under the same runtime handle contract.
+macro_rules! rt_obj {
+    ($handle:expr) => {{
+        // SAFETY: object words are live owned handles produced by `wrap_obj`;
+        // the caller owns the handle for the duration of the runtime call.
+        unsafe { read_obj($handle) }
+    }};
+}
+
+/// Read one immutable string handle under the same runtime handle contract.
+macro_rules! rt_str {
+    ($handle:expr) => {{
+        // SAFETY: string words are live owned handles produced by `wrap_str`;
+        // compiled code drops each handle exactly once and never after use.
+        unsafe { read_str($handle) }
+    }};
+}
+
+/// Read one compiler-emitted C string.
+macro_rules! rt_cstr {
+    ($ptr:expr) => {{
+        // SAFETY: axis names, object keys and literal text pointers are
+        // NUL-terminated constants emitted by the compiler (or a CString owned
+        // by this runtime call) and outlive the borrow.
+        unsafe { CStr::from_ptr($ptr) }
+    }};
+}
+
+/// Parse one compiler-emitted axis name/size pair array.
+macro_rules! rt_axes {
+    ($names:expr, $sizes:expr, $count:expr) => {{
+        // SAFETY: the compiler emits a NUL-terminated comma-joined names string
+        // and a sizes array with exactly `$count` entries for this call.
+        unsafe { parse_axes($names, $sizes, $count) }
+    }};
+}
+
 /// Fatal runtime error: report plainly and stop. A compiled program must not
 /// guess or corrupt — it fails the way the interpreter fails, in words.
 fn fatal(message: &str) -> ! {
@@ -40,9 +108,11 @@ fn fatal(message: &str) -> ! {
 unsafe fn parse_axes(names: *const c_char, sizes: *const c_longlong, count: usize) -> Vec<Axis> {
     // SAFETY: the compiler emits a valid NUL-terminated string and a sizes
     // array with `count` entries.
-    let names = unsafe { CStr::from_ptr(names) }
+    let names = rt_cstr!(names)
         .to_str()
         .unwrap_or_else(|_| fatal("axis names are not valid utf-8"));
+    // SAFETY: callers of parse_axes pass the compiler-emitted sizes array with
+    // exactly `count` entries, as documented on this unsafe function.
     let sizes = unsafe { std::slice::from_raw_parts(sizes, count) };
     let parts: Vec<&str> = if names.is_empty() {
         Vec::new()
@@ -99,53 +169,13 @@ fn wrap_tok(tok: galva_tokenizer::Tokenizer) -> *mut TokHandle {
     Box::into_raw(Box::new(Rc::new(tok)))
 }
 
-// Glob expansion mirroring the oracle's rule exactly: a bare directory reads
-// every file inside sorted, `*` matches a prefix/suffix in one directory,
-// anything else is the file itself.
+// Glob expansion is the shared data layer's deterministic rule; the runtime
+// only turns its typed error into the compiled program's fatal form.
 fn expand_glob_rt(pattern: &str) -> Vec<String> {
-    if !pattern.contains('*') {
-        let p = std::path::Path::new(pattern);
-        if p.is_dir() {
-            let mut files: Vec<String> = std::fs::read_dir(p)
-                .unwrap_or_else(|_| fatal(&format!("cannot read `{pattern}`")))
-                .flatten()
-                .filter(|e| e.path().is_file())
-                .map(|e| e.path().to_string_lossy().to_string())
-                .collect();
-            files.sort();
-            if files.is_empty() {
-                fatal(&format!("`{pattern}` holds no files — nothing to read"));
-            }
-            return files;
-        }
-        return vec![pattern.to_string()];
+    match galva_tensor::data::expand_glob(pattern) {
+        Ok(paths) => paths,
+        Err(e) => fatal(&e.to_string()),
     }
-    let Some(dir) = std::path::Path::new(pattern).parent() else {
-        fatal(&format!("cannot read `{pattern}`"));
-    };
-    let suffix = pattern.rsplit('*').next().unwrap_or("");
-    let prefix = pattern
-        .rsplit('/')
-        .next()
-        .unwrap_or(pattern)
-        .split('*')
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let mut matches: Vec<String> = Vec::new();
-    let entries =
-        std::fs::read_dir(dir).unwrap_or_else(|_| fatal(&format!("cannot read `{pattern}`")));
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(&prefix) && name.ends_with(suffix) {
-            matches.push(entry.path().to_string_lossy().to_string());
-        }
-    }
-    matches.sort();
-    if matches.is_empty() {
-        fatal(&format!("`{pattern}` matches nothing — check the path"));
-    }
-    matches
 }
 
 fn read_corpus(pattern: &str) -> String {
@@ -160,7 +190,7 @@ fn read_corpus(pattern: &str) -> String {
 }
 
 export!(galva_rt_tokenizer_train(path_handle: *const StrHandle, vocab: c_longlong) -> *mut TokHandle = {
-    let path = unsafe { read_str(path_handle) }.clone();
+    let path = rt_str!(path_handle).clone();
     let corpus = read_corpus(path.as_str());
     match galva_tokenizer::Tokenizer::train(&corpus, vocab as usize) {
         Ok(tok) => wrap_tok(tok),
@@ -171,8 +201,8 @@ export!(galva_rt_tokenizer_train(path_handle: *const StrHandle, vocab: c_longlon
 // encode returns the id stream as a tensor on the dynamic `tokens` axis —
 // the oracle's representation exactly.
 export!(galva_rt_tokenizer_encode(tok_handle: *const TokHandle, text_handle: *const StrHandle) -> *mut Handle = {
-    let tok = unsafe { read_tok(tok_handle) };
-    let text = unsafe { read_str(text_handle) };
+    let tok = rt_tok!(tok_handle);
+    let text = rt_str!(text_handle);
     let ids = tok.encode(text).unwrap_or_else(|e| fatal(&e));
     let data: Vec<f32> = ids.iter().map(|i| *i as f32).collect();
     match Tensor::from_data(vec![Axis::new("tokens", data.len())], data) {
@@ -182,8 +212,8 @@ export!(galva_rt_tokenizer_encode(tok_handle: *const TokHandle, text_handle: *co
 });
 
 export!(galva_rt_tokenizer_encode_file(tok_handle: *const TokHandle, path_handle: *const StrHandle) -> *mut Handle = {
-    let tok = unsafe { read_tok(tok_handle) };
-    let path = unsafe { read_str(path_handle) }.clone();
+    let tok = rt_tok!(tok_handle);
+    let path = rt_str!(path_handle).clone();
     let mut data: Vec<f32> = Vec::new();
     for one in expand_glob_rt(path.as_str()) {
         let text = std::fs::read_to_string(&one)
@@ -198,8 +228,8 @@ export!(galva_rt_tokenizer_encode_file(tok_handle: *const TokHandle, path_handle
 });
 
 export!(galva_rt_tokenizer_decode(tok_handle: *const TokHandle, ids_handle: *const Handle) -> *mut StrHandle = {
-    let tok = unsafe { read_tok(tok_handle) };
-    let ids = unsafe { read(ids_handle) };
+    let tok = rt_tok!(tok_handle);
+    let ids = rt_tensor!(ids_handle);
     let host = match ids.host_copy() {
         Ok(h) => h,
         Err(e) => fatal(&e.to_string()),
@@ -213,14 +243,14 @@ export!(galva_rt_tokenizer_decode(tok_handle: *const TokHandle, ids_handle: *con
 
 export!(galva_rt_tokenizer_print(handle: *const TokHandle) -> i32 = {
     // `<tokenizer of N pieces>` — the oracle's constant format, byte for byte.
-    let tok = unsafe { read_tok(handle) };
+    let tok = rt_tok!(handle);
     println!("<tokenizer of {} pieces>", tok.pieces.len());
     0
 });
 
 export!(galva_rt_tokenizer_clone(handle: *const TokHandle) -> *mut TokHandle = {
     // The tokenizer is immutable after training — cloning the Rc shares it.
-    Box::into_raw(Box::new(Rc::clone(unsafe { read_tok(handle) })))
+    Box::into_raw(Box::new(Rc::clone(rt_tok!(handle))))
 });
 
 export!(galva_rt_tokenizer_drop(handle: *mut TokHandle) -> i32 = {
@@ -236,44 +266,66 @@ export!(galva_rt_tokenizer_drop(handle: *mut TokHandle) -> i32 = {
 // ---------------------------------------------------------------------------
 
 export!(galva_rt_zeros(names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
-    wrap(Tensor::zeros(axes))
+    let axes = rt_axes!(names, sizes, count);
+    match Tensor::zeros(axes) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 export!(galva_rt_ones(names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
-    wrap(Tensor::ones(axes))
+    let axes = rt_axes!(names, sizes, count);
+    match Tensor::ones(axes) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 export!(galva_rt_randn(names: *const c_char, sizes: *const c_longlong, count: usize, seed: c_longlong) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
-    wrap(Tensor::randn(axes, seed as u64))
+    let axes = rt_axes!(names, sizes, count);
+    match Tensor::randn(axes, seed as u64) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 // Trainable values — scaled normal, scale sqrt(2 / (fan-in + fan-out)) with
 // fan-in the first axis and fan-out the last, exactly the oracle's rule so
 // both engines initialize bit-identical weights.
 export!(galva_rt_weights(names: *const c_char, sizes: *const c_longlong, count: usize, seed: c_longlong) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
+    let axes = rt_axes!(names, sizes, count);
     let fan_in = axes.first().map(|a| a.size).unwrap_or(1) as f32;
     let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
     let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
-    let base = Tensor::randn(axes.clone(), seed as u64);
+    let base = match Tensor::randn(axes.clone(), seed as u64) {
+        Ok(t) => t,
+        Err(e) => fatal(&e.to_string()),
+    };
+    let scale = match Tensor::scalar(scale) {
+        Ok(t) => t,
+        Err(e) => fatal(&e.to_string()),
+    };
     // One multiplication per element — composed through the engine so both
     // engines initialize bit-identical weights wherever they live.
-    match galva_tensor::ops::mul(&base, &Tensor::scalar(scale)) {
+    match galva_tensor::ops::mul(&base, &scale) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
     }
 });
 
 export!(galva_rt_full(names: *const c_char, sizes: *const c_longlong, count: usize, value: c_double) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
-    wrap(Tensor::full(axes, value as f32))
+    let axes = rt_axes!(names, sizes, count);
+    match Tensor::full(axes, value as f32) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 export!(galva_rt_scalar(value: c_double) -> *mut Handle = {
-    wrap(Tensor::scalar(value as f32))
+    match Tensor::scalar(value as f32) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 // ---------------------------------------------------------------------------
@@ -281,7 +333,7 @@ export!(galva_rt_scalar(value: c_double) -> *mut Handle = {
 // ---------------------------------------------------------------------------
 
 export!(galva_rt_clone(handle: *const Handle) -> *mut Handle = {
-    wrap(unsafe { read(handle) }.clone())
+    wrap(rt_tensor!(handle).clone())
 });
 
 export!(galva_rt_drop(handle: *mut Handle) -> i32 = {
@@ -300,8 +352,8 @@ export!(galva_rt_drop(handle: *mut Handle) -> i32 = {
 macro_rules! binop {
     ($name:ident, $method:ident) => {
         export!($name(a: *const Handle, b: *const Handle) -> *mut Handle = {
-            let a = unsafe { read(a) };
-            let b = unsafe { read(b) };
+            let a = rt_tensor!(a);
+            let b = rt_tensor!(b);
             match galva_tensor::ops::$method(a, b) {
                 Ok(t) => wrap(t),
                 Err(e) => fatal(&e.to_string()),
@@ -326,7 +378,7 @@ binop!(galva_rt_cmp_not_eq, cmp_not_eq);
 // ---------------------------------------------------------------------------
 
 export!(galva_rt_print(handle: *const Handle) -> i32 = {
-    let t = unsafe { read(handle) };
+    let t = rt_tensor!(handle);
     // Printing is the documented crossing — one host copy, in the open.
     let host = t.host_copy().unwrap_or_default();
     if host.len() == 1 {
@@ -344,7 +396,7 @@ export!(galva_rt_print(handle: *const Handle) -> i32 = {
 // ---------------------------------------------------------------------------
 
 export!(galva_rt_write_cstring(text: *const c_char) -> i32 = {
-    let text = unsafe { CStr::from_ptr(text) }
+    let text = rt_cstr!(text)
         .to_str()
         .unwrap_or_else(|_| fatal("string is not valid utf-8"));
     println!("{text}");
@@ -361,7 +413,7 @@ fn _reserve(_: CString) {}
 // ---------------------------------------------------------------------------
 
 fn parse_over(spec: *const c_char) -> Vec<String> {
-    let spec = unsafe { CStr::from_ptr(spec) }
+    let spec = rt_cstr!(spec)
         .to_str()
         .unwrap_or_else(|_| fatal("axis names are not valid utf-8"));
     if spec.is_empty() {
@@ -372,8 +424,8 @@ fn parse_over(spec: *const c_char) -> Vec<String> {
 }
 
 export!(galva_rt_dot(a: *const Handle, b: *const Handle, spec: *const c_char) -> *mut Handle = {
-    let a = unsafe { read(a) };
-    let b = unsafe { read(b) };
+    let a = rt_tensor!(a);
+    let b = rt_tensor!(b);
     match galva_tensor::ops::contract(a, b, &parse_over(spec)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -381,7 +433,7 @@ export!(galva_rt_dot(a: *const Handle, b: *const Handle, spec: *const c_char) ->
 });
 
 export!(galva_rt_sum(x: *const Handle, spec: *const c_char) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     match galva_tensor::ops::sum(x, &parse_over(spec)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -389,7 +441,7 @@ export!(galva_rt_sum(x: *const Handle, spec: *const c_char) -> *mut Handle = {
 });
 
 export!(galva_rt_mean(x: *const Handle, spec: *const c_char) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     match galva_tensor::ops::mean(x, &parse_over(spec)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -401,9 +453,9 @@ export!(galva_rt_mean(x: *const Handle, spec: *const c_char) -> *mut Handle = {
 // with the extra cell after — asymmetric, as the spec's formula needs. The
 // oracle computes these pads identically; a count pads both sides instead.
 export!(galva_rt_conv(x: *const Handle, w: *const Handle, over: *const c_char, stride: c_longlong, same: c_longlong, count: c_longlong) -> *mut Handle = {
-    let x = unsafe { read(x) };
-    let w = unsafe { read(w) };
-    let over = unsafe { CStr::from_ptr(over) }
+    let x = rt_tensor!(x);
+    let w = rt_tensor!(w);
+    let over = rt_cstr!(over)
         .to_str()
         .unwrap_or_else(|_| fatal("conv axis name is not valid utf-8"))
         .to_string();
@@ -437,7 +489,7 @@ export!(galva_rt_conv(x: *const Handle, w: *const Handle, over: *const c_char, s
 // ---------------------------------------------------------------------------
 
 export!(galva_rt_backward(loss: *const Handle) -> i32 = {
-    let loss = unsafe { read(loss) };
+    let loss = rt_tensor!(loss);
     match galva_tensor::backward(loss) {
         Ok(()) => 0,
         Err(e) => fatal(&e.to_string()),
@@ -445,7 +497,7 @@ export!(galva_rt_backward(loss: *const Handle) -> i32 = {
 });
 
 export!(galva_rt_grad(x: *const Handle) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     let borrowed = x.grad.borrow();
     match borrowed.as_ref() {
         Some(g) => {
@@ -462,7 +514,7 @@ export!(galva_rt_grad(x: *const Handle) -> *mut Handle = {
 // One gradient-descent step as a fresh leaf — the oracle's exact rule:
 // `w - lr * g` elementwise in data order, never part of the graph.
 export!(galva_rt_descend(x: *const Handle, lr: c_double) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     let leaf = {
         let borrowed = x.grad.borrow();
         let grad = match borrowed.as_ref() {
@@ -474,7 +526,11 @@ export!(galva_rt_descend(x: *const Handle, lr: c_double) -> *mut Handle = {
         // lives (the scalar promotes, ADR 0017); then detached, because the
         // update never joins the graph.
         let grad_rc = std::rc::Rc::new((**grad).clone_leaf());
-        let scaled = match galva_tensor::ops::mul(&Tensor::scalar(lr as f32), &grad_rc) {
+        let lr_tensor = match Tensor::scalar(lr as f32) {
+            Ok(t) => t,
+            Err(e) => fatal(&e.to_string()),
+        };
+        let scaled = match galva_tensor::ops::mul(&lr_tensor, &grad_rc) {
             Ok(t) => t,
             Err(e) => fatal(&e.to_string()),
         };
@@ -492,7 +548,7 @@ export!(galva_rt_descend(x: *const Handle, lr: c_double) -> *mut Handle = {
 });
 
 export!(galva_rt_detach(x: *const Handle) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     // A leaf copy: the value without the history — the evaluator's exact semantics.
     match x.detach_leaf() {
         Ok(t) => wrap(t),
@@ -501,12 +557,15 @@ export!(galva_rt_detach(x: *const Handle) -> *mut Handle = {
 });
 
 export!(galva_rt_zeros_like(x: *const Handle) -> *mut Handle = {
-    let x = unsafe { read(x) };
-    wrap(Tensor::zeros(x.axes.clone()))
+    let x = rt_tensor!(x);
+    match Tensor::zeros(x.axes.clone()) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 export!(galva_rt_item(x: *const Handle) -> c_double = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     if x.len() != 1 {
         fatal("`.item()` needs a single number — this tensor has more");
     }
@@ -519,13 +578,15 @@ export!(galva_rt_item(x: *const Handle) -> c_double = {
 
 // `tensor(data, axes:)` — flat row-major data plus the axes spec.
 export!(galva_rt_from_data(names: *const c_char, sizes: *const c_longlong, count: usize, data: *const c_double, len: usize) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
+    let axes = rt_axes!(names, sizes, count);
     let expect: usize = axes.iter().map(|a| a.size).product();
     if expect != len {
         fatal(&format!(
             "the axes describe {expect} values but {len} were given"
         ));
     }
+    // SAFETY: the compiler emits `len` contiguous f32 words for the tensor
+    // data and the pointer stays valid for the duration of this call.
     let raw: Vec<f32> = unsafe { std::slice::from_raw_parts(data, len) }
         .iter()
         .map(|v| *v as f32)
@@ -557,7 +618,7 @@ fn format_list_elems(list: &ListHandle, kind: c_longlong) -> String {
     let mut parts = Vec::with_capacity(borrowed.elems.len());
     for word in &borrowed.elems {
         let part = if kind >= 10 {
-            let inner = unsafe { read_list(*word as *const ListHandle) };
+            let inner = rt_list!(*word as *const ListHandle);
             format!("[{}]", format_list_elems(inner, kind - 10))
         } else {
             match kind {
@@ -570,8 +631,8 @@ fn format_list_elems(list: &ListHandle, kind: c_longlong) -> String {
                     text
                 }
                 2 => format!("{}", *word != 0),
-                3 => format_tensor_inline(unsafe { read(*word as *const Handle) }),
-                4 => unsafe { read_str(*word as *const StrHandle) }.to_string(),
+                3 => format_tensor_inline(rt_tensor!(*word as *const Handle)),
+                4 => rt_str!(*word as *const StrHandle).to_string(),
                 _ => fatal("a list element kind the printer does not know"),
             }
         };
@@ -581,7 +642,7 @@ fn format_list_elems(list: &ListHandle, kind: c_longlong) -> String {
 }
 
 export!(galva_rt_print_list(handle: *const ListHandle, kind: c_longlong) -> i32 = {
-    let list = unsafe { read_list(handle) };
+    let list = rt_list!(handle);
     println!("[{}]", format_list_elems(list, kind));
     0
 });
@@ -605,12 +666,7 @@ fn format_obj_elems(obj: &ObjHandle, kinds: &[c_longlong], base: usize, depth: u
             let nested = (-kind) as usize;
             format!(
                 "{{ {} }}",
-                format_obj_elems(
-                    unsafe { read_obj(*word as *const ObjHandle) },
-                    kinds,
-                    nested,
-                    depth + 1,
-                )
+                format_obj_elems(rt_obj!(*word as *const ObjHandle), kinds, nested, depth + 1,)
             )
         } else if kind < 0 && kind > -i64::MAX {
             "<object>".to_string()
@@ -625,15 +681,15 @@ fn format_obj_elems(obj: &ObjHandle, kinds: &[c_longlong], base: usize, depth: u
                     text
                 }
                 2 => format!("{}", *word != 0),
-                3 => format_tensor_inline(unsafe { read(*word as *const Handle) }),
-                4 => unsafe { read_str(*word as *const StrHandle) }.to_string(),
+                3 => format_tensor_inline(rt_tensor!(*word as *const Handle)),
+                4 => rt_str!(*word as *const StrHandle).to_string(),
                 30 => "<function>".to_string(),
                 31 => "<layer instance>".to_string(),
                 32 => "<chain>".to_string(),
                 33 => "none".to_string(),
                 1000..=i64::MAX => format!("<chain of {} block(s)>", kind - 1000),
                 10..=29 => {
-                    let inner = unsafe { read_list(*word as *const ListHandle) };
+                    let inner = rt_list!(*word as *const ListHandle);
                     format!("[{}]", format_list_elems(inner, kind - 10))
                 }
                 _ => {
@@ -641,12 +697,12 @@ fn format_obj_elems(obj: &ObjHandle, kinds: &[c_longlong], base: usize, depth: u
                     // descriptor: fall back on the runtime tag, which still
                     // distinguishes handles from plain words.
                     match *tag {
-                        1 => format_tensor_inline(unsafe { read(*word as *const Handle) }),
+                        1 => format_tensor_inline(rt_tensor!(*word as *const Handle)),
                         2 => {
-                            let inner = unsafe { read_list(*word as *const ListHandle) };
+                            let inner = rt_list!(*word as *const ListHandle);
                             format!("[{}]", format_list_elems(inner, *aux))
                         }
-                        3 => unsafe { read_str(*word as *const StrHandle) }.to_string(),
+                        3 => rt_str!(*word as *const StrHandle).to_string(),
                         4 => "<object>".to_string(),
                         _ => format!("{word}"),
                     }
@@ -659,10 +715,15 @@ fn format_obj_elems(obj: &ObjHandle, kinds: &[c_longlong], base: usize, depth: u
     parts.join(", ")
 }
 
-export!(galva_rt_print_object(handle: *const ObjHandle, kinds: *const c_longlong) -> i32 = {
-    let obj = unsafe { read_obj(handle) };
-    let len = unsafe { *kinds } as usize;
-    let kinds = unsafe { std::slice::from_raw_parts(kinds, len + 1 + 64) };
+export!(galva_rt_print_object(handle: *const ObjHandle, kinds: *const c_longlong, kinds_len: c_longlong) -> i32 = {
+    let obj = rt_obj!(handle);
+    if kinds_len <= 0 {
+        fatal("object kind descriptor is empty — internal compiler error");
+    }
+    // SAFETY: the compiler passes the static descriptor array it emitted for
+    // this object shape and `kinds_len` is exactly that array's length; nested
+    // descriptor offsets inside it are therefore in bounds by construction.
+    let kinds = unsafe { std::slice::from_raw_parts(kinds, kinds_len as usize) };
     println!("{{ {} }}", format_obj_elems(obj, kinds, 0, 0));
     0
 });
@@ -683,7 +744,7 @@ export!(galva_rt_print_f64(v: c_double) -> i32 = {
 macro_rules! unary {
     ($name:ident, $method:ident) => {
         export!($name(x: *const Handle) -> *mut Handle = {
-            let x = unsafe { read(x) };
+            let x = rt_tensor!(x);
             match galva_tensor::ops::$method(x) {
                 Ok(t) => wrap(t),
                 Err(e) => fatal(&e.to_string()),
@@ -705,8 +766,8 @@ unary!(galva_rt_cos, cos);
 // `concat(x, y, over)` — the axis exists in both, every other axis matches
 // by name and size; galva-tensor carries the rule, both engines share it.
 export!(galva_rt_concat(x: *const Handle, y: *const Handle, over: *const c_char) -> *mut Handle = {
-    let x = unsafe { read(x) };
-    let y = unsafe { read(y) };
+    let x = rt_tensor!(x);
+    let y = rt_tensor!(y);
     match galva_tensor::ops::concat(x, y, &parse_one(over)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -716,7 +777,7 @@ export!(galva_rt_concat(x: *const Handle, y: *const Handle, over: *const c_char)
 // `int(text)` — the oracle's conversion: trimmed, plain base-ten, the same
 // message when the text is not a whole number.
 export!(galva_rt_text_to_int(text: *const StrHandle) -> c_longlong = {
-    let text = unsafe { read_str(text) };
+    let text = rt_str!(text);
     let trimmed = text.trim();
     match trimmed.parse::<i64>() {
         Ok(i) => i,
@@ -726,14 +787,14 @@ export!(galva_rt_text_to_int(text: *const StrHandle) -> c_longlong = {
 
 /// One axis name as a string — `over` for single-axis ops.
 fn parse_one(spec: *const c_char) -> String {
-    unsafe { CStr::from_ptr(spec) }
+    rt_cstr!(spec)
         .to_str()
         .unwrap_or_else(|_| fatal("axis name is not valid utf-8"))
         .to_string()
 }
 
 export!(galva_rt_pow_base(base: c_double, x: *const Handle) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     match galva_tensor::ops::pow_base(base as f32, x) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -741,7 +802,7 @@ export!(galva_rt_pow_base(base: c_double, x: *const Handle) -> *mut Handle = {
 });
 
 export!(galva_rt_pow_const(x: *const Handle, exponent: c_double) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     match galva_tensor::ops::pow_const(x, exponent as f32) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -749,7 +810,7 @@ export!(galva_rt_pow_const(x: *const Handle, exponent: c_double) -> *mut Handle 
 });
 
 export!(galva_rt_softmax(x: *const Handle, over: *const c_char) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     match galva_tensor::ops::softmax(x, &parse_one(over)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -757,7 +818,7 @@ export!(galva_rt_softmax(x: *const Handle, over: *const c_char) -> *mut Handle =
 });
 
 export!(galva_rt_argmax(x: *const Handle, over: *const c_char) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     match galva_tensor::ops::argmax(x, &parse_one(over)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -765,8 +826,8 @@ export!(galva_rt_argmax(x: *const Handle, over: *const c_char) -> *mut Handle = 
 });
 
 export!(galva_rt_gather(x: *const Handle, indices: *const Handle, over: *const c_char) -> *mut Handle = {
-    let x = unsafe { read(x) };
-    let indices = unsafe { read(indices) };
+    let x = rt_tensor!(x);
+    let indices = rt_tensor!(indices);
     match galva_tensor::ops::gather(x, indices, &parse_one(over)) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
@@ -776,8 +837,8 @@ export!(galva_rt_gather(x: *const Handle, indices: *const Handle, over: *const c
 // crossEntropy(logits, targets) — the classes axis is the one axis the logits
 // have and the targets do not, exactly the evaluator's rule.
 export!(galva_rt_cross_entropy(logits: *const Handle, targets: *const Handle) -> *mut Handle = {
-    let logits = unsafe { read(logits) };
-    let targets = unsafe { read(targets) };
+    let logits = rt_tensor!(logits);
+    let targets = rt_tensor!(targets);
     let missing: Vec<String> = logits
         .axes
         .iter()
@@ -797,9 +858,9 @@ export!(galva_rt_cross_entropy(logits: *const Handle, targets: *const Handle) ->
 // to the unfused composition, one kernel instead of twelve on device. Returns
 // the [pNext, mNext, vNext] list exactly as std's adam() contract requires.
 export!(galva_rt_adam_fused(p: *const Handle, m: *const Handle, v: *const Handle, lr: c_double) -> *mut ListHandle = {
-    let p = unsafe { read(p) };
-    let m = unsafe { read(m) };
-    let v = unsafe { read(v) };
+    let p = rt_tensor!(p);
+    let m = rt_tensor!(m);
+    let v = rt_tensor!(v);
     match galva_tensor::adam::adam_step(p, m, v, lr, 0.9, 0.999, 1e-8) {
         Ok((pn, mn, vn)) => {
             let elems = vec![
@@ -816,7 +877,7 @@ export!(galva_rt_adam_fused(p: *const Handle, m: *const Handle, v: *const Handle
 // rename — pairs come comma-joined as "from:to,from:to"; names are
 // compile-time literals in Galva source.
 export!(galva_rt_rename(x: *const Handle, spec: *const c_char) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     let spec = parse_one(spec);
     let mut pairs = Vec::new();
     for pair in spec.split(',') {
@@ -834,16 +895,56 @@ export!(galva_rt_rename(x: *const Handle, spec: *const c_char) -> *mut Handle = 
 // split(axis, into: [heads, headDim]) — the axis name is a compile-time
 // literal, the into axes are name+size pairs like constructor axes.
 export!(galva_rt_split(x: *const Handle, axis: *const c_char, names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
-    let x = unsafe { read(x) };
-    let into = unsafe { parse_axes(names, sizes, count) };
+    let x = rt_tensor!(x);
+    let into = rt_axes!(names, sizes, count);
     match galva_tensor::ops::split_axis(x, &parse_one(axis), into) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
     }
 });
 
+// batched/shuffled — data loading, not algebra. The permutation and tail
+// rules live in galva-tensor::data, shared with the interpreter by construction.
+export!(galva_rt_batched(x: *const Handle, n: c_longlong) -> *mut Handle = {
+    let x = rt_tensor!(x);
+    if n <= 0 {
+        fatal("`batched` needs a positive count, like `x.batched(32)`");
+    }
+    match galva_tensor::data::batched(x, n as usize) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_shuffled(x: *const Handle, seed: c_longlong) -> *mut Handle = {
+    let x = rt_tensor!(x);
+    match galva_tensor::data::shuffled(x, seed as u64) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_zero_grad(x: *const Handle) -> i32 = {
+    let x = rt_tensor!(x);
+    *x.grad.borrow_mut() = None;
+    0
+});
+
+export!(galva_rt_shape(x: *const Handle) -> *mut StrHandle = {
+    let x = rt_tensor!(x);
+    wrap_str(Rc::new(x.shape_words()))
+});
+
+export!(galva_rt_images(path_handle: *const StrHandle) -> *mut Handle = {
+    let path = rt_str!(path_handle).clone();
+    match galva_tensor::data::images(path.as_str()) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 export!(galva_rt_narrow(x: *const Handle, over: *const c_char, start: c_longlong, len: c_longlong) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     if start < 0 || len < 0 {
         fatal("`narrow` needs non-negative start and length");
     }
@@ -860,8 +961,8 @@ export!(galva_rt_train_batches(input: *const Handle, target: *const Handle, epoc
     if epochs < 1 {
         fatal("`epochs:` is a positive count");
     }
-    let input = unsafe { read(input) };
-    let target = unsafe { read(target) };
+    let input = rt_tensor!(input);
+    let target = rt_tensor!(target);
     let Some(lead) = input.axes.first() else {
         fatal("the input has no batch axis");
     };
@@ -873,7 +974,7 @@ export!(galva_rt_train_batches(input: *const Handle, target: *const Handle, epoc
 
 // Narrow on the leading axis, whichever it is — the batch slice of `train`.
 export!(galva_rt_narrow0(x: *const Handle, start: c_longlong, len: c_longlong) -> *mut Handle = {
-    let x = unsafe { read(x) };
+    let x = rt_tensor!(x);
     let Some(lead) = x.axes.first() else {
         fatal("the input has no batch axis");
     };
@@ -885,18 +986,24 @@ export!(galva_rt_narrow0(x: *const Handle, start: c_longlong, len: c_longlong) -
 });
 
 export!(galva_rt_iota(names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
+    let axes = rt_axes!(names, sizes, count);
     if axes.len() != 1 {
         fatal("`iota` takes exactly one axis");
     }
-    wrap(galva_tensor::ops::iota(axes[0].clone()))
+    match galva_tensor::ops::iota(axes[0].clone()) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 export!(galva_rt_causal_mask(size: c_longlong) -> *mut Handle = {
     if size < 0 {
         fatal("`causalMask` needs a non-negative size");
     }
-    wrap(galva_tensor::ops::causal_mask(size as usize, size as usize))
+    match galva_tensor::ops::causal_mask(size as usize, size as usize) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
 });
 
 // Scalar helpers — the compiled scalar forms of the math builtins and `**`.
@@ -946,7 +1053,7 @@ export!(galva_rt_print_i64(v: c_longlong) -> i32 = {
 });
 
 export!(galva_rt_print_cstr(text: *const c_char) -> i32 = {
-    let text = unsafe { CStr::from_ptr(text) }
+    let text = rt_cstr!(text)
         .to_str()
         .unwrap_or_else(|_| fatal("string is not valid utf-8"));
     println!("{text}");
@@ -997,7 +1104,7 @@ export!(galva_rt_list_new() -> *mut ListHandle = {
 });
 
 export!(galva_rt_list_clone(handle: *const ListHandle) -> *mut ListHandle = {
-    wrap_list(unsafe { read_list(handle) }.clone())
+    wrap_list(rt_list!(handle).clone())
 });
 
 // Drop one handle. `elem_tag` tells what the words are — compile-time type
@@ -1044,17 +1151,17 @@ export!(galva_rt_list_drop(handle: *mut ListHandle, _elem_tag: c_longlong) -> i3
 // Push one word. For tensor elements the word is a handle the runtime clones
 // first — the list owns the clone, the caller keeps its own handle.
 export!(galva_rt_list_push(handle: *const ListHandle, word: c_longlong, elem_tag: c_longlong) -> i32 = {
-    let list = unsafe { read_list(handle) };
+    let list = rt_list!(handle);
     let word = if elem_tag == 1 {
-        let tensor = unsafe { read(word as *const Handle) };
+        let tensor = rt_tensor!(word as *const Handle);
         wrap(tensor.clone()) as c_longlong
     } else if elem_tag == 2 {
-        let text = unsafe { read_str(word as *const StrHandle) };
+        let text = rt_str!(word as *const StrHandle);
         wrap_str(text.clone()) as c_longlong
     } else if elem_tag == 3 {
-        wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
+        wrap_list(rt_list!(word as *const ListHandle).clone()) as c_longlong
     } else if elem_tag == 4 {
-        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
+        wrap_obj(rt_obj!(word as *const ObjHandle).clone()) as c_longlong
     } else {
         word
     };
@@ -1068,7 +1175,7 @@ export!(galva_rt_list_push(handle: *const ListHandle, word: c_longlong, elem_tag
 
 // Read one element — tensor elements come out as fresh owned clones.
 export!(galva_rt_list_get(handle: *const ListHandle, index: c_longlong, elem_tag: c_longlong) -> c_longlong = {
-    let list = unsafe { read_list(handle) };
+    let list = rt_list!(handle);
     let borrowed = list.borrow();
     let len = borrowed.elems.len() as c_longlong;
     if index < 0 || index >= len {
@@ -1076,15 +1183,15 @@ export!(galva_rt_list_get(handle: *const ListHandle, index: c_longlong, elem_tag
     }
     let word = borrowed.elems[index as usize];
     if elem_tag == 1 {
-        let tensor = unsafe { read(word as *const Handle) };
+        let tensor = rt_tensor!(word as *const Handle);
         wrap(tensor.clone()) as c_longlong
     } else if elem_tag == 2 {
-        let text = unsafe { read_str(word as *const StrHandle) };
+        let text = rt_str!(word as *const StrHandle);
         wrap_str(text.clone()) as c_longlong
     } else if elem_tag == 3 {
-        wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
+        wrap_list(rt_list!(word as *const ListHandle).clone()) as c_longlong
     } else if elem_tag == 4 {
-        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
+        wrap_obj(rt_obj!(word as *const ObjHandle).clone()) as c_longlong
     } else {
         word
     }
@@ -1094,17 +1201,17 @@ export!(galva_rt_list_get(handle: *const ListHandle, index: c_longlong, elem_tag
 // the replaced word drops exactly once: the same discipline as object member
 // writes, because it is the same ownership fact.
 export!(galva_rt_list_set(handle: *const ListHandle, index: c_longlong, word: c_longlong, elem_tag: c_longlong) -> i32 = {
-    let list = unsafe { read_list(handle) };
+    let list = rt_list!(handle);
     let word = if elem_tag == 1 {
-        let tensor = unsafe { read(word as *const Handle) };
+        let tensor = rt_tensor!(word as *const Handle);
         wrap(tensor.clone()) as c_longlong
     } else if elem_tag == 2 {
-        let text = unsafe { read_str(word as *const StrHandle) };
+        let text = rt_str!(word as *const StrHandle);
         wrap_str(text.clone()) as c_longlong
     } else if elem_tag == 3 {
-        wrap_list(unsafe { read_list(word as *const ListHandle) }.clone()) as c_longlong
+        wrap_list(rt_list!(word as *const ListHandle).clone()) as c_longlong
     } else if elem_tag == 4 {
-        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
+        wrap_obj(rt_obj!(word as *const ObjHandle).clone()) as c_longlong
     } else {
         word
     };
@@ -1139,7 +1246,7 @@ export!(galva_rt_list_set(handle: *const ListHandle, index: c_longlong, word: c_
 });
 
 export!(galva_rt_list_len(handle: *const ListHandle) -> c_longlong = {
-    let list = unsafe { read_list(handle) };
+    let list = rt_list!(handle);
     list.borrow().elems.len() as c_longlong
 });
 
@@ -1174,7 +1281,7 @@ export!(galva_rt_str_new(bytes: *const c_char, len: c_longlong) -> *mut StrHandl
 });
 
 export!(galva_rt_str_clone(handle: *const StrHandle) -> *mut StrHandle = {
-    wrap_str(unsafe { read_str(handle) }.clone())
+    wrap_str(rt_str!(handle).clone())
 });
 
 export!(galva_rt_str_drop(handle: *mut StrHandle) -> i32 = {
@@ -1188,17 +1295,17 @@ export!(galva_rt_str_drop(handle: *mut StrHandle) -> i32 = {
 
 // `len` of text counts characters, never bytes — the oracle's rule.
 export!(galva_rt_str_len(handle: *const StrHandle) -> c_longlong = {
-    unsafe { read_str(handle) }.chars().count() as c_longlong
+    rt_str!(handle).chars().count() as c_longlong
 });
 
 export!(galva_rt_str_print(handle: *const StrHandle) -> i32 = {
-    println!("{}", unsafe { read_str(handle) }.as_str());
+    println!("{}", rt_str!(handle).as_str());
     0
 });
 
 export!(galva_rt_str_concat(a: *const StrHandle, b: *const StrHandle) -> *mut StrHandle = {
-    let mut out = unsafe { read_str(a) }.as_str().to_string();
-    out.push_str(unsafe { read_str(b) }.as_str());
+    let mut out = rt_str!(a).as_str().to_string();
+    out.push_str(rt_str!(b).as_str());
     wrap_str(Rc::new(out))
 });
 
@@ -1225,7 +1332,7 @@ export!(galva_rt_str_from_bool(v: c_longlong) -> *mut StrHandle = {
 // Tensor formatting mirrors print exactly: single values bare, larger
 // tensors as shape plus preview.
 export!(galva_rt_str_from_tensor(handle: *const Handle) -> *mut StrHandle = {
-    let t = unsafe { read(handle) };
+    let t = rt_tensor!(handle);
     let host = t.host_copy().unwrap_or_default();
     let text = if host.len() == 1 {
         format!("{:.4}", host[0])
@@ -1235,6 +1342,13 @@ export!(galva_rt_str_from_tensor(handle: *const Handle) -> *mut StrHandle = {
         format!("tensor({}) [{}]", t.shape_words(), preview.join(", "))
     };
     wrap_str(Rc::new(text))
+});
+
+// List interpolation is the printer's exact formatting, returned as text
+// instead of written to stdout.
+export!(galva_rt_str_from_list(handle: *const ListHandle, kind: c_longlong) -> *mut StrHandle = {
+    let list = rt_list!(handle);
+    wrap_str(Rc::new(format!("[{}]", format_list_elems(list, kind))))
 });
 
 // ---------------------------------------------------------------------------
@@ -1262,32 +1376,32 @@ export!(galva_rt_obj_new() -> *mut ObjHandle = {
 });
 
 export!(galva_rt_obj_clone(handle: *const ObjHandle) -> *mut ObjHandle = {
-    wrap_obj(unsafe { read_obj(handle) }.clone())
+    wrap_obj(rt_obj!(handle).clone())
 });
 
 // Insert or replace a key. Tensor elements are cloned — the object owns the
 // clone, the caller keeps its own handle.
 export!(galva_rt_obj_set(handle: *const ObjHandle, key: *const c_char, word: c_longlong, tag: c_longlong, aux: c_longlong) -> i32 = {
-    let obj = unsafe { read_obj(handle) };
-    let key = unsafe { CStr::from_ptr(key) }
+    let obj = rt_obj!(handle);
+    let key = rt_cstr!(key)
         .to_str()
         .unwrap_or_else(|_| fatal("object key is not valid utf-8"))
         .to_string();
     // The object owns a clone of every reference value — the caller keeps
     // its own handle, the same discipline as list pushes.
     let word = if tag == 1 {
-        let tensor = unsafe { read(word as *const Handle) };
+        let tensor = rt_tensor!(word as *const Handle);
         wrap(tensor.clone()) as c_longlong
     } else if tag == 2 {
-        let list = unsafe { read_list(word as *const ListHandle) };
+        let list = rt_list!(word as *const ListHandle);
         wrap_list(list.clone()) as c_longlong
     } else if tag == 3 {
-        let text = unsafe { read_str(word as *const StrHandle) };
+        let text = rt_str!(word as *const StrHandle);
         wrap_str(text.clone()) as c_longlong
     } else if tag == 4 {
         // Object handles — layer instances are the same store underneath, so
         // one tag covers both (ADR 0004).
-        wrap_obj(unsafe { read_obj(word as *const ObjHandle) }.clone()) as c_longlong
+        wrap_obj(rt_obj!(word as *const ObjHandle).clone()) as c_longlong
     } else {
         word
     };
@@ -1337,8 +1451,8 @@ fn drop_obj_word(word: c_longlong, tag: c_longlong, aux: c_longlong) {
 // Read a key — reference elements come out as fresh owned clones. A missing
 // key is a hard error in words, like every runtime contract violation.
 export!(galva_rt_obj_get(handle: *const ObjHandle, key: *const c_char) -> c_longlong = {
-    let obj = unsafe { read_obj(handle) };
-    let key = unsafe { CStr::from_ptr(key) }
+    let obj = rt_obj!(handle);
+    let key = rt_cstr!(key)
         .to_str()
         .unwrap_or_else(|_| fatal("object key is not valid utf-8"));
     let entries = obj.borrow();
@@ -1346,16 +1460,16 @@ export!(galva_rt_obj_get(handle: *const ObjHandle, key: *const c_char) -> c_long
         fatal(&format!("object has no key `{key}`"));
     };
     if *tag == 1 {
-        let tensor = unsafe { read(*word as *const Handle) };
+        let tensor = rt_tensor!(*word as *const Handle);
         wrap(tensor.clone()) as c_longlong
     } else if *tag == 2 {
-        let list = unsafe { read_list(*word as *const ListHandle) };
+        let list = rt_list!(*word as *const ListHandle);
         wrap_list(list.clone()) as c_longlong
     } else if *tag == 3 {
-        let text = unsafe { read_str(*word as *const StrHandle) };
+        let text = rt_str!(*word as *const StrHandle);
         wrap_str(text.clone()) as c_longlong
     } else if *tag == 4 {
-        wrap_obj(unsafe { read_obj(*word as *const ObjHandle) }.clone()) as c_longlong
+        wrap_obj(rt_obj!(*word as *const ObjHandle).clone()) as c_longlong
     } else {
         *word
     }
@@ -1363,7 +1477,7 @@ export!(galva_rt_obj_get(handle: *const ObjHandle, key: *const c_char) -> c_long
 
 // `len` of an object is its member count — the oracle's rule.
 export!(galva_rt_obj_len(handle: *const ObjHandle) -> c_longlong = {
-    unsafe { read_obj(handle) }.borrow().len() as c_longlong
+    rt_obj!(handle).borrow().len() as c_longlong
 });
 
 export!(galva_rt_obj_drop(handle: *mut ObjHandle) -> i32 = {
@@ -1387,8 +1501,8 @@ export!(galva_rt_obj_drop(handle: *mut ObjHandle) -> i32 = {
 // tensor(list, axes:) — the data comes from a compiled list of numbers.
 // elem_tag: 0 int words, 1 float-bitcast words.
 export!(galva_rt_tensor_from_list(list_handle: *const ListHandle, elem_tag: c_longlong, names: *const c_char, sizes: *const c_longlong, count: usize) -> *mut Handle = {
-    let axes = unsafe { parse_axes(names, sizes, count) };
-    let list = unsafe { read_list(list_handle) };
+    let axes = rt_axes!(names, sizes, count);
+    let list = rt_list!(list_handle);
     let borrowed = list.borrow();
     let expect: usize = axes.iter().map(|a| a.size).product();
     if expect != borrowed.elems.len() {
@@ -1418,8 +1532,8 @@ export!(galva_rt_tensor_from_list(list_handle: *const ListHandle, elem_tag: c_lo
 // from targets; argmax over it per cell, ids compared exactly, fraction as a
 // float word bitcast like every float builtin.
 export!(galva_rt_accuracy(logits_handle: *const Handle, targets_handle: *const Handle) -> c_longlong = {
-    let logits = unsafe { read(logits_handle) };
-    let targets = unsafe { read(targets_handle) };
+    let logits = rt_tensor!(logits_handle);
+    let targets = rt_tensor!(targets_handle);
     let missing: Vec<usize> = logits
         .axes
         .iter()
@@ -1472,7 +1586,7 @@ export!(galva_rt_accuracy(logits_handle: *const Handle, targets_handle: *const H
 // parsing: big-endian dimensions, pixels normalized to 0..1 for images,
 // raw ids for labels. Axes are `examples` x `pixels` and `examples`.
 export!(galva_rt_idx_images(path_handle: *const StrHandle) -> *mut Handle = {
-    let path = unsafe { read_str(path_handle) }.clone();
+    let path = rt_str!(path_handle).clone();
     let bytes = std::fs::read(path.as_str())
         .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
     if bytes.len() < 16 || bytes[0..4] != [0, 0, 0x08, 0x03] {
@@ -1499,7 +1613,7 @@ export!(galva_rt_idx_images(path_handle: *const StrHandle) -> *mut Handle = {
 });
 
 export!(galva_rt_idx_labels(path_handle: *const StrHandle) -> *mut Handle = {
-    let path = unsafe { read_str(path_handle) }.clone();
+    let path = rt_str!(path_handle).clone();
     let bytes = std::fs::read(path.as_str())
         .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
     if bytes.len() < 8 || bytes[0..4] != [0, 0, 0x08, 0x01] {
@@ -1521,7 +1635,7 @@ export!(galva_rt_idx_labels(path_handle: *const StrHandle) -> *mut Handle = {
 // deterministic sorted-character vocabulary of its own contents, ids
 // concatenated in sorted file order.
 export!(galva_rt_text_corpus(path_handle: *const StrHandle) -> *mut Handle = {
-    let path = unsafe { read_str(path_handle) }.clone();
+    let path = rt_str!(path_handle).clone();
     let mut ids: Vec<f32> = Vec::new();
     for one in expand_glob_rt(path.as_str()) {
         let text = std::fs::read_to_string(&one)
@@ -1542,7 +1656,7 @@ export!(galva_rt_text_corpus(path_handle: *const StrHandle) -> *mut Handle = {
 });
 
 export!(galva_rt_char_tokens(path_handle: *const StrHandle) -> *mut ObjHandle = {
-    let path = unsafe { read_str(path_handle) }.clone();
+    let path = rt_str!(path_handle).clone();
     let text = std::fs::read_to_string(path.as_str())
         .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
     let mut chars: Vec<char> = text.chars().collect();
@@ -1570,13 +1684,13 @@ export!(galva_rt_char_tokens(path_handle: *const StrHandle) -> *mut ObjHandle = 
 
 // detokenize(ids, path) — ids back to text with the same vocabulary rule.
 export!(galva_rt_detokenize(ids_handle: *const Handle, path_handle: *const StrHandle) -> *mut StrHandle = {
-    let path = unsafe { read_str(path_handle) }.clone();
+    let path = rt_str!(path_handle).clone();
     let text = std::fs::read_to_string(path.as_str())
         .unwrap_or_else(|e| fatal(&format!("cannot read `{}`: {e}", path.as_str())));
     let mut vocab: Vec<char> = text.chars().collect();
     vocab.sort_unstable();
     vocab.dedup();
-    let ids = unsafe { read(ids_handle) };
+    let ids = rt_tensor!(ids_handle);
     let host = match ids.host_copy() {
         Ok(h) => h,
         Err(e) => fatal(&e.to_string()),

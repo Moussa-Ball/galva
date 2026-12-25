@@ -749,7 +749,7 @@ impl<'ctx> Compiler<'ctx> {
         );
         self.module.add_function(
             "galva_rt_print_object",
-            i64t.fn_type(&[ptr.into(), ptr.into()], false),
+            i64t.fn_type(&[ptr.into(), ptr.into(), i64t.into()], false),
             None,
         );
 
@@ -913,6 +913,30 @@ impl<'ctx> Compiler<'ctx> {
             None,
         );
         self.module.add_function(
+            "galva_rt_str_from_list",
+            ptr.fn_type(&[ptr.into(), i64t.into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_shape", ptr.fn_type(&[ptr.into()], false), None);
+        self.module.add_function(
+            "galva_rt_batched",
+            ptr.fn_type(&[ptr.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_shuffled",
+            ptr.fn_type(&[ptr.into(), i64t.into()], false),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_zero_grad",
+            i64t.fn_type(&[ptr.into()], false),
+            None,
+        );
+        self.module
+            .add_function("galva_rt_images", ptr.fn_type(&[ptr.into()], false), None);
+        self.module.add_function(
             "galva_rt_tensor_from_list",
             ptr.fn_type(
                 &[ptr.into(), i64t.into(), ptr.into(), ptr.into(), i64t.into()],
@@ -1073,6 +1097,9 @@ impl<'ctx> Compiler<'ctx> {
             .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         for (i, size) in sizes.iter().enumerate() {
             let idx = self.i64().const_int(i as u64, false);
+            // SAFETY: the alloca is an array of exactly the length this loop
+            // enumerates, `idx` is that enumeration index, and the leading zero
+            // indexes the array object itself.
             let ptr = unsafe {
                 self.builder
                     .build_gep(
@@ -2701,6 +2728,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     if name == "idxImages" || name == "idxLabels" {
                         return self.idx_call(name, args);
+                    }
+                    if name == "images" && !user_defined {
+                        return self.images_call(args);
                     }
                     if name == "accuracy" {
                         return self.accuracy_call(args);
@@ -5485,6 +5515,17 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop(handle)?;
                 return Ok(Val::Int(self.i64().const_int(0, false)));
             }
+            ("zeroGrad", true) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_zero_grad")
+                    .expect("declared in the runtime");
+                self.builder
+                    .build_call(function, &[handle.into()], "zerograd")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                self.emit_drop(handle)?;
+                return Ok(Val::NoneLit);
+            }
             ("zerosLike", true) => self.rt_call_tensor("galva_rt_zeros_like", &[handle.into()]),
             ("descend", false) if args.len() == 1 => {
                 let lr = self.expr(&args[0].value)?;
@@ -5775,6 +5816,57 @@ impl<'ctx> Compiler<'ctx> {
                 self.emit_drop(handle)?;
                 result.map(Val::Tensor)
             }
+            "batched" => {
+                if args.len() != 1 || args[0].name.is_some() {
+                    self.emit_drop(handle)?;
+                    return err("`batched` needs a positive count, like `x.batched(32)`");
+                }
+                let v = self.expr(&args[0].value)?;
+                let n = self.as_int(v)?;
+                let result = self.rt_call_tensor("galva_rt_batched", &[handle.into(), n.into()]);
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
+            "shuffled" => {
+                if args.len() > 1 {
+                    self.emit_drop(handle)?;
+                    return err("`shuffled` takes at most `seed:` — `x.shuffled(seed: 7)`");
+                }
+                let seed = if let Some(arg) = args.first() {
+                    if arg.name.is_some()
+                        && arg.name.as_ref().map(|i| i.name.as_str()) != Some("seed")
+                    {
+                        self.emit_drop(handle)?;
+                        return err("`shuffled` takes `seed:` — `x.shuffled(seed: 7)`");
+                    }
+                    let v = self.expr(&arg.value)?;
+                    self.as_int(v)?
+                } else {
+                    self.i64().const_int(42, false)
+                };
+                let result =
+                    self.rt_call_tensor("galva_rt_shuffled", &[handle.into(), seed.into()]);
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
+            "softmax" => {
+                if args.len() != 1 || args[0].name.as_ref().map(|i| i.name.as_str()) != Some("over")
+                {
+                    self.emit_drop(handle)?;
+                    return err("`x.softmax` needs its axis — `x.softmax(over: dim)`");
+                }
+                let over = Self::axis_name_of(&args[0].value)?;
+                let ov = self
+                    .builder
+                    .build_global_string_ptr(&over, "softmaxax")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                let result = self.rt_call_tensor(
+                    "galva_rt_softmax",
+                    &[handle.into(), ov.as_pointer_value().into()],
+                );
+                self.emit_drop(handle)?;
+                result.map(Val::Tensor)
+            }
             _ => {
                 self.emit_drop(handle)?;
                 err(format!(
@@ -5861,6 +5953,9 @@ impl<'ctx> Compiler<'ctx> {
             let v = self.expr(size_expr)?;
             let size = self.as_int(v)?;
             let idx = self.i64().const_int(i as u64, false);
+            // SAFETY: the alloca is an array of exactly the length this loop
+            // enumerates, `idx` is that enumeration index, and the leading zero
+            // indexes the array object itself.
             let ptr = unsafe {
                 self.builder
                     .build_gep(
@@ -5926,6 +6021,9 @@ impl<'ctx> Compiler<'ctx> {
                 _ => return err("tensor data entries must be numbers"),
             };
             let idx = self.i64().const_int(i as u64, false);
+            // SAFETY: the alloca is an array of exactly the length this loop
+            // enumerates, `idx` is that enumeration index, and the leading zero
+            // indexes the array object itself.
             let ptr = unsafe {
                 self.builder
                     .build_gep(
@@ -8188,8 +8286,21 @@ impl<'ctx> Compiler<'ctx> {
                     _ => err("tensor formatting did not return a string — internal error"),
                 };
             }
-            Val::List(_, _) => {
-                return err("interpolating a list is not in the compiled subset yet");
+            Val::List(p, lty) => {
+                let function = self
+                    .module
+                    .get_function("galva_rt_str_from_list")
+                    .expect("declared in the runtime");
+                let kind = self.i64().const_int(lty.print_kind(), false);
+                let call = self
+                    .builder
+                    .build_call(function, &[p.into(), kind.into()], "sfl")
+                    .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+                self.emit_drop_list(p, lty)?;
+                return match call.try_as_basic_value() {
+                    either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(h)) => Ok(h),
+                    _ => err("list formatting did not return a string — internal error"),
+                };
             }
             Val::Object(_, _) => {
                 return err("interpolating an object is not in the compiled subset yet");
@@ -8293,6 +8404,22 @@ impl<'ctx> Compiler<'ctx> {
             .map_err(|e| CompileError::bare(format!("builder error: {e}")))?
             .into_float_value();
         Ok(Val::Float(f))
+    }
+
+    /// `images(path)` — the shared PGM/PPM loader, one algorithm with the
+    /// interpreter because both sides call galva-tensor::data.
+    fn images_call(&mut self, args: &[galva_syntax::ast::Arg]) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 1 {
+            return err("`images` needs a directory or glob");
+        }
+        let v = self.expr(&args[0].value)?;
+        let Val::Text(path) = v else {
+            self.drop_value(v)?;
+            return err("`images` needs a directory or glob");
+        };
+        let result = self.rt_call_tensor("galva_rt_images", &[path.into()]);
+        self.emit_drop_str(path)?;
+        result.map(Val::Tensor)
     }
 
     /// `idxImages(path)`/`idxLabels(path)` — the IDX data builtins, the
@@ -8426,6 +8553,11 @@ impl<'ctx> Compiler<'ctx> {
                     let result = self.rt_call_tensor("galva_rt_grad", &[handle.into()]);
                     self.emit_drop(handle)?;
                     result.map(Val::Tensor)
+                }
+                "shape" => {
+                    let result = self.rt_call_tensor("galva_rt_shape", &[handle.into()]);
+                    self.emit_drop(handle)?;
+                    result.map(Val::Text)
                 }
                 _ => {
                     self.emit_drop(handle)?;
@@ -8919,6 +9051,9 @@ impl<'ctx> Compiler<'ctx> {
             .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
         for (i, size) in sizes.iter().enumerate() {
             let idx = self.i64().const_int(i as u64, false);
+            // SAFETY: the alloca is an array of exactly the length this loop
+            // enumerates, `idx` is that enumeration index, and the leading zero
+            // indexes the array object itself.
             let ptr = unsafe {
                 self.builder
                     .build_gep(
@@ -9587,7 +9722,11 @@ impl<'ctx> Compiler<'ctx> {
                 self.builder
                     .build_call(
                         function,
-                        &[p.into(), global.as_pointer_value().into()],
+                        &[
+                            p.into(),
+                            global.as_pointer_value().into(),
+                            i64t.const_int(n, false).into(),
+                        ],
                         "oprint",
                     )
                     .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;

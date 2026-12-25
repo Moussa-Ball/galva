@@ -32,7 +32,7 @@ batches = examples.batched(32)     // groups 32 consecutive examples
 shuffled = examples.shuffled(seed: 7)
 ```
 
-`x.batched(n)` groups `n` consecutive examples of the leading axis into a new leading `batch` axis; the last partial batch is dropped, because keeping it would change every downstream shape silently. `x.shuffled(seed:)` permutes the leading axis deterministically — same seed, same order, every run.
+`x.batched(n)` groups `n` consecutive examples of the leading axis into a new leading `batch` axis; the last partial batch is dropped, because keeping it would change every downstream shape silently. `x.shuffled(seed:)` permutes the leading axis deterministically — same seed, same order, every run. `images`, `batched` and `shuffled` compile natively too, with the same results as the interpreter.
 
 ## Errors in plain words
 

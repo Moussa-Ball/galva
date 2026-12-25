@@ -138,6 +138,30 @@ fn unknown_shapes_stay_silent() {
     assert!(msgs.is_empty(), "silence when shapes are unknown: {msgs:?}");
 }
 
+#[test]
+fn planned_kernel_example_checks_clean() {
+    // The grammar already reads kernels and the checker can validate this
+    // file statically, but it is not runnable Galva yet — examples-planned/
+    // holds it until custom kernels receive a roadmap milestone.
+    let file = "../../examples-planned/kernel-norm.gva";
+    let source = std::fs::read_to_string(file).expect("planned example exists");
+    let parsed = galva_syntax::parser::parse_str(&source);
+    assert!(!parsed.diagnostics.has_errors(), "{file} must parse");
+    let mut checker = galva_types::Checker::new();
+    checker.base_dir = std::path::Path::new(file).parent().map(|p| p.to_path_buf());
+    checker.check_program(&parsed.program);
+    let checked = galva_types::dedupe(checker.diagnostics);
+    assert!(
+        !checked.has_errors(),
+        "{file} must check clean: {:?}",
+        checked
+            .items
+            .iter()
+            .map(|d| d.headline())
+            .collect::<Vec<_>>()
+    );
+}
+
 // ---- the examples that run today must all check clean ----
 
 #[test]
@@ -148,7 +172,6 @@ fn runnable_examples_check_clean() {
         "../../examples/learn-xor.gva",
         "../../examples/learn-mnist.gva",
         "../../examples/tiny-gpt.gva",
-        "../../examples/kernel-norm.gva",
         "../../examples/mlp-std.gva",
         "../../examples/learn-linear.gva",
         "../../std/nn.gva",

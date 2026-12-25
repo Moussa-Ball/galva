@@ -8,7 +8,7 @@ as far as data loading is concerned.
 ## Context
 
 M4's scope promises data sources for text and images, and the aspirational examples
-(`vision.gva`, `learn-mnist.gva`, `train-loop.gva`) already write them:
+(`examples-planned/vision.gva`, `learn-mnist.gva`, `examples-planned/train-loop.gva`) already write them:
 
 ```galva
 data = images("mnist/train/")
@@ -67,7 +67,7 @@ compile time — the types and axis names of what a source yields — is checked
 - SPEC gains a data-sources section stating exactly this; open questions #1 and
   #3 are marked decided-as-far-as-data-loading (question #3 stays open for
   non-I/O error design).
-- `vision.gva` and `learn-mnist.gva` become writable for real; the tokenizer
+- `examples-planned/vision.gva` and `learn-mnist.gva` become writable for real; the tokenizer
   piece (`charTokens` exists today for tiny GPT) generalizes in a later slice.
 - Deferred honestly: image formats beyond the simplest decodable ones, sharded
   or streamed corpora larger than memory, asynchronous prefetching.

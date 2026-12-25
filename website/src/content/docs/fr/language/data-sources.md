@@ -32,7 +32,7 @@ batches = examples.batched(32)     // groupe 32 exemples consécutifs
 shuffled = examples.shuffled(seed: 7)
 ```
 
-`x.batched(n)` groupe `n` exemples consécutifs de l’axe initial dans un nouvel axe `batch` ; le dernier lot partiel est écarté, parce que le garder changerait silencieusement toutes les formes en aval. `x.shuffled(seed:)` permute l’axe initial de façon déterministe — même graine, même ordre, à chaque exécution.
+`x.batched(n)` groupe `n` exemples consécutifs de l’axe initial dans un nouvel axe `batch` ; le dernier lot partiel est écarté, parce que le garder changerait silencieusement toutes les formes en aval. `x.shuffled(seed:)` permute l’axe initial de façon déterministe — même graine, même ordre, à chaque exécution. `images`, `batched` et `shuffled` compilent aussi en natif, avec les mêmes résultats que l’interpréteur.
 
 ## Des erreurs en clair
 

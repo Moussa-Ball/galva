@@ -18,3 +18,6 @@ galva-eval = { version = "0.1.0", path = "../galva-eval" }
 galva-tensor = { version = "0.1.0", path = "../galva-tensor" }
 galva-syntax = { version = "0.1.0", path = "../galva-syntax" }
 galva-types = { version = "0.1.0", path = "../galva-types" }
+
+[lints]
+workspace = true

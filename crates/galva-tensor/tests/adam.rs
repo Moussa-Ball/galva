@@ -10,21 +10,24 @@ use std::rc::Rc;
 fn shaped(seed: u64) -> (Rc<Tensor>, Rc<Tensor>, Rc<Tensor>) {
     // One parameter with a gradient attached, plus moments — the state adam
     // actually sees, non-trivially distributed so ordering mistakes show.
-    let p = Tensor::randn(vec![Axis::new("dim", 8), Axis::new("hidden", 16)], seed);
+    let p = Tensor::randn(vec![Axis::new("dim", 8), Axis::new("hidden", 16)], seed).unwrap();
     let m = Tensor::randn(
         vec![Axis::new("dim", 8), Axis::new("hidden", 16)],
         seed + 100,
-    );
+    )
+    .unwrap();
     let v = Tensor::randn(
         vec![Axis::new("dim", 8), Axis::new("hidden", 16)],
         seed + 200,
-    );
+    )
+    .unwrap();
     // v must be positive — moments are — or the square root is noise either way.
     let v = ops::mul(&v, &v).expect("v positive");
     let g = Tensor::randn(
         vec![Axis::new("dim", 8), Axis::new("hidden", 16)],
         seed + 300,
-    );
+    )
+    .unwrap();
     *p.grad.borrow_mut() = Some(Box::new((*g).clone_leaf()));
     (p, m, v)
 }
@@ -42,12 +45,12 @@ fn unfused(
         let store = p.grad.borrow();
         Rc::new((**store.as_ref().expect("grad")).clone_leaf())
     };
-    let beta1 = Tensor::scalar(0.9f64 as f32);
-    let om1 = Tensor::scalar((1.0f64 - 0.9f64) as f32);
-    let beta2 = Tensor::scalar(0.999f64 as f32);
-    let om2 = Tensor::scalar((1.0f64 - 0.999f64) as f32);
-    let eps = Tensor::scalar(1e-8f64 as f32);
-    let lr_t = Tensor::scalar(lr as f32);
+    let beta1 = Tensor::scalar(0.9f64 as f32).unwrap();
+    let om1 = Tensor::scalar((1.0f64 - 0.9f64) as f32).unwrap();
+    let beta2 = Tensor::scalar(0.999f64 as f32).unwrap();
+    let om2 = Tensor::scalar((1.0f64 - 0.999f64) as f32).unwrap();
+    let eps = Tensor::scalar(1e-8f64 as f32).unwrap();
+    let lr_t = Tensor::scalar(lr as f32).unwrap();
 
     let mn = ops::add(
         &ops::mul(m, &beta1).expect("mul"),

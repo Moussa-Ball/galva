@@ -29,25 +29,39 @@ pub struct CudaError {
     pub message: String,
     /// The operation that failed ("cuMemAlloc", "loading libcublas.so.12", …).
     pub what: &'static str,
+    /// The CUDA driver result code when this error came from the driver.
+    /// Library-loading and validation failures have none.
+    pub(crate) code: Option<ffi::CuResult>,
 }
 
+const CUDA_ERROR_OUT_OF_MEMORY: ffi::CuResult = 2;
+
 impl CudaError {
+    /// True only for CUDA_ERROR_OUT_OF_MEMORY — never for any other failure
+    /// the driver or loader can report.
+    pub fn is_out_of_memory(&self) -> bool {
+        self.code == Some(CUDA_ERROR_OUT_OF_MEMORY)
+    }
+
     pub(crate) fn no_driver() -> Self {
         CudaError {
             message: "no CUDA driver — libcuda.so.1 is missing or has no usable device".into(),
             what: "loading libcuda.so.1",
+            code: None,
         }
     }
     pub(crate) fn missing_symbol(name: &'static str) -> Self {
         CudaError {
             message: format!("CUDA driver without {name} — driver too old for the CUDA 12 ABI"),
             what: "resolving driver symbols",
+            code: None,
         }
     }
     pub(crate) fn missing_library(name: &'static str) -> Self {
         CudaError {
             message: format!("{name} not found or missing symbols"),
             what: "loading a CUDA library",
+            code: None,
         }
     }
     pub(crate) fn from_code(fns: &ffi::DriverFns, code: ffi::CuResult, what: &'static str) -> Self {
@@ -61,7 +75,11 @@ impl CudaError {
                 format!("CUDA error {code}")
             }
         };
-        CudaError { message, what }
+        CudaError {
+            message,
+            what,
+            code: Some(code),
+        }
     }
 }
 
@@ -118,12 +136,26 @@ fn bucket_of(bytes: usize) -> usize {
     bytes.next_power_of_two()
 }
 
+#[cfg(test)]
+static MEM_ALLOC_ATTEMPTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn count_alloc_attempt() {
+    MEM_ALLOC_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(not(test))]
+fn count_alloc_attempt() {}
+
 impl Drop for DeviceInner {
     fn drop(&mut self) {
         // Every pooled block returns to the driver here — the one place memory
         // is truly released. Buffers still alive at this point cannot exist:
         // they hold an Rc to this inner, so the drop order proves them gone.
         if let Ok(fns) = ffi::driver() {
+            // SAFETY: the context is the live primary context retained for this
+            // device, and every pooled pointer was allocated against it and is
+            // freed nowhere else; drop order proves no buffer still uses them.
             unsafe {
                 (fns.cuCtxSetCurrent)(self.context);
                 for ptrs in self.pool.borrow().values() {
@@ -263,7 +295,29 @@ impl CudaDevice {
         // because drops return blocks to the pool rather than the driver.
         unsafe {
             let mut ptr: ffi::CuDevicePtr = 0;
-            ffi::check(fns, (fns.cuMemAlloc_v2)(&mut ptr, bucket), "cuMemAlloc")?;
+            count_alloc_attempt();
+            let first = (fns.cuMemAlloc_v2)(&mut ptr, bucket);
+            if first != 0 {
+                let first_error = CudaError::from_code(fns, first, "cuMemAlloc");
+                if !first_error.is_out_of_memory() {
+                    return Err(first_error);
+                }
+                // Out of memory can mean the cache itself is hoarding every free
+                // byte. Return only unused pooled blocks to the driver — blocks
+                // in use are unreachable by construction — then retry exactly once.
+                let cached: Vec<ffi::CuDevicePtr> = self
+                    .inner
+                    .pool
+                    .borrow_mut()
+                    .values_mut()
+                    .flat_map(|ptrs| ptrs.drain(..))
+                    .collect();
+                for cached_ptr in cached {
+                    (fns.cuMemFree_v2)(cached_ptr);
+                }
+                count_alloc_attempt();
+                ffi::check(fns, (fns.cuMemAlloc_v2)(&mut ptr, bucket), "cuMemAlloc")?;
+            }
             Ok(CudaBuffer {
                 ptr,
                 bytes,
@@ -285,6 +339,7 @@ impl CudaDevice {
                 message: "generated PTX contains non-ASCII bytes — comments must be                           plain ASCII; this is an engine bug, not user input"
                     .into(),
                 what: "validating PTX",
+                code: None,
             });
         }
         self.make_current()?;
@@ -398,6 +453,7 @@ impl CudaBuffer {
                     self.bytes
                 ),
                 what: "cuMemcpyHtoD",
+                code: None,
             });
         }
         let fns = ffi::driver()?;
@@ -407,6 +463,31 @@ impl CudaBuffer {
                 fns,
                 (fns.cuMemcpyHtoD_v2)(self.ptr, data.as_ptr() as *const c_void, data.len()),
                 "cuMemcpyHtoD",
+            )
+        }
+    }
+
+    /// Fill the allocation with one repeated 32-bit word — tensor constructors
+    /// use it for constant fills, avoiding a host copy of potentially gigabytes.
+    pub fn fill_u32(&self, word: u32) -> Result<()> {
+        if !self.bytes.is_multiple_of(4) {
+            return Err(CudaError {
+                message: format!(
+                    "fill_u32 on a {}-byte allocation — not a multiple of 4",
+                    self.bytes
+                ),
+                what: "cuMemsetD32",
+                code: None,
+            });
+        }
+        let fns = ffi::driver()?;
+        // SAFETY: the allocation is owned for self.bytes, and the element count
+        // is exactly that byte length divided by the word size.
+        unsafe {
+            ffi::check(
+                fns,
+                (fns.cuMemsetD32_v2)(self.ptr, word, self.bytes / 4),
+                "cuMemsetD32",
             )
         }
     }
@@ -622,6 +703,7 @@ pub fn sgemm_batched_row_major(
             return Err(CudaError {
                 message: format!("cuBLAS sgemm error {code}"),
                 what: "cublasSgemmStridedBatched",
+                code: None,
             });
         }
     }
@@ -660,6 +742,7 @@ fn cached_cublas_handle() -> Result<*mut c_void> {
             return Err(CudaError {
                 message: "cublasCreate failed".into(),
                 what: "creating a cuBLAS handle",
+                code: None,
             });
         }
         CUBLAS.with(|c| *c.borrow_mut() = Some(CublasHandle(handle)));
@@ -679,6 +762,7 @@ pub fn cublas_version() -> Result<i32> {
             return Err(CudaError {
                 message: "cublasCreate failed".into(),
                 what: "creating a cuBLAS handle",
+                code: None,
             });
         }
         let mut version = 0;
@@ -690,7 +774,65 @@ pub fn cublas_version() -> Result<i32> {
             Err(CudaError {
                 message: format!("cuBLAS error {code}"),
                 what: "cublasGetVersion",
+                code: None,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_memory_classification_is_exactly_driver_code_two() {
+        let mut error = CudaError {
+            message: "out of memory".into(),
+            what: "cuMemAlloc",
+            code: Some(2),
+        };
+        assert!(error.is_out_of_memory());
+        error.code = Some(1);
+        assert!(!error.is_out_of_memory());
+        error.code = None;
+        assert!(!error.is_out_of_memory());
+    }
+
+    #[test]
+    fn allocation_failure_frees_the_unused_cache_and_retries_once() {
+        if !is_available() {
+            eprintln!("skipping — no CUDA device on this machine");
+            return;
+        }
+        let device = CudaDevice::open(0).expect("device opens");
+        let cached = device.alloc(1024).expect("small allocation");
+        let bucket = bucket_of(1024);
+        drop(cached);
+        assert_eq!(
+            device.inner.pool.borrow().get(&bucket).map(Vec::len),
+            Some(1),
+            "the dropped block is cached before the failure"
+        );
+
+        MEM_ALLOC_ATTEMPTS.store(0, std::sync::atomic::Ordering::SeqCst);
+        // One TiB is beyond every current single GPU, so both driver calls fail
+        // deterministically; what the test pins is the recovery path between
+        // them, not a dependence on this machine's exact memory size.
+        let err = device
+            .alloc(1usize << 40)
+            .expect_err("an impossible allocation is an error");
+        assert!(
+            err.is_out_of_memory(),
+            "the driver classifies the impossible allocation as OOM: {err}"
+        );
+        assert_eq!(
+            MEM_ALLOC_ATTEMPTS.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "the driver is retried exactly once after the cache is freed: {err}"
+        );
+        assert!(
+            device.inner.pool.borrow().values().all(Vec::is_empty),
+            "the failed first attempt drained every unused cached block"
+        );
     }
 }

@@ -8,7 +8,7 @@ Proposed — completes the M4 scope word "tokenizers".
 
 M4's scope line promises tokenizers. Today exactly one exists: `charTokens`,
 the fixed character-level mapping tiny-gpt trains on. The aspirational
-pipeline of `hello.gva` writes `tokenize("bpe")` — a fixed vocabulary handed
+pipeline of `examples-planned/hello-gpt.gva` writes `tokenize("bpe")` — a fixed vocabulary handed
 to you from outside, which is precisely the wrong shape for Galva: a
 tokenizer is a *model trained on a corpus*, and in a language whose promise
 is progressive power, the user trains it like anything else.
@@ -68,7 +68,7 @@ subwords, and the docs state the trade-off instead of hiding it.
 
 - The M4 scope word "tokenizers" is satisfied honestly: the character floor
   plus a trainable subword tokenizer the user owns.
-- `hello.gva`'s pipeline (`tokenize("bpe")` on the fly) stays aspirational
+- `examples-planned/hello-gpt.gva`'s pipeline (`tokenize("bpe")` on the fly) stays aspirational
   for one honest reason: it writes the fixed-vocabulary style this ADR
   deliberately does not implement. The example is updated to the trainable
   form in the same change — the front page must show what the language

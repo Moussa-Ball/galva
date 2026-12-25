@@ -172,8 +172,8 @@ USAGE:
 
 COMMANDS:
     run <file.gva>     Run a Galva program in the reference interpreter
-                       (--device cpu|cuda — explicit selection, wins over
-                       everything; default auto: the GPU when one works)
+                       (--device auto|cpu|cuda — explicit selection, wins
+                       over everything; default auto: the GPU when one works)
     check <path>…      Parse and statically check files or directories
     fmt <file.gva>…    Format files in place (layout normalization, v1)
     build <file.gva>   Compile to a native executable via LLVM 18
@@ -214,12 +214,12 @@ fn format_files(args: &[String]) -> ExitCode {
 }
 
 fn run(args: &[String]) -> ExitCode {
-    // `--device cpu|cuda` selects where tensors are created for the whole run
-    // (SPEC §9): explicit selection always wins; without the flag, `auto` —
-    // the measured policy — probes the GPU lazily at first creation and falls
-    // back to the CPU when none works. Anything else in flag position is the
-    // file path.
-    let mut device = "auto";
+    // `--device auto|cpu|cuda` selects where tensors are created for the whole
+    // run (SPEC §9). Explicit selection always wins — even explicit `auto`,
+    // which must override a broken environment. Without the flag, placement
+    // resolves lazily at the first tensor: the environment, then auto. Every
+    // other dashed word is a CLI mistake, never a file name to guess at.
+    let mut device = None;
     let mut path = None;
     let mut i = 0;
     while i < args.len() {
@@ -228,12 +228,22 @@ fn run(args: &[String]) -> ExitCode {
                 eprintln!("`--device` needs a value: auto, cpu or cuda");
                 return ExitCode::FAILURE;
             };
-            device = value.as_str();
+            device = Some(value.as_str());
             i += 2;
         } else if let Some(rest) = args[i].strip_prefix("--device=") {
-            device = rest;
+            device = Some(rest);
             i += 1;
+        } else if args[i].starts_with('-') {
+            eprintln!(
+                "unknown option `{}` — `galva run` accepts `--device auto|cpu|cuda` and one file",
+                args[i]
+            );
+            return ExitCode::FAILURE;
         } else {
+            if path.is_some() {
+                eprintln!("`galva run` takes exactly one file — more than one file was given");
+                return ExitCode::FAILURE;
+            }
             path = Some(args[i].clone());
             i += 1;
         }
@@ -243,15 +253,16 @@ fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match device {
-        "auto" => {}
-        "cpu" => galva_tensor::placement::select_cpu(),
-        "cuda" => {
+        None => {}
+        Some("auto") => galva_tensor::placement::select_auto(),
+        Some("cpu") => galva_tensor::placement::select_cpu(),
+        Some("cuda") => {
             if let Err(err) = galva_tensor::placement::select_cuda(0) {
                 eprintln!("{}", err.0);
                 return ExitCode::FAILURE;
             }
         }
-        other => {
+        Some(other) => {
             eprintln!("unknown device `{other}` — expected auto, cpu or cuda");
             return ExitCode::FAILURE;
         }

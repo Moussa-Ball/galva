@@ -25,14 +25,16 @@ What exists today:
 - `galva fmt`, which normalizes the layout of a file.
 - `galva run`, the reference interpreter: named-axis tensors with autodiff, lists, objects,
   functions, closures, pipes and control flow. A small GPT trains in it end to end.
-- `galva build`, the native compiler: tiny-gpt, learn-xor, learn-linear and mlp-std compile
-  and train as machine code, byte-identical to the interpreter. The compiled subset is still
-  narrower than the interpreter — closures, nested lists and the declarative `layer` syntax
-  are being completed feature by feature.
+- `layer`, `model` and `train`, plus a standard library of layers, losses and optimizers
+  written in Galva itself.
+- `galva build`, the native compiler: every example in `examples/` compiles, and compiled
+  programs print byte for byte what the interpreter prints. A construct the compiler does not
+  support yet is refused with [E0301](/language/error-messages/).
+- An NVIDIA GPU backend, used by default when a GPU works.
 
-What does not exist yet: the declarative `layer` and `model` API, the high-level training
-helpers (`train`, `every`), CUDA, and the debugger. The five-line program below is the design
-the milestones are converging on — it parses today and runs as they land.
+What does not exist yet: ready-made models such as `GPT`, text generation helpers, the
+debugger, editor support, spiking neurons, and hand-written kernels. The short program below
+is the design the milestones are converging on — it parses today and runs as they land.
 
 ## The shape of a Galva program
 

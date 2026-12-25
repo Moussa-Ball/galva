@@ -1,5 +1,5 @@
 // A robot arm learning to reach a target in simulation.
-// This file parses today; it runs as the compiler milestones land.
+// Planned syntax — waits for roadmap milestone M10 (modalities and deployment).
 use galva.robotics
 
 agent Arm {

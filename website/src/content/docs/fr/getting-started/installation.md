@@ -26,7 +26,7 @@ Ce que vous pouvez en faire aujourd’hui :
 cargo run -- run examples/fibonacci.gva
 
 # Parser un fichier et signaler chaque problème, expliqué en phrases simples
-cargo run -- check examples/gpt-oss.gva
+cargo run -- check examples-planned/gpt-oss.gva
 
 # Normaliser la présentation d’un fichier
 cargo run -- fmt examples/fizzbuzz.gva
@@ -48,10 +48,15 @@ bonne réponse.
 
 `--device cpu` ou `--device cuda` sélectionne explicitement pour tout le run —
 entraînement compris — et un binaire compilé fait de même avec
-`GALVA_DEVICE=cuda` (ou `cpu`) dans son environnement. Un tenseur vit là où il
-a été créé ; mélanger les devices dans une même opération est une erreur,
-jamais un transfert silencieux. Une sélection explicite gagne toujours, sur
-`auto` comme sur l’environnement.
+`GALVA_DEVICE=cuda` (ou `cpu`) dans son environnement. L’option l’emporte sur
+l’environnement, qui l’emporte sur `auto`. Un tenseur vit là où il a été créé ;
+mélanger les devices dans une même opération est une erreur, jamais un transfert
+silencieux.
+
+Seul `auto` se replie sur le CPU. Si vous demandez `cuda` et qu’aucun GPU ne
+fonctionne, ou si `GALVA_DEVICE` contient une valeur inconnue, le programme
+s’arrête et dit pourquoi. Un tenseur trop grand pour la mémoire du GPU est aussi
+une erreur : elle donne la taille et indique comment lancer le programme sur le CPU.
 
 Une note de transition honnête : les convolutions calculent sur l’hôte pour
 l’instant — les noyaux vision sont le travail de M10. Sur un run GPU elles

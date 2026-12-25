@@ -15,6 +15,7 @@ pub mod adam;
 pub mod backward;
 mod census;
 pub(crate) mod cuda;
+pub mod data;
 pub mod ops;
 pub mod placement;
 
@@ -194,46 +195,75 @@ pub struct Tensor {
     pub node: Option<Node>,
 }
 
+fn element_count(axes: &[Axis]) -> Result<usize> {
+    axes.iter().try_fold(1usize, |acc, axis| acc.checked_mul(axis.size)).ok_or_else(|| {
+        let shape = axes
+            .iter()
+            .map(|a| format!("{} {}", a.name, a.size))
+            .collect::<Vec<_>>()
+            .join(" × ");
+        TensorError(format!(
+            "the shape {shape} describes more values than this machine can count — its element count overflows usize"
+        ))
+    })
+}
+
+fn host_alloc_error(values: usize) -> TensorError {
+    let bytes = values.saturating_mul(4);
+    let mib = bytes as f64 / (1024.0 * 1024.0);
+    TensorError(format!(
+        "a tensor of {values} values ({mib:.1} MiB) does not fit in host memory — memory allocation failed"
+    ))
+}
+
+fn host_vec(values: usize) -> Result<Vec<f32>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(values)
+        .map_err(|_| host_alloc_error(values))?;
+    Ok(data)
+}
+
 impl Tensor {
     // ---- constructors ----
 
-    pub(crate) fn raw(axes: Vec<Axis>, data: Vec<f32>) -> Rc<Tensor> {
+    pub(crate) fn raw(axes: Vec<Axis>, data: Vec<f32>) -> Result<Rc<Tensor>> {
         debug_assert_eq!(
             data.len(),
-            axes.iter().map(|a| a.size).product::<usize>(),
+            element_count(&axes).unwrap_or(usize::MAX),
             "data length must match the axes"
         );
         // Creation lands where placement says — the one funnel every
         // constructor pours through, so `--device cuda` needs exactly this
-        // one honest upload site and nothing else.
-        if let Some(device) = placement::creation_device() {
-            let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-            // Resource exhaustion is not a user error — host allocation aborts
-            // the process outright, and device allocation failing here is the
-            // same class of event, reported in plain words rather than hidden
-            // behind a silent CPU fallback (silence is how placements lie).
-            let buf = device
-                .alloc(bytes.len().max(4))
-                .and_then(|buf| {
-                    buf.copy_from_host(&bytes)?;
-                    Ok(buf)
-                })
-                .expect("CUDA device memory exhausted during tensor creation — the model does not fit on the selected device; this is a resource limit, not a compiler bug");
-            return Rc::new(Tensor {
+        // one honest upload site and nothing else. Allocation failure is a
+        // typed error: silent CPU fallback would make placement lie.
+        if let Some(device) = placement::creation_device()? {
+            let values = data.len();
+            let buf = crate::cuda::alloc_f32(&device, values)?;
+            if values > 0 {
+                // SAFETY: f32 is plain old data and the slice covers exactly the
+                // vector's initialized bytes for the duration of the copy. The
+                // device copy only reads those bytes before returning.
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, values * 4) };
+                buf.copy_from_host(bytes).map_err(|e| {
+                    TensorError(format!("copying a tensor to the GPU failed — {e}"))
+                })?;
+            }
+            return Ok(Rc::new(Tensor {
                 id: next_id(),
                 axes,
                 storage: Storage::Cuda(std::rc::Rc::new(buf)),
                 grad: RefCell::new(None),
                 node: None,
-            });
+            }));
         }
-        Rc::new(Tensor {
+        Ok(Rc::new(Tensor {
             id: next_id(),
             axes,
             storage: Storage::Cpu(data),
             grad: RefCell::new(None),
             node: None,
-        })
+        }))
     }
 
     /// A device-resident tensor from an existing CUDA allocation — crate-internal:
@@ -288,35 +318,51 @@ impl Tensor {
         })
     }
 
+    /// A constant leaf tensor. CUDA placement allocates and fills on-device:
+    /// a large `zeros` must fail against the GPU's real memory, not after
+    /// materializing a pointless copy in host memory first.
+    fn constant(axes: Vec<Axis>, value: f32) -> Result<Rc<Tensor>> {
+        let len = element_count(&axes)?;
+        if let Some(device) = placement::creation_device()? {
+            let buf = crate::cuda::alloc_f32(&device, len)?;
+            buf.fill_u32(value.to_bits())
+                .map_err(|e| TensorError(format!("filling a tensor on the GPU failed — {e}")))?;
+            return Ok(Tensor::raw_cuda(axes, buf));
+        }
+        let mut data = host_vec(len)?;
+        data.resize(len, value);
+        Tensor::raw(axes, data)
+    }
+
     /// A leaf tensor of zeros.
-    pub fn zeros(axes: Vec<Axis>) -> Rc<Tensor> {
-        let len: usize = axes.iter().map(|a| a.size).product();
-        Tensor::raw(axes, vec![0.0; len])
+    pub fn zeros(axes: Vec<Axis>) -> Result<Rc<Tensor>> {
+        Tensor::constant(axes, 0.0)
     }
 
     /// A leaf tensor of ones.
-    pub fn ones(axes: Vec<Axis>) -> Rc<Tensor> {
-        let len: usize = axes.iter().map(|a| a.size).product();
-        Tensor::raw(axes, vec![1.0; len])
+    pub fn ones(axes: Vec<Axis>) -> Result<Rc<Tensor>> {
+        Tensor::constant(axes, 1.0)
     }
 
     /// A leaf tensor filled with a constant.
-    pub fn full(axes: Vec<Axis>, value: f32) -> Rc<Tensor> {
-        let len: usize = axes.iter().map(|a| a.size).product();
-        Tensor::raw(axes, vec![value; len])
+    pub fn full(axes: Vec<Axis>, value: f32) -> Result<Rc<Tensor>> {
+        Tensor::constant(axes, value)
     }
 
     /// A leaf tensor of normally distributed random values (mean 0, variance 1),
     /// from a reproducible seed — reproducibility is a design promise.
-    pub fn randn(axes: Vec<Axis>, seed: u64) -> Rc<Tensor> {
-        let len: usize = axes.iter().map(|a| a.size).product();
+    pub fn randn(axes: Vec<Axis>, seed: u64) -> Result<Rc<Tensor>> {
+        let len = element_count(&axes)?;
         let mut rng = SmallRng::new(seed);
-        let data = (0..len).map(|_| rng.normal()).collect();
+        let mut data = host_vec(len)?;
+        for _ in 0..len {
+            data.push(rng.normal());
+        }
         Tensor::raw(axes, data)
     }
 
     /// A rank-0 tensor holding one number — how scalars meet tensors.
-    pub fn scalar(value: f32) -> Rc<Tensor> {
+    pub fn scalar(value: f32) -> Result<Rc<Tensor>> {
         Tensor::raw(Vec::new(), vec![value])
     }
 
@@ -374,9 +420,7 @@ pub fn to_cuda(tensor: &Rc<Tensor>, device: &galva_cuda::CudaDevice) -> Result<R
     }
     let data = tensor.host_copy()?;
     let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-    let buf = device
-        .alloc(bytes.len().max(4))
-        .map_err(|e| TensorError(format!("moving a tensor to the GPU failed — {e}")))?;
+    let buf = crate::cuda::alloc_f32(device, data.len())?;
     if !bytes.is_empty() {
         buf.copy_from_host(&bytes)
             .map_err(|e| TensorError(format!("copying a tensor to the GPU failed — {e}")))?;
@@ -401,7 +445,7 @@ impl Tensor {
                 ));
             }
         }
-        let expect: usize = axes.iter().map(|a| a.size).product();
+        let expect = element_count(&axes)?;
         if data.len() != expect {
             return err(format!(
                 "the axes describe {} values but {} were given",
@@ -409,7 +453,7 @@ impl Tensor {
                 data.len()
             ));
         }
-        Ok(Tensor::raw(axes, data))
+        Tensor::raw(axes, data)
     }
 
     // ---- inspection ----

@@ -2,6 +2,8 @@
 
 - **Status:** accepted
 - **Date:** 2026-12-16
+- **Amended:** 2026-12-25 — tolerance rule (§2), device selection (§5), convolution
+  crossing (§6). Each amendment is written in place, next to the decision it changes.
 
 ## Context
 
@@ -75,6 +77,14 @@ modes explicitly — byte-exact within-device, tolerance cross-device, never a
 silent mix. Deterministic-by-default keeps its meaning: same seed, same data,
 same hardware, same device — same bits.
 
+*Amendment, 2026-12-25.* "Relative 1e-5, absolute 1e-6 near zero" left the switch
+between the two undefined, and measurement exposed it: near their zeros `sin` and
+`cos` differ by 6e-3 in relative terms while the absolute difference stays around
+1e-6. The rule is now one formula, the one numerical test suites conventionally use,
+and the only bound the single-operation tests assert:
+`|cpu - gpu| <= 1e-6 + 1e-5 * |cpu|`, per element, for one operation given identical
+inputs. It does not bound a whole training run, where differences compound.
+
 ### 3. Kernels: cuBLAS for contraction, generated PTX for everything else, cuDNN deferred
 
 - `contract` dispatches to cuBLAS `sgemm` — the census's dominant op (46.5% of
@@ -118,6 +128,12 @@ considered and rejected as unpredictable: Galva's user must be able to reason
 about where a tensor lives — explicitness over cleverness, the same reason
 hidden copies were rejected in ADR 0016.
 
+*Amendment, 2026-12-25.* The measurement came in and `auto` is now the default: the
+GPU when one opens, the CPU otherwise (`benches/device-times.sh`, `benches/scaling.sh`).
+Only `auto` may fall back. A device requested by name, by flag or by `GALVA_DEVICE`, is
+honored or fails with the reason; an unknown `GALVA_DEVICE` value is an error. Running
+out of GPU memory is an error too, never a silent move to the CPU.
+
 ### 6. Ops without a CUDA kernel refuse in plain words — no silent fallback
 
 During the milestone, an op asked to run on CUDA tensors without a kernel
@@ -126,6 +142,14 @@ silent transfer-to-CPU would hide exactly the performance cliffs the
 benchmarks exist to expose. Coverage completeness for the training surface
 is the milestone's content, so the refusal list shrinks to empty for that
 surface by construction.
+
+*Amendment, 2026-12-25.* Convolution is the one exception, and it is a deliberate one.
+Once `auto` selected the GPU by default, refusing would have broken programs that ran
+the day before, for a reason their author never chose. `conv1d` and `conv2d` therefore
+copy operands down, compute on the host and return results and gradients to the device.
+The cost is documented and visible in the op census, which counts each crossing. Mixing
+a CPU operand with a GPU operand is still refused. CUDA convolution kernels are M10
+work; when they land the crossing goes away. No other operation may cross.
 
 ### 7. Backward rides free — and is verified on device
 

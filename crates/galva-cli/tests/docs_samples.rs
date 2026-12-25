@@ -30,6 +30,7 @@ enum Kind {
     Planned,
     Error(String),
     RunError(String),
+    BuildError(String),
 }
 
 #[derive(Debug)]
@@ -115,6 +116,9 @@ fn classify(before: &str) -> Kind {
             if inner == "planned" {
                 return Kind::Planned;
             }
+            if let Some(code) = inner.strip_prefix("build-error ") {
+                return Kind::BuildError(code.trim().to_string());
+            }
             if let Some(code) = inner.strip_prefix("run-error ") {
                 return Kind::RunError(code.trim().to_string());
             }
@@ -141,6 +145,28 @@ fn galva_cmd(root: &std::path::Path, cli: &str, cmd: &str, code: &str) -> String
         .output()
         .expect("galva runs");
     let _ = std::fs::remove_file(&probe);
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn galva_build(root: &std::path::Path, cli: &str, code: &str) -> String {
+    let probe = root.join(".docs-sample-probe.gva");
+    std::fs::write(&probe, format!("{code}\n")).expect("probe writes");
+    let artifact =
+        std::env::temp_dir().join(format!("galva-docs-sample-build-{}", std::process::id()));
+    let out = Command::new(cli)
+        .arg("build")
+        .arg(&probe)
+        .arg("-o")
+        .arg(&artifact)
+        .current_dir(root)
+        .output()
+        .expect("galva runs");
+    let _ = std::fs::remove_file(&probe);
+    let _ = std::fs::remove_file(&artifact);
     format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -208,6 +234,24 @@ fn docs_samples_match_their_classification() {
                 if !out.contains(want) {
                     let first = out.lines().next().unwrap_or("").to_string();
                     problems.push(format!("{label}: expected run-time {want}, got — {first}"));
+                }
+            }
+            Kind::BuildError(want) => {
+                // The sample itself is valid Galva — checking or running it is
+                // fine — but native compilation must refuse with the pinned code.
+                let checked = galva_check(&root, cli, &sample.code);
+                if !checked.contains("no problems found") {
+                    let first = checked.lines().next().unwrap_or("").to_string();
+                    problems.push(format!(
+                        "{label}: a build-error sample must be valid Galva first — {first}"
+                    ));
+                }
+                let out = galva_build(&root, cli, &sample.code);
+                if out.contains("no problems found") || !out.contains(want) {
+                    let first = out.lines().next().unwrap_or("").to_string();
+                    problems.push(format!(
+                        "{label}: expected build-time {want}, got — {first}"
+                    ));
                 }
             }
         }

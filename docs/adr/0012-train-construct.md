@@ -7,7 +7,7 @@ grounded in the machinery that exists today.
 
 ## Context
 
-`train` is the signature construct of the language — `hello.gva` on the front
+`train` is the signature construct of the language — `examples-planned/hello-gpt.gva` on the front
 page shows it, SPEC §10 writes it, and it parses today without executing. M4
 cannot close while the flagship example is a promise. The manual loop exists
 and is documented (SPEC §10 "implemented today"): `loss.backward()`,
@@ -85,7 +85,7 @@ The pieces, precisely:
 ## Consequences
 
 - SPEC §10's high-level form stops being aspirational; the exact semantics
-  above replace the sketch. `hello.gva` itself still needs `GPT`, `tokenize`
+  above replace the sketch. `examples-planned/hello-gpt.gva` itself still needs `GPT`, `tokenize`
   and `generate` — library pieces beyond this ADR — so the front page keeps
   its "runs as the milestones land" honesty until those exist; what stops
   being a promise here is the construct itself.

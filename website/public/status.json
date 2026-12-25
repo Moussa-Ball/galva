@@ -17,7 +17,7 @@
   "M2": {
    "title": "Checking",
    "state": "done",
-   "note": "galva check verifies names, types, shapes, none safety, units and annotations before running — zero false positives. The wrong-program catalogue pins every diagnostic code end to end, each documented EN/FR."
+   "note": "galva check verifies names, types, shapes, none safety, units and annotations before running — zero false positives. The wrong-program catalogue pins every diagnostic code end to end, each documented EN/FR, enforced by a test."
   },
   "M3": {
    "title": "Reference interpreter",
@@ -27,17 +27,17 @@
   "M4": {
    "title": "Standard library",
    "state": "done",
-   "note": "The full scope exists, tested and documented: Linear/Embedding layers, norms, attention, RoPE, convolutions, optimizers, losses, data sources for text and images, the trainable BPE tokenizer, and the train construct itself — XOR learned through nested library layers, a convolution trained end to end, a GPT training on real corpus. Runs in the reference interpreter; native compilation of these pieces is M5’s work."
+   "note": "The full scope exists, tested and documented: Linear/Embedding layers, norms, attention, RoPE, convolutions, optimizers, losses, data sources for text and images, the trainable BPE tokenizer, and the train construct itself — XOR learned through nested library layers, a convolution trained end to end, a GPT training on real corpus. Runs in both engines."
   },
   "M5": {
    "title": "Native CPU compiler",
    "state": "done",
-   "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter. The compiled subset covers layers end-to-end, closures capturing by reference across every boundary, objects nested and as layer members, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), the train construct itself, concat, rope, the int/float conversions — 97/97 parity tests byte-exact, deep native errors carry source locations, and the full pipeline (parse, check, compile) is fuzz-hardened against panics. The fusion campaign is done, measured to completion (ADR 0016): 2.1× kernel fusion on both sides, row-parallel contraction above the measured wash point, backward graph overhead measured at zero — the compiler-level tensor IR is sequenced to M6 where fusion into GPU kernels is the dominant lever."
+   "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter. The compiled subset covers layers end-to-end, closures capturing by reference across every boundary, objects nested and as layer members, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), the train construct itself, concat, rope, the int/float conversions — images/batched/shuffled, 105/105 parity tests byte-exact, deep native errors carry source locations, and the full pipeline (parse, check, compile) is fuzz-hardened against panics. The fusion campaign is done, measured to completion (ADR 0016): 2.1× kernel fusion on both sides, row-parallel contraction above the measured wash point, backward graph overhead measured at zero — the compiler-level tensor IR is sequenced to M11."
   },
   "M6": {
    "title": "CUDA backend",
    "state": "done",
-   "note": "tiny-gpt trains end-to-end on the GTX 1650 — per-op parity proven within documented tolerances, within-device determinism byte-exact across days and engines. CUDA beats the CPU oracle 2x on the standing benchmark (benches/device-times.sh) and 3x at dim-128 scale, widening with the model (benches/scaling.sh). The fused Adam primitive — byte-identical to the composition it replaces, proven in the test suite — cut device wall time a further 21% (benches/adam-fusion.sh). `auto` is the measured device policy: the GPU when one works, and the device-policy matrix is pinned byte-exact in the test suite. CUDA Graphs and IR-driven fusion are sequenced openly to M11, measurement recorded in ROADMAP slice 7."
+   "note": "tiny-gpt trains end-to-end on the GTX 1650 — per-op parity proven within documented tolerances, within-device determinism byte-exact across days and engines. CUDA beats the CPU oracle 2x on the standing benchmark (benches/device-times.sh) and 3x at dim-128 scale, widening with the model (benches/scaling.sh). The fused Adam primitive — byte-identical to the composition it replaces, proven in the test suite — cut device wall time a further 21% (benches/adam-fusion.sh). `auto` is the measured device policy: the GPU when one works, and the device-policy matrix is pinned byte-exact in the test suite. A device requested by name is honored or fails with the reason, and running out of GPU memory is an error, never a crash. Convolutions still compute on the CPU in a GPU run (CUDA kernels: M10). CUDA Graphs and IR-driven fusion are sequenced to M11."
   },
   "M7": {
    "title": "Learning debugger",

@@ -1,5 +1,7 @@
-//! Every example in `examples/` must parse without a single diagnostic.
-//! These files are the living proof of the specification.
+//! Every example in `examples/` and every planned example in
+//! `examples-planned/` must parse without a single diagnostic. These files
+//! are the living proof of the specification — today's grammar already knows
+//! tomorrow's syntax well enough to read it.
 
 use std::fs;
 use std::path::Path;
@@ -12,14 +14,20 @@ fn examples_dir() -> std::path::PathBuf {
 
 #[test]
 fn all_examples_parse_cleanly() {
-    let dir = examples_dir();
-    let mut files: Vec<_> = fs::read_dir(&dir)
-        .expect("examples directory exists")
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "gva"))
-        .collect();
+    let mut files = Vec::new();
+    for dir in [
+        examples_dir(),
+        examples_dir().with_file_name("examples-planned"),
+    ] {
+        let dir_files: Vec<_> = fs::read_dir(&dir)
+            .expect("examples directory exists")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "gva"))
+            .collect();
+        files.extend(dir_files);
+    }
     files.sort_by_key(|e| e.path());
-    assert!(!files.is_empty(), "no examples found in {}", dir.display());
+    assert!(!files.is_empty(), "no examples found");
 
     let mut failures = Vec::new();
     for entry in &files {

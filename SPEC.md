@@ -1,7 +1,7 @@
 # The Galva Language Specification
 
-**Version:** 0.1 (draft) · **Status:** Design — nothing in this document is implemented yet.
-Sections move to "Implemented" in `ROADMAP.md` as the compiler catches up.
+**Version:** 0.1 (draft) · **Status:** partly implemented. This document describes the whole
+language, including parts that do not run yet; `ROADMAP.md` records which milestones are done.
 
 This document is the source of truth for the language. Code, documentation and the website
 follow it. Changes to it require an Architecture Decision Record (`docs/adr/`).
@@ -209,6 +209,10 @@ Writing a type that does not exist is error E0114.
 The compiler checks every operation: `split` sizes must add up, `merge` must cover existing
 axes, indices must be within the axis range.
 
+Tensors start from a shape that names its axes: `zeros([rows, cols])`, `ones(…)`,
+`full([rows, cols], value: 2.0)`, `randn([rows, cols], seed: 1)`. A shape too large for the
+machine is a runtime error, never a crash.
+
 ### 6.4 Convolution: sliding by name
 
 A convolution is a sliding contraction, expressed entirely by name (ADR 0010):
@@ -387,17 +391,28 @@ up = Linear(dim, hidden * 2, copies: experts, spread: gpus)
   and the policy is measured, not guessed: CUDA beats the CPU oracle on every benchmark
   of record, toy sizes included, so `auto` probes device 0 lazily at the first tensor
   creation and keeps it when it opens. A machine without a working GPU simply runs on
-  the CPU, silently — that is the correct answer there, not a degradation.
-  Devices are explicit when it matters — a run selects its device (`galva run --device cpu|cuda`),
+  the CPU, silently — that is the correct answer there, not a degradation. The fallback
+  belongs to `auto` alone.
+  Devices are explicit when it matters — a run selects its device (`galva run --device auto|cpu|cuda`),
   and a tensor lives where it was created; mixing devices in one operation is a compile-time
-  or diagnostic error, never a silent transfer. An explicit selection always wins:
-  over `auto`, and over the environment.
-  Compiled binaries have no flag of their own yet; they select with the
-  `GALVA_DEVICE=cuda|cpu` environment variable — placement is process
-  configuration, as `CUDA_VISIBLE_DEVICES` already is.
+  or diagnostic error, never a silent transfer.
+- Precedence is exact: the `--device` flag, then the `GALVA_DEVICE=auto|cpu|cuda`
+  environment variable, then `auto`. Compiled binaries have no flag of their own yet;
+  they select with the environment — placement is process configuration, as
+  `CUDA_VISIBLE_DEVICES` already is. A device asked for by name is honored or the program
+  stops: `cuda` without a working GPU is an error carrying the driver's reason, and an
+  unknown value is an error listing the accepted ones. The environment is read at the
+  first tensor creation, so a program without tensors never depends on it.
+- A tensor that does not fit in GPU memory is a runtime error that says how large it was
+  and how to run on the CPU instead. The run never moves to the CPU by itself: where a
+  tensor lives is never changed behind the program's back.
 - Numerics across devices are honest about floating point: within one device both engines
-  are byte-exact; across devices — where summation order legitimately differs — comparisons
-  use relative tolerance 1e-5 per element (absolute 1e-6 near zero). GPU kernels are
+  are byte-exact. Across devices, summation order and the last bits of functions such as
+  `sin`, `log` and `exp` legitimately differ, so one operation given identical inputs
+  satisfies, for every element, `|cpu - gpu| <= 1e-6 + 1e-5 * |cpu|`. The absolute term
+  matters near zero, where a purely relative bound cannot hold. The bound covers one
+  operation: over a training run small differences compound, and two devices follow
+  different trajectories. GPU kernels are
   deterministic: fixed reduction orders, no floating-point atomics — same seed, same data,
   same device, same bits.
 - Device is an accelerator, never a semantics: a program means the same on every machine.

@@ -1130,3 +1130,90 @@ print(cos(tensor([0.0], axes: [n: 1])))\n",
         "3\n-3\n1\n0\n42\n7\n2.5\n0.0000\n1.0000\n",
     );
 }
+
+// ---------------------------------------------------------------------------
+// M6 parity gaps — data loading methods and tensor surface shared with the
+// interpreter. Oracles are the interpreter's bytes on CPU.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn batched_drops_the_tail() {
+    assert_output(
+        "batchedtail",
+        "x = iota([n: 5])\nprint(x.batched(2))\n",
+        "tensor(batch 2 × n 2) [0.000, 1.000, 2.000, 3.000]\n",
+    );
+}
+
+#[test]
+fn shuffled_rank_two_is_deterministic() {
+    assert_output(
+        "shuffledrank2",
+        "n = 4\nx = tensor([[1, 10], [2, 20], [3, 30], [4, 40]], axes: [n, dim: 2])\nprint(x.shuffled(seed: 7))\nprint(x.shuffled())\n",
+        "tensor(n 4 × dim 2) [1.000, 10.000, 3.000, 30.000]\ntensor(n 4 × dim 2) [3.000, 30.000, 2.000, 20.000]\n",
+    );
+}
+
+#[test]
+fn zero_grad_compiles() {
+    assert_output(
+        "zerograd",
+        "x = ones([dim: 2])\nx.zeroGrad()\nprint(\"zero\")\n",
+        "zero\n",
+    );
+}
+
+#[test]
+fn softmax_method_compiles() {
+    assert_output(
+        "softmaxmethod",
+        "dim = 4\nx = randn([dim], seed: 7)\nprint(x.softmax(over: dim))\n",
+        "tensor(dim 4) [0.003, 0.299, 0.465, 0.232]\n",
+    );
+}
+
+#[test]
+fn tensor_shape_member_compiles() {
+    assert_output(
+        "shapemember",
+        "n = 4\nx = tensor([[1, 10], [2, 20], [3, 30], [4, 40]], axes: [n, dim: 2])\nprint(x.shape)\n",
+        "n 4 × dim 2\n",
+    );
+}
+
+#[test]
+fn images_pgm_and_ppm_compile() {
+    let dir = std::env::temp_dir().join(format!("galva-parity-images-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gray.pgm"), b"P5\n2 2\n255\n\x00\x7f\xff\x40").unwrap();
+    std::fs::write(dir.join("color.ppm"), b"P6\n1 1\n255\n\xff\x00\x7f").unwrap();
+    let source = format!(
+        "print(images(\"{}/gray*.pgm\"))\nprint(images(\"{}/color*.ppm\"))\n",
+        dir.display(),
+        dir.display()
+    );
+    assert_output(
+        "imagespnm",
+        &source,
+        "tensor(batch 1 × height 2 × width 2 × channels 1) [0.000, 0.498, 1.000, 0.251]\ntensor(batch 1 × height 1 × width 1 × channels 3) [1.000, 0.000, 0.498]\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_interpolation_compiles() {
+    assert_output(
+        "listinterp",
+        "xs = [1, 2, 3]\nprint(\"xs {xs}\")\n",
+        "xs [1, 2, 3]\n",
+    );
+}
+
+#[test]
+fn full_constructor_interpreter_surface_is_paralleled() {
+    assert_output(
+        "fullparity",
+        "print(full([n: 2], value: 2.0))\n",
+        "tensor(n 2) [2.000, 2.000]\n",
+    );
+}

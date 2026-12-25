@@ -419,3 +419,27 @@ error[E0300]: division by zero — the right side is 0
     |     ^^^^^
 ```
 
+
+## E0301 — outside the native compilation subset
+
+**Status: Available** in `galva build`.
+
+`galva run` is the reference interpreter: when a program is valid Galva, it runs it. The native compiler is catching up slice by slice, so a correct program can still use a surface the native backend does not compile yet. E0301 is that honest refusal — never a guess, never a silent change of meaning. It is not an error in the program itself.
+
+This program checks and runs, but object interpolation is outside the compiled subset today:
+
+<!-- galva: build-error E0301 -->
+```galva
+obj = {name: "galva"}
+print("hello {obj}")
+```
+
+```text
+error[E0301]: interpolating an object is not in the compiled subset yet
+  --> probe.gva:2:7
+    |
+  2 | print("hello {obj}")
+    |       ^^^^^^^^^^^^^ here
+```
+
+The fix depends on the goal: run the program with `galva run`, or rewrite that one expression with operations the native backend already compiles. As native compilation covers more of the language, this page's example is updated by the test suite — a sample that starts compiling cannot keep its `build-error` marker.

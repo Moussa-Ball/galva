@@ -35,21 +35,22 @@ cargo test --workspace    # toute la suite : lexer, parser, diagnostics, tenseur
 cargo run -- run examples/fibonacci.gva        # les programmes scalaires tournent
 cargo run -- run examples/learn-xor.gva        # un réseau apprend XOR, de bout en bout
 sh scripts/download-mnist.sh                   # de vrais chiffres manuscrits
-cargo run --release -- run examples/learn-mnist.gva
+cargo run --release -- run --device cpu examples/learn-mnist.gva
 # step 0 loss 2.347 … test accuracy: 0.9588
-cargo run --release -- run examples/tiny-gpt.gva
+cargo run --release -- run --device cpu examples/tiny-gpt.gva
 # un petit GPT — attention, Adam — écrit en Galva pur, qui apprend Shakespeare :
-# step 100 loss 2.6285 … step 1800 loss 1.6884
+# step 100 loss 2.6276 … step 2000 loss 2.0541
 ```
 
 **M3 signifie que l’entraînement est réel.** Les tenseurs se propagent par *nom* d’axe, jamais par position. Chaque règle de rétropropagation est vérifiée par différences finies dans la suite de tests. Le résultat MNIST — 95,88 % sur les 10 000 chiffres du jeu de test complet — est produit par la commande exacte ci-dessus sur l’interpréteur de référence (CPU, f32), et le nombre dans `examples/learn-mnist.gva` est celui que cette commande affiche.
 
-**M4 est terminé — chaque mot de la ligne de scope existe, testé et documenté.** `Linear` et `Embedding` sont des couches de bibliothèque (train trouve leurs membres), les normes et l’attention causale vivent dans `std/nn.gva` en Galva pur, RoPE tourne les positions avec des angles vérifiés à la main, les convolutions glissent par nom d’axe avec des gradients vérifiés par différences finies (`examples/learn-conv.gva` apprend à travers l’une d’elles), Adam et AdamW sont des optimiseurs écrits en Galva même, `mseLoss` et `crossEntropy` couvrent les pertes, `text()`/`images()`/`batched`/`shuffled` chargent de vraies données avec des erreurs honnêtes, le tokenizer s’entraîne sur votre propre corpus (byte-pair encoding, décodage exact octet pour octet), et `train` lui-même s’exécute — `examples/train-xor.gva` apprend XOR à travers des couches de bibliothèque imbriquées avec des prédictions exactes. Le critère de sortie était déjà rempli — un petit GPT s’entraîne sur tinyshakespeare et génère du texte, tout en Galva (perte 2,63 → 1,69 sur 2000 pas) — et les pièces d’élargissement ont toutes atterri depuis. Les pièces ajoutées dans ce milestone s’exécutaient d’abord dans l’interpréteur de référence ; leur compilation native est le travail de M5 — les convolutions, le tokenizer entraînable et le construct `train` lui-même compilent aujourd’hui à l’identique, le reste suit le même chemin.
+**M4 est terminé — chaque mot de la ligne de scope existe, testé et documenté.** `Linear` et `Embedding` sont des couches de bibliothèque (train trouve leurs membres), les normes et l’attention causale vivent dans `std/nn.gva` en Galva pur, RoPE tourne les positions avec des angles vérifiés à la main, les convolutions glissent par nom d’axe avec des gradients vérifiés par différences finies (`examples/learn-conv.gva` apprend à travers l’une d’elles), Adam et AdamW sont des optimiseurs écrits en Galva même, `mseLoss` et `crossEntropy` couvrent les pertes, `text()`/`images()`/`batched`/`shuffled` chargent de vraies données avec des erreurs honnêtes, le tokenizer s’entraîne sur votre propre corpus (byte-pair encoding, décodage exact octet pour octet), et `train` lui-même s’exécute — `examples/train-xor.gva` apprend XOR à travers des couches de bibliothèque imbriquées avec des prédictions exactes. Le critère de sortie était déjà rempli — un petit GPT s’entraîne sur tinyshakespeare et génère du texte, tout en Galva (perte 2,63 → 2,05 sur 2000 pas) — et les pièces d’élargissement ont toutes atterri depuis. Les pièces ajoutées dans ce milestone s’exécutaient d’abord dans l’interpréteur de référence ; toutes compilent aujourd’hui en code natif, à l’octet près identiques à l’interpréteur.
 
 **Les limites honnêtes, dites clairement :**
 
-- L’interpréteur est une implémentation de référence. Il est correct, pas rapide — la compilation native est l’objet des étapes M5 et M6.
-- La vérification statique (M2) est en cours : `galva check` détecte les noms indéfinis, les incompatibilités de diffusion, les contractions invalides et les axes dupliqués, suit les formes à travers les fonctions utilisateur et les modules, et empêche d’utiliser sans vérification une valeur qui peut être `none` (E0110). Les unités de mesure manquent encore, et la sécurité de `none` ne traverse pas encore les appels de fonction.
-- Les constructions `layer`, `model`, `neuron`, `agent` et `kernel` parsent mais ne s’exécutent pas encore — les exemples sont écrits avec de simples fonctions et valeurs.
+- L’interpréteur est une implémentation de référence. Il privilégie la clarté à la vitesse. `galva build` compile le même programme en code natif.
+- La vérification statique (M2) est terminée : `galva check` vérifie les noms, les types, les formes à axes nommés, la sécurité de `none`, les unités de mesure et les annotations de type avant toute exécution, sans aucun faux positif sur les exemples exécutables. Un catalogue de programmes erronés (`tests/wrong/`) fige de bout en bout chaque diagnostic qu’un utilisateur peut rencontrer, chacun documenté dans ces pages. Limites connues : les types optionnels ne traversent pas les appels *non annotés*, la vérification des dtypes attend leur suivi dans le compilateur, et les unités sont vérifiées mais ne s’exécutent pas encore — c’est l’objet de M9.
+- `neuron`, `agent` et `kernel` parsent mais ne s’exécutent pas encore. Les programmes écrits pour la conception cible vivent dans `examples-planned/`, à part des exemples exécutables.
+- Les convolutions calculent sur le CPU même dans un run GPU ; les noyaux de convolution CUDA relèvent de M10.
 
-Chaque exemple dans `examples/` — et chaque bloc Galva de la spécification — est contraint de parser proprement par la suite de tests.
+Chaque exemple de `examples/` est vérifié et compilé par la suite de tests.

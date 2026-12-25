@@ -36,8 +36,8 @@ fn outer_product_by_name_union() {
 #[test]
 fn mismatched_shared_axis_is_an_error_in_plain_words() {
     galva_tensor::placement::select_cpu();
-    let a = Tensor::zeros(axes(&[("dim", 3)]));
-    let b = Tensor::zeros(axes(&[("dim", 4)]));
+    let a = Tensor::zeros(axes(&[("dim", 3)])).unwrap();
+    let b = Tensor::zeros(axes(&[("dim", 4)])).unwrap();
     let err = add(&a, &b).unwrap_err();
     assert!(
         err.0.contains("dim"),
@@ -155,6 +155,6 @@ fn rename_changes_meaning() {
 fn scalar_broadcast() {
     galva_tensor::placement::select_cpu();
     let x = Tensor::from_data(axes(&[("dim", 2)]), vec![2.0, 4.0]).unwrap();
-    let out = mul(&x, &Tensor::scalar(0.5)).unwrap();
+    let out = mul(&x, &Tensor::scalar(0.5).unwrap()).unwrap();
     assert_eq!(out.cpu(), vec![1.0, 2.0]);
 }

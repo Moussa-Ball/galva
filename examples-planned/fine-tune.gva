@@ -1,5 +1,5 @@
 // Fine-tune an existing model on your own data with LoRA.
-// This file parses today; it runs as the compiler milestones land.
+// Planned syntax — waits for roadmap milestone M11 (large models).
 use galva
 
 llama = load("llama-3-8b") -> adapt(lora(rank: 16))

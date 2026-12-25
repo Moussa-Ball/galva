@@ -35,21 +35,22 @@ cargo test --workspace    # the full suite: lexer, parser, diagnostics, tensors,
 cargo run -- run examples/fibonacci.gva        # scalar programs run
 cargo run -- run examples/learn-xor.gva        # a network learns XOR, end to end
 sh scripts/download-mnist.sh                   # real handwritten digits
-cargo run --release -- run examples/learn-mnist.gva
+cargo run --release -- run --device cpu examples/learn-mnist.gva
 # step 0 loss 2.347 … test accuracy: 0.9588
-cargo run --release -- run examples/tiny-gpt.gva
+cargo run --release -- run --device cpu examples/tiny-gpt.gva
 # a small GPT — attention, Adam — written in plain Galva, training on Shakespeare:
-# step 100 loss 2.6285 … step 1800 loss 1.6884
+# step 100 loss 2.6276 … step 2000 loss 2.0541
 ```
 
 **M3 means training is real.** Tensors broadcast by axis *name*, never by position. Every backward rule is verified against finite differences in the test suite. The MNIST result — 95.88% on the full 10,000-digit test set — is produced by the exact command above on the reference interpreter (CPU, f32), and the number in `examples/learn-mnist.gva` is the number that command prints.
 
-**M4 is done — every word of the scope line exists, tested and documented.** `Linear` and `Embedding` are library layers (train finds their members), norms and causal attention live in `std/nn.gva` in plain Galva, RoPE rotates positions with hand-verified angles, convolutions slide by axis name with gradcheck-verified gradients (`examples/learn-conv.gva` learns through one), Adam and AdamW are optimizers written in Galva itself, `mseLoss` and `crossEntropy` cover the losses, `text()`/`images()`/`batched`/`shuffled` load real data with honest errors, the tokenizer trains on your own corpus (byte-pair encoding, decode byte-exact), and `train` itself executes — `examples/train-xor.gva` learns XOR through nested library layers with exact predictions. The exit criterion was already met — a small GPT trains on tinyshakespeare and generates text, all in Galva (loss 2.63 → 1.69 over 2000 steps) — and the broadening pieces all landed since. The pieces added in this milestone first ran in the reference interpreter; their native compilation is M5's work — convolutions, the trainable tokenizer and the `train` construct itself compile byte-exact today, the rest follows the same path.
+**M4 is done — every word of the scope line exists, tested and documented.** `Linear` and `Embedding` are library layers (train finds their members), norms and causal attention live in `std/nn.gva` in plain Galva, RoPE rotates positions with hand-verified angles, convolutions slide by axis name with gradcheck-verified gradients (`examples/learn-conv.gva` learns through one), Adam and AdamW are optimizers written in Galva itself, `mseLoss` and `crossEntropy` cover the losses, `text()`/`images()`/`batched`/`shuffled` load real data with honest errors, the tokenizer trains on your own corpus (byte-pair encoding, decode byte-exact), and `train` itself executes — `examples/train-xor.gva` learns XOR through nested library layers with exact predictions. The exit criterion was already met — a small GPT trains on tinyshakespeare and generates text, all in Galva (loss 2.63 → 2.05 over 2000 steps) — and the broadening pieces all landed since. The pieces added in this milestone first ran in the reference interpreter; all of them compile natively today, byte-exact with the interpreter.
 
 **Honest limits, stated plainly:**
 
-- The interpreter is a tree-walking reference implementation. It is correct, not fast — native compilation is milestones M5 and M6.
+- The interpreter is a tree-walking reference implementation. It favors clarity over speed. `galva build` compiles the same program to native code.
 - Static checking (M2) is done: `galva check` verifies names, types, named-axis shapes, `none` safety, units of measure and type annotations before anything runs, with zero false positives on every runnable example. A catalogue of wrong programs (`tests/wrong/`) pins every diagnostic a user can meet end to end, each documented in these pages. Known limits, honestly: optional types do not cross *unannotated* calls, dtype checking waits on dtype tracking in the compiler, and units are checked but do not run yet — that runtime is M9.
-- The `layer`, `model`, `neuron`, `agent` and `kernel` constructs parse but do not execute yet — everything in the examples is written with plain functions and values.
+- `neuron`, `agent` and `kernel` parse but do not run yet. Programs written against the target design live in `examples-planned/`, apart from the runnable ones.
+- Convolutions compute on the CPU even in a GPU run; CUDA convolution kernels are M10 work.
 
-Every example in `examples/` — and every Galva block in the specification — is enforced to parse cleanly by the test suite.
+Every example in `examples/` is checked and compiled by the test suite.

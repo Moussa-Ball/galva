@@ -26,14 +26,18 @@ Ce qui existe aujourd’hui :
 - `galva run`, l’interpréteur de référence : tenseurs à axes nommés avec différentiation
   automatique, listes, objets, fonctions, fermetures, pipes et structures de contrôle.
   Un petit GPT s’y entraîne de bout en bout.
-- `galva build`, le compilateur natif : tiny-gpt, learn-xor, learn-linear et mlp-std compilent
-  et s’entraînent en code machine, à l’octet près identiques à l’interpréteur. Le sous-ensemble
-  compilé reste plus étroit que l’interpréteur — les fermetures, les listes imbriquées et la
-  syntaxe déclarative `layer` sont complétées pas à pas.
+- `layer`, `model` et `train`, avec une bibliothèque standard de couches, de pertes et
+  d’optimiseurs écrite en Galva.
+- `galva build`, le compilateur natif : tous les exemples de `examples/` compilent, et les
+  programmes compilés affichent à l’octet près ce qu’affiche l’interpréteur. Une construction
+  que le compilateur ne gère pas encore est refusée avec
+  [E0301](/fr/language/error-messages/).
+- Un backend GPU NVIDIA, utilisé par défaut quand un GPU fonctionne.
 
-Ce qui n’existe pas encore : l’API déclarative `layer` et `model`, les aides à l’entraînement
-de haut niveau (`train`, `every`), CUDA et le débogueur. Le programme de cinq lignes ci-dessous
-est le cap vers lequel les étapes convergent — il parse aujourd’hui et tournera au fil de leur arrivée.
+Ce qui n’existe pas encore : les modèles prêts à l’emploi comme `GPT`, les aides à la génération
+de texte, le débogueur, le support des éditeurs, les neurones à impulsions et les noyaux écrits
+à la main. Le court programme ci-dessous est le cap vers lequel les étapes convergent — il parse
+aujourd’hui et tournera au fil de leur arrivée.
 
 ## La forme d’un programme Galva
 

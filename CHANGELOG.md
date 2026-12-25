@@ -5,6 +5,41 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Fixed — readiness audit of M0–M6
+
+- Running out of GPU memory is now an ordinary error in both engines. It gives the
+  size that did not fit and how to run on the CPU. It used to crash the program.
+- `GALVA_DEVICE=cuda` without a working GPU, and unknown `GALVA_DEVICE` values, are
+  errors. Both were silently ignored. `--device auto` now overrides the environment.
+- `galva run` rejects unknown options and a second file path instead of ignoring them.
+- The cross-device tolerance is one formula, `|cpu - gpu| <= 1e-6 + 1e-5 * |cpu|`
+  per element of one operation (SPEC §9, ADR 0017). The previous wording did not say
+  what happened near zero, where `sin` and `cos` exceeded the relative bound.
+- `benches/adam-fusion.sh` labeled a GPU run as its CPU bit check; each device is now
+  selected explicitly.
+- Documentation that contradicted the compiler: the SPEC header and the README called
+  shipped features unbuilt, the site said `layer`, `train` and CUDA did not exist, and
+  a "4.9x" GPU figure had no benchmark behind it. The published tiny-gpt losses did not
+  match what the command prints; they are now measured with `--device cpu`.
+
+### Added — readiness audit of M0–M6
+
+- These compile natively, byte-exact with the interpreter: `images(path)`,
+  `x.batched(n)`, `x.shuffled(seed:)`, `x.zeroGrad()`, `x.softmax(over:)`, `x.shape`
+  and list interpolation. `full(shape, value:)` now works in the interpreter too.
+- `E0301`, the native compiler's refusal, is documented. A test now fails if any
+  diagnostic code lacks a wrong program or a section in the English and French docs.
+- GPU tests for convolutions, and every finite-difference gradient check now runs on
+  the GPU as well as the CPU.
+- A lint requires a `SAFETY` comment on every `unsafe` block.
+
+### Changed — readiness audit of M0–M6
+
+- Programs written against the target design moved from `examples/` to
+  `examples-planned/`. Everything left in `examples/` checks and compiles, enforced by
+  tests. `examples/hello.gva` is a new program that runs today; the GPT sketch it
+  replaces is `examples-planned/hello-gpt.gva`.
+
 ### Changed — M6: `auto` is the device policy, measured as SPEC §9 demands
 
 - The default placement flipped to the measured policy: the GPU when one

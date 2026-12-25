@@ -93,15 +93,17 @@ galva/
 │   ├── galva-runtime-native/ # the runtime linked into compiled executables: tensors,
 │   │                      # lists, objects, closures, printing — ownership-exact
 │   ├── galva-cli/         # the `galva` binary
-│   ├── galva-ir/          # planned (M6, per ADR 0016): tensor IR serving optimizer and CUDA backend
-│   ├── galva-opt/         # planned (M6, per ADR 0016): cross-op fusion into GPU kernels, memory planning
+│   ├── galva-ir/          # planned (M11, per ADR 0016): tensor IR serving optimizer and CUDA backend
+│   ├── galva-opt/         # planned (M11, per ADR 0016): cross-op fusion into GPU kernels, memory planning
 │   ├── galva-cuda/        # CUDA runtime plumbing (M6, ADR 0017): dynamic driver/cuBLAS
 │   │                      # loading, context, memory, module management, kernel inventory
-│   ├── galva-codegen-cuda/# planned (M6 fusion slice): IR-driven PTX generation
+│   ├── galva-codegen-cuda/# planned (M11 fusion work): IR-driven PTX generation
 │   ├── galva-debug/       # planned (M7): watch, nan trace, replay, explain
 │   └── galva-lsp/         # planned (M8): language server
 ├── std/                   # the standard library, written in Galva (.gva)
 ├── examples/              # runnable examples, each one covered by the test suite
+├── examples-planned/      # planned-syntax examples: they parse, fail `galva run`,
+│   │                      # and move back to examples/ the day their milestone lands
 ├── tests/                 # cross-crate and end-to-end tests (golden files)
 ├── benches/               # reproducible benchmarks
 ├── fuzz/                  # planned: cargo-fuzz targets — parser fuzzing exists today as the
@@ -154,8 +156,9 @@ Dependency policy:
   that user input cannot reach them is the fuzzer, not the reading: parse, check and codegen
   are all covered by never-panic fuzz targets (`galva-syntax/tests/fuzz.rs`,
   `galva-codegen-llvm/tests/fuzz.rs`), and every panic they find is fixed at the root.
-- `unsafe` only in `galva-runtime`, `galva-codegen-*` and FFI modules. Every `unsafe` block
-  has a `// SAFETY:` comment explaining why it is sound.
+- `unsafe` only in `galva-runtime-native`, `galva-codegen-*`, `galva-cuda` and FFI calls. Every
+  `unsafe` block has a `// SAFETY:` comment explaining why it is sound; the workspace lint
+  `clippy::undocumented_unsafe_blocks` enforces it.
 - Public items have doc comments. Modules start with a `//!` paragraph saying what they do.
 - Prefer small, pure functions and plain data. No global mutable state.
 - Comments explain *why*, not *what*. Do not leave commented-out code.
@@ -163,7 +166,7 @@ Dependency policy:
 ### Compiler architecture rules
 
 - Every AST, IR and diagnostic node carries a source span. Every diagnostic points at code.
-- The interpreter (`galva-interp`) is the **correctness oracle**. Every backend is tested
+- The interpreter (`galva-eval`) is the **correctness oracle**. Every backend is tested
   against it on the same programs, with documented numerical tolerances per dtype.
 - Shapes, dtypes, units and devices are part of the type. Never defer a check to runtime when
   it can be done at compile time. When a check must be dynamic, say so in the spec.
@@ -189,8 +192,8 @@ Snapshot-test every diagnostic. A diagnostic change is a user-visible change (§
 | Unit tests | next to the code | every function with logic |
 | Snapshot tests | `insta` | parser, diagnostics, `galva explain`, IR dumps |
 | Golden end-to-end tests | `tests/` | every language feature: `.gva` input → expected output or diagnostic |
-| Gradient checks | `galva-autodiff` | every differentiable op, against finite differences |
-| Backend parity | `crates/galva-codegen-llvm/tests/parity.rs` | every compiled feature byte-exact vs the interpreter oracle (97 programs) |
+| Gradient checks | `crates/galva-tensor/tests/gradcheck.rs` | every differentiable op, against finite differences, on the CPU and on the GPU |
+| Backend parity | `crates/galva-codegen-llvm/tests/parity.rs` | every compiled feature byte-exact vs the interpreter oracle (105 programs) |
 | Examples | `examples/` | every example builds and runs in the workspace tests (small sizes) |
 | Docs samples | `crates/galva-cli/tests/docs_samples.rs` | every `galva` block in the website docs, EN and FR: complete programs check clean, intentional errors produce exactly their documented code, fragments stay grammatical, planned samples must not compile — the marker is removed when the feature lands |
 | Fuzzing | `crates/galva-syntax/tests/fuzz.rs`, `crates/galva-codegen-llvm/tests/fuzz.rs` | parser, type checker and codegen must never panic — mutated valid programs travel parse → check → compile |
@@ -311,8 +314,8 @@ cargo deny check            # licenses, advisories, duplicate deps
 cargo build -p galva-runtime-native            # what the debug CLI links
 cargo build -p galva-runtime-native --release  # what release builds and real runs link
 
-# Examples and golden tests (once the CLI exists)
-cargo run -p galva-cli -- check examples/
+# Examples and the standard library (examples-planned/ holds programs that do not run yet)
+cargo run -p galva-cli -- check examples/ std/
 
 # Website
 cd website && npm ci && npm run build && npm run check

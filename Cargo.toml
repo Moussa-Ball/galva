@@ -11,6 +11,9 @@ repository = "https://github.com/Moussa-Ball/galva"
 
 [workspace.dependencies]
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [profile.release]
 lto = true
 codegen-units = 1

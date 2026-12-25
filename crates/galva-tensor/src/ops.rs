@@ -545,7 +545,7 @@ fn contract_general(
             canon_data,
         ));
     }
-    let canon_tensor = Tensor::raw(canon_axes, canon_data);
+    let canon_tensor = Tensor::raw(canon_axes, canon_data)?;
     let ordered = arrange(&canon_tensor, out_axes)?;
     Ok(produced(
         Op::Contract {
@@ -854,16 +854,25 @@ pub fn argmax(x: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> {
 
 /// Positions `0, 1, 2, …` along a fresh axis — index arithmetic in the open,
 /// the Galva way to build windows: `iota(batch) * tokens + iota(tokens)`.
-pub fn iota(axis: Axis) -> Rc<Tensor> {
-    let data: Vec<f32> = (0..axis.size).map(|i| i as f32).collect();
-    Tensor::from_data(vec![axis], data).expect("iota data always matches its axis")
+pub fn iota(axis: Axis) -> Result<Rc<Tensor>> {
+    let mut data = crate::host_vec(axis.size)?;
+    for i in 0..axis.size {
+        data.push(i as f32);
+    }
+    Tensor::from_data(vec![axis], data)
 }
 
 /// An additive causal mask: zeros on and below the diagonal, a large negative
 /// above — added to attention scores so a position can only look back.
 /// Axes are `[tokens, keys]`; broadcasting spreads it over batch and heads.
-pub fn causal_mask(tokens: usize, keys: usize) -> Rc<Tensor> {
-    let mut data = vec![0.0f32; tokens * keys];
+pub fn causal_mask(tokens: usize, keys: usize) -> Result<Rc<Tensor>> {
+    let len = tokens.checked_mul(keys).ok_or_else(|| {
+        crate::TensorError(format!(
+            "a causal mask of {tokens} × {keys} describes more values than this machine can count"
+        ))
+    })?;
+    let mut data = crate::host_vec(len)?;
+    data.resize(len, 0.0);
     for t in 0..tokens {
         for k in 0..keys {
             if k > t {
@@ -875,7 +884,6 @@ pub fn causal_mask(tokens: usize, keys: usize) -> Rc<Tensor> {
         vec![Axis::new("tokens", tokens), Axis::new("keys", keys)],
         data,
     )
-    .expect("causal mask data always matches its axes")
 }
 
 /// The canonical-layout multiply-accumulate core, shared by the sequential
@@ -1193,9 +1201,7 @@ pub fn conv(
             _ => return err("conv crossing without a device operand — engine bug".to_string()),
         };
         let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let buf = device.alloc(bytes.len().max(4)).map_err(|e| {
-            TensorError(format!("returning the convolution to the GPU failed — {e}"))
-        })?;
+        let buf = crate::cuda::alloc_f32(&device, data.len())?;
         if !bytes.is_empty() {
             buf.copy_from_host(&bytes).map_err(|e| {
                 TensorError(format!("returning the convolution to the GPU failed — {e}"))

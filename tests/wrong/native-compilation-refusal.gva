@@ -1,0 +1,3 @@
+// expect-build E0301
+obj = {name: "galva"}
+print("hello {obj}")

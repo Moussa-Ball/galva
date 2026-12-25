@@ -154,7 +154,7 @@ fn size_one_axes_and_scalar_operands_decompose_as_zero_strides() {
     assert_byte_exact(&cpu, &gpu, "size-one broadcast");
 
     // Rank-0 against rank-2 — the scalar case through the same machinery.
-    let scalar = Tensor::scalar(2.5);
+    let scalar = Tensor::scalar(2.5).unwrap();
     let cpu = ops::mul(&b, &scalar).expect("cpu scalar mul");
     let gb2 = to_cuda(&b, &dev).expect("b again");
     let gs = to_cuda(&scalar, &dev).expect("scalar moves");
@@ -269,20 +269,20 @@ fn arrange_size_one_axes_behave_on_device() {
 // only within the documented contract of ADR 0017 (relative 1e-5, absolute
 // 1e-6 near zero). Within-device byte-exactness is separately proven.
 
+/// THE cross-device single-operation contract of SPEC §9: for identical
+/// inputs, every element satisfies |cpu − gpu| ≤ 1e-6 + 1e-5·|cpu|.
+/// This is not a per-op guess — it is the one rule every tolerance test pins.
 fn assert_within_tolerance(cpu: &Rc<Tensor>, gpu_result: &Rc<Tensor>, label: &str) {
     assert_eq!(cpu.axes, gpu_result.axes, "{label}: axes must match");
     let expected = cpu.cpu();
     let got = gpu_result.host_copy().expect("result reads back");
     assert_eq!(expected.len(), got.len(), "{label}: lengths");
     for (i, (&e, &g)) in expected.iter().zip(got.iter()).enumerate() {
-        let rel = if e.abs() > 1e-6 {
-            ((g - e) / e).abs()
-        } else {
-            (g - e).abs()
-        };
+        let diff = (e as f64 - g as f64).abs();
+        let bound = 1e-6 + 1e-5 * e.abs() as f64;
         assert!(
-            rel <= 1e-5,
-            "{label}: element {i} differs beyond tolerance — cpu {e}, gpu {g}"
+            diff <= bound,
+            "{label}: element {i} violates the cross-device contract — cpu {e}, gpu {g}, diff {diff:.3e}, bound {bound:.3e}"
         );
     }
 }
@@ -482,12 +482,7 @@ fn exp_error_is_measured_not_assumed() {
     let gpu = ops::exp(&gpu_in).expect("cuda exp");
     let (max_abs, max_rel) = measure_error(&cpu, &gpu);
     eprintln!("measured exp error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
-    // The hardware ex2 unit specifies ~2 ulp; the measured gap must stay under
-    // 1e-5 relative — if a future device regresses, this test says so.
-    assert!(
-        max_rel < 1e-5,
-        "exp diverged beyond the documented tolerance: rel {max_rel:.3e}"
-    );
+    assert_within_tolerance(&cpu, &gpu, "exp");
 }
 
 #[test]
@@ -502,13 +497,7 @@ fn tanh_error_is_measured_not_assumed() {
     let gpu = ops::tanh(&gpu_in).expect("cuda tanh");
     let (max_abs, max_rel) = measure_error(&cpu, &gpu);
     eprintln!("measured tanh error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
-    // tanh.approx is the hardware unit — measured worst case 7.8e-6 absolute
-    // on this domain, pinned here with margin. This number is the documented
-    // tolerance, by measurement, exactly as ADR 0017 prescribes.
-    assert!(
-        max_abs < 1e-5,
-        "tanh diverged beyond the documented tolerance: abs {max_abs:.3e}"
-    );
+    assert_within_tolerance(&cpu, &gpu, "tanh");
 }
 
 #[test]
@@ -523,7 +512,7 @@ fn sigmoid_error_is_measured_not_assumed() {
     let gpu = ops::sigmoid(&gpu_in).expect("cuda sigmoid");
     let (max_abs, max_rel) = measure_error(&cpu, &gpu);
     eprintln!("measured sigmoid error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
-    assert!(max_abs < 1e-6, "sigmoid diverged: abs {max_abs:.3e}");
+    assert_within_tolerance(&cpu, &gpu, "sigmoid");
 }
 
 #[test]
@@ -533,16 +522,10 @@ fn log_sin_cos_positive_domain_measured() {
     let dev = device();
     // Positive domain for log; rope-scale angles for sin/cos — the domains
     // the standard library actually exercises.
-    for (label, f, lo, hi, bound) in [
-        (
-            "log",
-            ops::log as fn(&Rc<Tensor>) -> _,
-            0.001f32,
-            100.0f32,
-            1e-5f64,
-        ),
-        ("sin", ops::sin, -6.3, 6.3, 1e-5),
-        ("cos", ops::cos, -6.3, 6.3, 1e-5),
+    for (label, f, lo, hi) in [
+        ("log", ops::log as fn(&Rc<Tensor>) -> _, 0.001f32, 100.0f32),
+        ("sin", ops::sin, -6.3, 6.3),
+        ("cos", ops::cos, -6.3, 6.3),
     ] {
         let gpu_in = unary_sweep(&dev, lo, hi, 65536);
         let cpu_in = gpu_in.host_copy().expect("reads back");
@@ -551,10 +534,7 @@ fn log_sin_cos_positive_domain_measured() {
         let gpu = f(&gpu_in).expect("cuda op");
         let (max_abs, max_rel) = measure_error(&cpu, &gpu);
         eprintln!("measured {label} error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
-        assert!(
-            max_abs < bound,
-            "{label} diverged beyond the documented tolerance: abs {max_abs:.3e}"
-        );
+        assert_within_tolerance(&cpu, &gpu, label);
     }
 }
 
@@ -572,7 +552,7 @@ fn pow_base_and_const_positive_domain_measured() {
     let gpu = ops::pow_base(10000.0, &gpu_in).expect("cuda pow_base");
     let (max_abs, max_rel) = measure_error(&cpu, &gpu);
     eprintln!("measured pow_base error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
-    assert!(max_rel < 1e-4, "pow_base diverged: rel {max_rel:.3e}");
+    assert_within_tolerance(&cpu, &gpu, "pow_base");
 
     let pos_in = unary_sweep(&dev, 0.01, 16.0, 32768);
     let cpu_in = pos_in.host_copy().expect("reads back");
@@ -581,7 +561,7 @@ fn pow_base_and_const_positive_domain_measured() {
     let gpu = ops::pow_const(&pos_in, 0.5).expect("cuda pow_const");
     let (max_abs, max_rel) = measure_error(&cpu, &gpu);
     eprintln!("measured pow_const error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
-    assert!(max_rel < 1e-4, "pow_const diverged: rel {max_rel:.3e}");
+    assert_within_tolerance(&cpu, &gpu, "pow_const");
 }
 
 #[test]
@@ -596,7 +576,7 @@ fn softmax_matches_cpu_within_measured_tolerance() {
     let gpu = ops::softmax(&gx, "keys").expect("cuda softmax");
     let (max_abs, max_rel) = measure_error(&cpu, &gpu);
     eprintln!("measured softmax error: max_abs={max_abs:.3e} max_rel={max_rel:.3e}");
-    assert!(max_abs < 1e-5, "softmax diverged: abs {max_abs:.3e}");
+    assert_within_tolerance(&cpu, &gpu, "softmax");
     // And the invariant that makes it a softmax at all: fibers sum to one.
     let back = gpu.host_copy().expect("reads back");
     let keys = 16;
@@ -618,11 +598,7 @@ fn softmax_over_a_middle_axis_matches() {
     let cpu = ops::softmax(&x, "dim").expect("cpu softmax");
     let gx = cuda_t(&x, &dev);
     let gpu = ops::softmax(&gx, "dim").expect("cuda softmax");
-    let (max_abs, _) = measure_error(&cpu, &gpu);
-    assert!(
-        max_abs < 1e-5,
-        "middle-axis softmax diverged: abs {max_abs:.3e}"
-    );
+    assert_within_tolerance(&cpu, &gpu, "middle-axis softmax");
 }
 
 #[test]
@@ -764,10 +740,7 @@ fn cross_entropy_matches_cpu_within_measured_tolerance() {
     let gpu_v = gpu.host_copy().expect("reads back")[0] as f64;
     let diff = (cpu_v - gpu_v).abs();
     eprintln!("cross-entropy: cpu={cpu_v:.7} gpu={gpu_v:.7} diff={diff:.3e}");
-    assert!(
-        diff < 1e-4,
-        "cross-entropy diverged beyond the documented tolerance: {diff:.3e}"
-    );
+    assert_within_tolerance(&cpu, &gpu, "cross entropy");
 }
 
 #[test]
@@ -830,7 +803,7 @@ fn unary_backward_runs_on_device_and_matches() {
     let gpu_grad = backward_of(&gx, &ops::exp(&gx).expect("gpu fwd"));
     let (max_abs, _) = measure_error(&cpu_grad, &gpu_grad);
     eprintln!("measured exp-backward error: {max_abs:.3e}");
-    assert!(max_abs < 1e-4, "exp backward diverged: {max_abs:.3e}");
+    assert_within_tolerance(&cpu_grad, &gpu_grad, "exp backward");
 }
 
 #[test]
@@ -929,6 +902,121 @@ fn full_attention_like_backward_is_byte_exact_where_exact() {
         .map(|(c, g)| (c - g).abs())
         .fold(0.0f32, f32::max);
     eprintln!("attention-like backward max diff: {max_diff:.3e}");
-    // softmax inside means transcendentals — measured tolerance, not bits.
-    assert!(max_diff < 1e-4, "backward diverged: {max_diff:.3e}");
+    let cpu_grad_t =
+        Tensor::from_data(emb.axes.clone(), cpu_grad.clone()).expect("cpu gradient shape");
+    let gpu_grad_t =
+        Tensor::from_data(emb.axes.clone(), gpu_grad.clone()).expect("gpu gradient shape");
+    let _ = max_diff;
+    assert_within_tolerance(
+        &cpu_grad_t,
+        &gpu_grad_t,
+        "attention-like backward composition",
+    );
+}
+
+// ---- convolution residency — forward and backward preserve device residency
+// byte-exactly even in the present host-compute transition state (ADR 0010).
+
+fn reduce_all(x: &Rc<Tensor>) -> Rc<Tensor> {
+    let axes: Vec<String> = x.axes.iter().map(|a| a.name.clone()).collect();
+    ops::sum(x, &axes).expect("reduce convolution output to a scalar")
+}
+
+fn conv_cuda_case(
+    xshape: &[(&str, usize)],
+    wshape: &[(&str, usize)],
+    stride: usize,
+    pads: &[(usize, usize)],
+    label: &str,
+) {
+    galva_tensor::placement::select_cpu();
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(xshape, 307);
+    let w = shaped(wshape, 311);
+
+    let cpu_out = ops::conv(&x, &w, "chan", stride, pads).expect("cpu conv");
+    let cpu_loss = reduce_all(&cpu_out);
+    galva_tensor::backward(&cpu_loss).expect("cpu conv backward");
+    let cpu_gx = Tensor::from_data(
+        x.axes.clone(),
+        x.grad
+            .borrow()
+            .as_ref()
+            .expect("cpu input grad")
+            .host_copy()
+            .expect("cpu input grad reads"),
+    )
+    .expect("cpu input grad shape");
+    let cpu_gw = Tensor::from_data(
+        w.axes.clone(),
+        w.grad
+            .borrow()
+            .as_ref()
+            .expect("cpu kernel grad")
+            .host_copy()
+            .expect("cpu kernel grad reads"),
+    )
+    .expect("cpu kernel grad shape");
+
+    let gx_in = cuda_t(&x, &dev);
+    let gw_in = cuda_t(&w, &dev);
+    let gpu_out = ops::conv(&gx_in, &gw_in, "chan", stride, pads).expect("cuda conv");
+    assert!(
+        gpu_out.on_cuda(),
+        "{label}: forward output must stay on CUDA"
+    );
+    assert_byte_exact(&cpu_out, &gpu_out, label);
+
+    let gpu_loss = reduce_all(&gpu_out);
+    galva_tensor::backward(&gpu_loss).expect("cuda conv backward");
+    let gx = gx_in.grad.borrow();
+    let gx = gx.as_ref().expect("cuda input grad");
+    assert!(gx.on_cuda(), "{label}: input gradient must stay on CUDA");
+    let gw = gw_in.grad.borrow();
+    let gw = gw.as_ref().expect("cuda kernel grad");
+    assert!(gw.on_cuda(), "{label}: kernel gradient must stay on CUDA");
+    assert_byte_exact(&cpu_gx, gx, "conv input gradient");
+    assert_byte_exact(&cpu_gw, gw, "conv kernel gradient");
+}
+
+#[test]
+fn conv1d_forward_and_backward_are_byte_exact_on_cuda_with_stride_and_padding() {
+    conv_cuda_case(
+        &[("batch", 2), ("chan", 2), ("width", 7)],
+        &[("out", 3), ("chan", 2), ("width", 4)],
+        2,
+        &[(1, 1)],
+        "conv1d strided padded",
+    );
+}
+
+#[test]
+fn conv2d_forward_and_backward_are_byte_exact_on_cuda_with_stride_and_padding() {
+    conv_cuda_case(
+        &[("batch", 1), ("chan", 2), ("height", 5), ("width", 6)],
+        &[("out", 2), ("chan", 2), ("height", 3), ("width", 3)],
+        2,
+        &[(1, 0), (0, 1)],
+        "conv2d strided padded",
+    );
+}
+
+#[test]
+fn conv_mixed_devices_are_refused_in_both_orders() {
+    galva_tensor::placement::select_cpu();
+    skip_without_gpu!();
+    let dev = device();
+    let x = shaped(&[("chan", 1), ("width", 5)], 313);
+    let w = shaped(&[("out", 1), ("chan", 1), ("width", 3)], 317);
+    let gx = cuda_t(&x, &dev);
+    let gw = cuda_t(&w, &dev);
+    for (a, b, order) in [(&gx, &w, "cuda input"), (&x, &gw, "cuda kernel")] {
+        let err = ops::conv(a, b, "chan", 1, &[]).expect_err("mixed devices must fail");
+        assert!(
+            err.0.contains("never transfer silently"),
+            "{order}: the refusal explains itself: {}",
+            err.0
+        );
+    }
 }

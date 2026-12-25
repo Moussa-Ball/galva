@@ -74,7 +74,7 @@ impl Interpreter {
     ) -> Result<Option<Value>, RuntimeError> {
         let _timer = crate::prof::Timer::tensor();
         match name {
-            "zeros" | "ones" | "randn" | "weights" => {
+            "zeros" | "ones" | "full" | "randn" | "weights" => {
                 let Some(shape_expr) = arg_exprs.first() else {
                     return Err(RuntimeError::new(
                         span,
@@ -83,8 +83,25 @@ impl Interpreter {
                 };
                 let axes = self.eval_shape(&shape_expr.value, env)?;
                 let tensor = match name {
-                    "zeros" => Tensor::zeros(axes),
-                    "ones" => Tensor::ones(axes),
+                    "zeros" => Tensor::zeros(axes).map_err(|e| RuntimeError::new(span, e.0))?,
+                    "ones" => Tensor::ones(axes).map_err(|e| RuntimeError::new(span, e.0))?,
+                    "full" => {
+                        let value = args
+                            .iter()
+                            .find(|(n, _)| n.as_deref() == Some("value"))
+                            .and_then(|(_, v)| match v {
+                                Value::Int(i) => Some(*i as f32),
+                                Value::Float(f) => Some(*f as f32),
+                                _ => None,
+                            });
+                        let Some(value) = value else {
+                            return Err(RuntimeError::new(
+                                span,
+                                "`full` needs a value — `full([dim: 3], value: 2.0)`",
+                            ));
+                        };
+                        Tensor::full(axes, value).map_err(|e| RuntimeError::new(span, e.0))?
+                    }
                     "weights" => {
                         // Trainable values in layers. Initialization is the
                         // standard library's rule generalized to any shape:
@@ -95,16 +112,19 @@ impl Interpreter {
                         let fan_in = axes.first().map(|a| a.size).unwrap_or(1) as f32;
                         let fan_out = axes.last().map(|a| a.size).unwrap_or(1) as f32;
                         let scale = (2.0f32 / (fan_in + fan_out)).sqrt();
-                        let base = Tensor::randn(axes.clone(), seed);
+                        let base = Tensor::randn(axes.clone(), seed)
+                            .map_err(|e| RuntimeError::new(span, e.0))?;
+                        let scale =
+                            Tensor::scalar(scale).map_err(|e| RuntimeError::new(span, e.0))?;
                         // One multiplication per element, exactly the host's
                         // arithmetic — composed through the engine so residency
                         // decides where it runs (the scalar promotes, ADR 0017).
-                        galva_tensor::ops::mul(&base, &Tensor::scalar(scale))
+                        galva_tensor::ops::mul(&base, &scale)
                             .map_err(|e| RuntimeError::new(span, e.0))?
                     }
                     _ => {
                         let seed = named_int(args, "seed").unwrap_or(42) as u64;
-                        Tensor::randn(axes, seed)
+                        Tensor::randn(axes, seed).map_err(|e| RuntimeError::new(span, e.0))?
                     }
                 };
                 Ok(Some(Value::Tensor(tensor)))
@@ -264,7 +284,9 @@ impl Interpreter {
                 if axes.len() != 1 {
                     return Err(RuntimeError::new(span, "`iota` takes exactly one axis"));
                 }
-                Ok(Some(Value::Tensor(t_ops::iota(axes[0].clone()))))
+                Ok(Some(Value::Tensor(
+                    t_ops::iota(axes[0].clone()).map_err(|e| RuntimeError::new(span, e.0))?,
+                )))
             }
             "conv1d" | "conv2d" => {
                 // conv1d(x, w, over: chan, stride: 1, padding: valid) — ADR 0010.
@@ -359,7 +381,9 @@ impl Interpreter {
                     Some((_, Value::Int(i))) => *i as usize,
                     _ => size,
                 };
-                Ok(Some(Value::Tensor(t_ops::causal_mask(size, keys))))
+                Ok(Some(Value::Tensor(
+                    t_ops::causal_mask(size, keys).map_err(|e| RuntimeError::new(span, e.0))?,
+                )))
             }
             _ => Ok(None),
         }
@@ -377,10 +401,9 @@ impl Interpreter {
         let _ = &args;
         match name {
             "batched" => {
-                // x.batched(n) — data loading, not algebra (SPEC §6.5): groups
-                // n consecutive examples of the leading axis into a new leading
-                // `batch` axis; the short tail is dropped so no downstream shape
-                // ever changes silently. A plain data movement, a fresh leaf.
+                // x.batched(n) — data loading, not algebra (SPEC §6.5). The
+                // grouping algorithm lives in galva-tensor so both engines
+                // perform the same data movement by construction.
                 let n = match args.first() {
                     Some((_, Value::Int(i))) if *i > 0 => *i as usize,
                     _ => {
@@ -390,86 +413,19 @@ impl Interpreter {
                         ));
                     }
                 };
-                let Some(lead) = tensor.axes.first() else {
-                    return Err(RuntimeError::new(
-                        span,
-                        "nothing to batch — the tensor is scalar",
-                    ));
-                };
-                if lead.size < n {
-                    return Err(RuntimeError::new(
-                        span,
-                        format!(
-                            "batched({n}) on a `{}` axis of only {} examples — nothing but a tail",
-                            lead.name, lead.size
-                        ),
-                    ));
-                }
-                let batches = lead.size / n;
-                let kept = batches * n;
-                // The tail drop is a real data movement when there is one —
-                // narrow first, on whatever device the data lives. After it,
-                // the batching itself is metadata-only: row b sits at
-                // b*n*inner in both layouts.
-                let trimmed = if kept == lead.size {
-                    tensor.clone()
-                } else {
-                    galva_tensor::ops::narrow(tensor, &lead.name, 0, kept)
-                        .map_err(|e| RuntimeError::new(span, e.0))?
-                };
-                let mut axes = vec![Axis::new("batch", batches), Axis::new(lead.name.clone(), n)];
-                axes.extend(tensor.axes[1..].iter().cloned());
-                let out = trimmed
-                    .relabel_leaf(axes)
+                let out = galva_tensor::data::batched(tensor, n)
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
             "shuffled" => {
-                // x.shuffled(seed:) — permutes the leading axis, deterministic:
-                // same seed, same order, every run (AGENTS.md §5). A fresh leaf.
+                // x.shuffled(seed:) — deterministic in the shared data layer:
+                // same seed, same order, in the interpreter and in compiled
+                // programs alike.
                 let seed = match args.first() {
                     Some((_, Value::Int(i))) => *i as u64,
                     _ => 42,
                 };
-                let Some(lead) = tensor.axes.first() else {
-                    return Err(RuntimeError::new(
-                        span,
-                        "nothing to shuffle — the tensor is scalar",
-                    ));
-                };
-                // Fisher–Yates over a simple splitmix stream — small, deterministic,
-                // and exactly what a data loader needs.
-                let mut order: Vec<usize> = (0..lead.size).collect();
-                let mut state = seed.wrapping_add(0x9E3779B97F4A7C15);
-                let mut next = || {
-                    state = state
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    (state >> 33) as usize
-                };
-                for i in (1..lead.size).rev() {
-                    let j = next() % (i + 1);
-                    order.swap(i, j);
-                }
-                if tensor.on_cuda() {
-                    // The permutation is metadata — small, host-side, honest.
-                    // The data movement is a gather along the leading axis,
-                    // which the engine runs where the tensor lives.
-                    let idx_data: Vec<f32> = order.iter().map(|&i| i as f32).collect();
-                    let idx =
-                        Tensor::from_data(vec![Axis::new(lead.name.clone(), lead.size)], idx_data)
-                            .map_err(|e| RuntimeError::new(span, e.0))?;
-                    let out = galva_tensor::ops::gather(tensor, &idx, &lead.name)
-                        .map_err(|e| RuntimeError::new(span, e.0))?;
-                    return Ok(Some(Value::Tensor(out)));
-                }
-                let inner: usize = tensor.axes[1..].iter().map(|a| a.size).product();
-                let mut data = vec![0.0f32; tensor.cpu().len()];
-                for (dst, src) in order.iter().enumerate() {
-                    data[dst * inner..(dst + 1) * inner]
-                        .copy_from_slice(&tensor.cpu()[src * inner..(src + 1) * inner]);
-                }
-                let out = Tensor::from_data(tensor.axes.clone(), data)
+                let out = galva_tensor::data::shuffled(tensor, seed)
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
@@ -504,11 +460,9 @@ impl Interpreter {
                     // subtraction — composed through the engine, so the update
                     // runs where the weights live. Then detached: the update
                     // never becomes part of the graph.
-                    let scaled = galva_tensor::ops::mul(
-                        &Tensor::scalar(lr),
-                        &Rc::new((**grad).clone_leaf()),
-                    )
-                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                    let lr = Tensor::scalar(lr).map_err(|e| RuntimeError::new(span, e.0))?;
+                    let scaled = galva_tensor::ops::mul(&lr, &Rc::new((**grad).clone_leaf()))
+                        .map_err(|e| RuntimeError::new(span, e.0))?;
                     let stepped = galva_tensor::ops::sub(tensor, &scaled)
                         .map_err(|e| RuntimeError::new(span, e.0))?;
                     drop(store);
@@ -523,7 +477,8 @@ impl Interpreter {
                 Ok(Some(Value::None))
             }
             "zerosLike" => {
-                let z = Tensor::zeros(tensor.axes.clone());
+                let z =
+                    Tensor::zeros(tensor.axes.clone()).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(z)))
             }
             "item" => {
@@ -776,8 +731,12 @@ impl Interpreter {
         let lift = |v: &Value| -> Result<Rc<Tensor>, RuntimeError> {
             match v {
                 Value::Tensor(t) => Ok(t.clone()),
-                Value::Int(i) => Ok(Tensor::scalar(*i as f32)),
-                Value::Float(f) => Ok(Tensor::scalar(*f as f32)),
+                Value::Int(i) => {
+                    Tensor::scalar(*i as f32).map_err(|e| RuntimeError::new(span, e.0))
+                }
+                Value::Float(f) => {
+                    Tensor::scalar(*f as f32).map_err(|e| RuntimeError::new(span, e.0))
+                }
                 other => Err(RuntimeError::new(
                     span,
                     format!("cannot mix tensors with {}", other.type_name()),
@@ -879,33 +838,8 @@ impl Interpreter {
                         "`images` needs a directory or glob",
                     ));
                 };
-                let paths = expand_glob(path, span)?;
-                let mut tensors = Vec::new();
-                for one in &paths {
-                    tensors.push(decode_image(one, span)?);
-                }
-                let (h, w, c) = tensors[0].0;
-                if let Some((other, _)) = tensors.iter().find(|(s, _)| *s != (h, w, c)) {
-                    return Err(RuntimeError::new(
-                        span,
-                        format!(
-                            "images in one batch must share a shape — one is {}×{}×{}, another {}×{}×{}",
-                            h, w, c, other.0, other.1, other.2
-                        ),
-                    ));
-                }
-                let batch = tensors.len();
-                let mut data = Vec::with_capacity(batch * h * w * c);
-                for (_, pixels) in &tensors {
-                    data.extend_from_slice(pixels);
-                }
-                let axes = vec![
-                    Axis::new("batch", batch),
-                    Axis::new("height", h),
-                    Axis::new("width", w),
-                    Axis::new("channels", c),
-                ];
-                let t = Tensor::from_data(axes, data).map_err(|e| RuntimeError::new(span, e.0))?;
+                let t =
+                    galva_tensor::data::images(path).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(t)))
             }
             "accuracy" => {
@@ -998,7 +932,8 @@ impl Interpreter {
                 };
                 // A glob (`corpus/*.txt`) reads every match in sorted order —
                 // deterministic, same order every run — as one long stream.
-                let paths = expand_glob(path, span)?;
+                let paths = galva_tensor::data::expand_glob(path)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
                 let mut ids = Vec::new();
                 for one in &paths {
                     let (mut part, _) = char_tokens_of(one, span)?;
@@ -1081,122 +1016,6 @@ fn vocab_of(path: &str, span: Span) -> Result<Vec<char>, RuntimeError> {
     Ok(chars)
 }
 
-/// A path or a simple `*` glob — sorted so every run reads in the same order.
-/// No matches is an error in plain words, never an empty corpus (ADR 0011).
-fn expand_glob(pattern: &str, span: Span) -> Result<Vec<String>, RuntimeError> {
-    if !pattern.contains('*') {
-        // A bare directory reads every file inside, sorted like a glob.
-        let p = std::path::Path::new(pattern);
-        if p.is_dir() {
-            let mut files: Vec<String> = std::fs::read_dir(p)
-                .map_err(|_| RuntimeError::new(span, format!("cannot read `{pattern}`")))?
-                .flatten()
-                .filter(|e| e.path().is_file())
-                .map(|e| e.path().to_string_lossy().to_string())
-                .collect();
-            files.sort();
-            if files.is_empty() {
-                return Err(RuntimeError::new(
-                    span,
-                    format!("`{pattern}` holds no files — nothing to read"),
-                ));
-            }
-            return Ok(files);
-        }
-        return Ok(vec![pattern.to_string()]);
-    }
-    let Some(dir) = std::path::Path::new(pattern).parent() else {
-        return Err(RuntimeError::new(span, format!("cannot read `{pattern}`")));
-    };
-    let suffix = pattern.rsplit('*').next().unwrap_or("");
-    let prefix = pattern
-        .rsplit('/')
-        .next()
-        .unwrap_or(pattern)
-        .split('*')
-        .next()
-        .unwrap_or("")
-        .to_string();
-    let mut matches: Vec<String> = Vec::new();
-    let entries = std::fs::read_dir(dir)
-        .map_err(|_| RuntimeError::new(span, format!("cannot read `{pattern}`")))?;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(&prefix) && name.ends_with(suffix) {
-            matches.push(entry.path().to_string_lossy().to_string());
-        }
-    }
-    matches.sort();
-    if matches.is_empty() {
-        return Err(RuntimeError::new(
-            span,
-            format!("`{pattern}` matches nothing — check the path"),
-        ));
-    }
-    Ok(matches)
-}
-
-/// One decoded image: (height, width, channels) and pixels normalized to 0..1.
-type DecodedImage = ((usize, usize, usize), Vec<f32>);
-
-/// Hand-decoded PGM (P5) and PPM (P6); anything richer is a plain-words
-/// error until the codec slice lands (ADR 0011 defers it honestly).
-fn decode_image(path: &str, span: Span) -> Result<DecodedImage, RuntimeError> {
-    let bytes = std::fs::read(path)
-        .map_err(|_| RuntimeError::new(span, format!("cannot read `{path}`")))?;
-    if bytes.starts_with(b"P5") || bytes.starts_with(b"P6") {
-        return decode_pnm(&bytes, path, span);
-    }
-    Err(RuntimeError::new(
-        span,
-        format!(
-            "cannot decode `{path}` — images reads PGM/PPM today; PNG and JPEG land with the codec slice"
-        ),
-    ))
-}
-
-fn decode_pnm(bytes: &[u8], path: &str, span: Span) -> Result<DecodedImage, RuntimeError> {
-    let channels = if bytes.starts_with(b"P5") { 1 } else { 3 };
-    // Header: magic, width, height, maxval — whitespace-separated, `#` comments.
-    let mut tokens = Vec::new();
-    let mut i = 2usize;
-    while tokens.len() < 3 && i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i < bytes.len() && bytes[i] == b'#' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        let start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        tokens.push(
-            std::str::from_utf8(&bytes[start..i])
-                .unwrap_or("0")
-                .to_string(),
-        );
-    }
-    i += 1; // the single whitespace after maxval
-    let bad = || RuntimeError::new(span, format!("`{path}` is not a well-formed PGM/PPM"));
-    if tokens.len() < 3 {
-        return Err(bad());
-    }
-    let width: usize = tokens[0].parse().map_err(|_| bad())?;
-    let height: usize = tokens[1].parse().map_err(|_| bad())?;
-    let maxval: f32 = tokens[2].parse().map_err(|_| bad())?;
-    let expect = width * height * channels;
-    let body = &bytes[i.min(bytes.len())..];
-    if body.len() < expect {
-        return Err(bad());
-    }
-    let pixels: Vec<f32> = body[..expect].iter().map(|b| *b as f32 / maxval).collect();
-    Ok(((height, width, channels), pixels))
-}
-
 fn char_tokens_of(path: &str, span: Span) -> Result<(Vec<f32>, usize), RuntimeError> {
     let text = std::fs::read_to_string(path)
         .map_err(|_| RuntimeError::new(span, format!("cannot read `{path}`")))?;
@@ -1214,5 +1033,5 @@ pub(crate) fn expand_glob_pub(
     path: &str,
     span: galva_diagnostics::span::Span,
 ) -> Result<Vec<String>, crate::RuntimeError> {
-    expand_glob(path, span)
+    galva_tensor::data::expand_glob(path).map_err(|e| crate::RuntimeError::new(span, e.0))
 }
