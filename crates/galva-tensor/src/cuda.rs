@@ -2413,6 +2413,181 @@ pub(crate) fn narrow_backward_cuda(
     Ok(Tensor::raw_cuda(input.axes.clone(), out_buf))
 }
 
+/// The fused Adam step on device — one kernel where the unfused composition
+/// launches twelve. Bit-exactness within the device is the whole discipline:
+/// per element the same operations in the same order as the unfused kernels
+/// would execute, including the lg2/ex2 hardware path for the half power,
+/// because that is what pow_const(0.5) generates. Constants arrive precomputed
+/// through the f64-narrowing path — see adam.rs for why that is not negotiable.
+fn adam_step_ptx() -> &'static str {
+    r"
+.version 8.0
+.target sm_75
+.address_size 64
+
+.visible .entry adam_step(
+    .param .u64 adam_step_pn,
+    .param .u64 adam_step_mn,
+    .param .u64 adam_step_vn,
+    .param .u64 adam_step_p,
+    .param .u64 adam_step_g,
+    .param .u64 adam_step_m,
+    .param .u64 adam_step_v,
+    .param .u32 adam_step_len,
+    .param .f32 adam_step_lr,
+    .param .f32 adam_step_beta1,
+    .param .f32 adam_step_om1,
+    .param .f32 adam_step_beta2,
+    .param .f32 adam_step_om2,
+    .param .f32 adam_step_eps
+)
+{
+    .reg .u32 %r<6>;
+    .reg .u64 %rd<10>;
+    .reg .f32 %f<24>;
+    .reg .pred %p<2>;
+
+    ld.param.u64 %rd1, [adam_step_pn];
+    ld.param.u64 %rd2, [adam_step_mn];
+    ld.param.u64 %rd3, [adam_step_vn];
+    ld.param.u64 %rd4, [adam_step_p];
+    ld.param.u64 %rd5, [adam_step_g];
+    ld.param.u64 %rd6, [adam_step_m];
+    ld.param.u64 %rd7, [adam_step_v];
+    ld.param.u32 %r1, [adam_step_len];
+    ld.param.f32 %f14, [adam_step_lr];
+    ld.param.f32 %f15, [adam_step_beta1];
+    ld.param.f32 %f16, [adam_step_om1];
+    ld.param.f32 %f17, [adam_step_beta2];
+    ld.param.f32 %f18, [adam_step_om2];
+    ld.param.f32 %f19, [adam_step_eps];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r2, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r2, %r1;
+    @%p1 bra DONE;
+
+    // loads
+    shl.b32 %r5, %r2, 2;
+    cvt.u64.u32 %rd8, %r5;
+    add.u64 %rd9, %rd4, %rd8;
+    ld.global.f32 %f1, [%rd9];
+    add.u64 %rd9, %rd5, %rd8;
+    ld.global.f32 %f2, [%rd9];
+    add.u64 %rd9, %rd6, %rd8;
+    ld.global.f32 %f3, [%rd9];
+    add.u64 %rd9, %rd7, %rd8;
+    ld.global.f32 %f4, [%rd9];
+
+    // mn = m*beta1 + g*om1 - two multiplies then the add, the exact order
+    mul.rn.f32 %f5, %f3, %f15;
+    mul.rn.f32 %f6, %f2, %f16;
+    add.rn.f32 %f7, %f5, %f6;
+    // vn = v*beta2 + (g*g)*om2
+    mul.rn.f32 %f8, %f4, %f17;
+    mul.rn.f32 %f9, %f2, %f2;
+    mul.rn.f32 %f10, %f9, %f18;
+    add.rn.f32 %f11, %f8, %f10;
+    // w1 = mn*lr; w2 = vn^0.5 through the pow_const hardware path; w3 = w2+eps
+    mul.rn.f32 %f12, %f7, %f14;
+    lg2.approx.f32 %f13, %f11;
+    mul.rn.f32 %f13, %f13, 0f3F000000;
+    ex2.approx.f32 %f13, %f13;
+    add.rn.f32 %f13, %f13, %f19;
+    // w4 = w1/w3; pn = p - w4
+    div.rn.f32 %f20, %f12, %f13;
+    sub.rn.f32 %f21, %f1, %f20;
+
+    // stores
+    add.u64 %rd9, %rd1, %rd8;
+    st.global.f32 [%rd9], %f21;
+    add.u64 %rd9, %rd2, %rd8;
+    st.global.f32 [%rd9], %f7;
+    add.u64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f11;
+
+DONE:
+    ret;
+}
+"
+}
+
+/// The fused step on device: three output allocations, one launch.
+pub(crate) fn adam_step_cuda(
+    p: &Rc<Tensor>,
+    g: &Rc<Tensor>,
+    m: &Rc<Tensor>,
+    v: &Rc<Tensor>,
+    lr: f32,
+    c: &crate::adam::AdamConstants,
+) -> Result<crate::adam::AdamStep> {
+    let (Storage::Cuda(p_buf), Storage::Cuda(g_buf), Storage::Cuda(m_buf), Storage::Cuda(v_buf)) =
+        (&p.storage, &g.storage, &m.storage, &v.storage)
+    else {
+        return err("adam_step_cuda reached with CPU storage - dispatch bug in the engine");
+    };
+    let device = p_buf.device();
+    let len = p.len();
+    let alloc = |what: &str| -> Result<galva_cuda::CudaBuffer> {
+        device.alloc((len * 4).max(4)).map_err(|e| {
+            crate::TensorError(format!("allocating adam {what} on the GPU failed - {e}"))
+        })
+    };
+    let pn_buf = alloc("pNext")?;
+    let mn_buf = alloc("mNext")?;
+    let vn_buf = alloc("vNext")?;
+    if len > 0 {
+        fits_u32(len, "adam step length")?;
+        let name = "adam_step";
+        let device_key = device.ordinal() as u64;
+        let cache_key = (device_key, name.to_string(), 0);
+        let cached = MODULES.with(|mm| mm.borrow().get(&cache_key).cloned());
+        let module = match cached {
+            Some(mo) => mo,
+            None => {
+                let mo = Rc::new(device.load_ptx(adam_step_ptx()).map_err(|e| {
+                    crate::TensorError(format!("adam PTX rejected - engine bug: {e}"))
+                })?);
+                MODULES.with(|mm| mm.borrow_mut().insert(cache_key, mo.clone()));
+                mo
+            }
+        };
+        let kernel = module
+            .kernel(name)
+            .map_err(|e| crate::TensorError(format!("kernel {name} missing - engine bug: {e}")))?;
+        kernel
+            .launch(
+                (len as u32).div_ceil(128),
+                128,
+                &[
+                    KernelArg::U64(pn_buf.device_ptr()),
+                    KernelArg::U64(mn_buf.device_ptr()),
+                    KernelArg::U64(vn_buf.device_ptr()),
+                    KernelArg::U64(p_buf.device_ptr()),
+                    KernelArg::U64(g_buf.device_ptr()),
+                    KernelArg::U64(m_buf.device_ptr()),
+                    KernelArg::U64(v_buf.device_ptr()),
+                    KernelArg::U32(len as u32),
+                    KernelArg::F32(lr),
+                    KernelArg::F32(c.beta1),
+                    KernelArg::F32(c.om1),
+                    KernelArg::F32(c.beta2),
+                    KernelArg::F32(c.om2),
+                    KernelArg::F32(c.eps),
+                ],
+            )
+            .map_err(|e| crate::TensorError(format!("CUDA adam launch failed - {e}")))?;
+    }
+    let axes = p.axes.clone();
+    Ok((
+        Tensor::raw_cuda(axes.clone(), pn_buf),
+        Tensor::raw_cuda(axes.clone(), mn_buf),
+        Tensor::raw_cuda(axes, vn_buf),
+    ))
+}
+
 fn reduce_ptx() -> &'static str {
     r"
 .version 8.0

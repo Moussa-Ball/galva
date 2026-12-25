@@ -16,7 +16,7 @@ train(model, data, epochs: 400, optimizer: AdamW(0.1, weightDecay: 0.0), loss: m
 
 - The **trainable parameters** are the tensor members of the model instance, recursively into member layers, in declaration order.
 - `data` is an object with `input` and `target` tensors sharing a leading `batch` axis — what `batched` prepares. Each step slices one batch, computes `loss(model(input), target)`, calls `backward()`, and lets the optimizer rebind every parameter to a fresh detached leaf.
-- The **optimizer is plain Galva you can read** in `galva.optim` — `AdamW(lr)` is an object carrying its moments, its `step` returning the updated parameters. The detach contract is the one the manual loop documents: updates are never part of the autodiff graph.
+- The **optimizer is plain Galva you can read** in `galva.optim` — `AdamW(lr)` is an object carrying its moments, its `step` returning the updated parameters. The detach contract is the one the manual loop documents: updates are never part of the autodiff graph. Each Adam step runs through the engine's fused primitive (`adamFused`) — one kernel instead of twelve on device, byte-identical to the composition it replaces, which `std/optim.gva` keeps written out line by line as the readable reference.
 - `loss:` is an ordinary function value of `(prediction, target)` — a lambda, a library function, anything callable.
 
 `examples/train-xor.gva` learns XOR end to end through two nested member layers — predictions come out exact.

@@ -793,6 +793,26 @@ export!(galva_rt_cross_entropy(logits: *const Handle, targets: *const Handle) ->
     }
 });
 
+// adamFused(p, m, v, lrT) — one Adam step, fused in the engine: bit-identical
+// to the unfused composition, one kernel instead of twelve on device. Returns
+// the [pNext, mNext, vNext] list exactly as std's adam() contract requires.
+export!(galva_rt_adam_fused(p: *const Handle, m: *const Handle, v: *const Handle, lr: c_double) -> *mut ListHandle = {
+    let p = unsafe { read(p) };
+    let m = unsafe { read(m) };
+    let v = unsafe { read(v) };
+    match galva_tensor::adam::adam_step(p, m, v, lr, 0.9, 0.999, 1e-8) {
+        Ok((pn, mn, vn)) => {
+            let elems = vec![
+                wrap(pn) as c_longlong,
+                wrap(mn) as c_longlong,
+                wrap(vn) as c_longlong,
+            ];
+            wrap_list(Rc::new(std::cell::RefCell::new(NativeList { elems, elem_tag: 1 })))
+        }
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 // rename — pairs come comma-joined as "from:to,from:to"; names are
 // compile-time literals in Galva source.
 export!(galva_rt_rename(x: *const Handle, spec: *const c_char) -> *mut Handle = {

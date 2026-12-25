@@ -650,6 +650,19 @@ impl<'ctx> Compiler<'ctx> {
         self.module
             .add_function("galva_rt_cross_entropy", binop_type, None);
         self.module.add_function(
+            "galva_rt_adam_fused",
+            ptr.fn_type(
+                &[
+                    ptr.into(),
+                    ptr.into(),
+                    ptr.into(),
+                    self.context.f64_type().into(),
+                ],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function(
             "galva_rt_split",
             ptr.fn_type(
                 &[
@@ -2648,6 +2661,9 @@ impl<'ctx> Compiler<'ctx> {
                         )
                     {
                         return self.math_unary(name, args);
+                    }
+                    if name == "adamFused" && !user_defined {
+                        return self.adam_fused_call(args, expr.span);
                     }
                     if !user_defined
                         && matches!(
@@ -8996,6 +9012,64 @@ impl<'ctx> Compiler<'ctx> {
                 Ok(Val::Float(v))
             }
             _ => err(format!("`{name}` did not return a float")),
+        }
+    }
+
+    /// `adamFused(p, m, v, lrT)` — the fused engine step, returning the
+    /// [pNext, mNext, vNext] list. Bit-exact against the composition it
+    /// replaces, verified in galva-tensor's suite on both devices.
+    fn adam_fused_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+        span: galva_diagnostics::Span,
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.len() != 4 || args.iter().any(|a| a.name.is_some()) {
+            return err_at(
+                span,
+                "`adamFused` needs exactly four positional arguments — (p, m, v, lrT)",
+            );
+        }
+        let mut handles = Vec::new();
+        for arg in &args[..3] {
+            let v = self.expr(&arg.value)?;
+            let h = self.as_tensor_handle(v)?;
+            handles.push(h);
+        }
+        let lr = self.expr(&args[3].value)?;
+        let lr = match lr {
+            Val::Float(f) => f,
+            Val::Int(i) => self
+                .builder
+                .build_signed_int_to_float(i, self.context.f64_type(), "lrf")
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+            _ => return err_at(span, "`adamFused` needs a numeric learning rate"),
+        };
+        let function = self
+            .module
+            .get_function("galva_rt_adam_fused")
+            .expect("declared above");
+        let call = self
+            .builder
+            .build_call(
+                function,
+                &[
+                    handles[0].into(),
+                    handles[1].into(),
+                    handles[2].into(),
+                    lr.into(),
+                ],
+                "adamfused",
+            )
+            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?;
+        // The input handles are consumed — the runtime clones what it needs.
+        for h in handles {
+            self.emit_drop(h)?;
+        }
+        match call.try_as_basic_value() {
+            either::Either::Left(inkwell::values::BasicValueEnum::PointerValue(p)) => {
+                Ok(Val::List(p, ScalarTy::ListTensor))
+            }
+            _ => err_at(span, "`adamFused` did not return a list — internal error"),
         }
     }
 

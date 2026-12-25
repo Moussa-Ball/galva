@@ -607,6 +607,7 @@ impl Interpreter {
             "trainTokenizer",
             "text",
             "detokenize",
+            "adamFused",
         ] {
             declare(&env, name, Value::Builtin(name));
         }
@@ -2288,6 +2289,37 @@ impl Interpreter {
                 let out = galva_tensor::ops::cross_entropy(logits, targets, &classes)
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Value::Tensor(out))
+            }
+            "adamFused" => {
+                // One Adam step for one parameter, fused in the engine — the
+                // exact arithmetic of the unfused composition, one kernel
+                // instead of twelve on device. Returns [pNext, mNext, vNext].
+                arity(4)?;
+                let (Value::Tensor(p), Value::Tensor(m), Value::Tensor(v)) =
+                    (&values[0], &values[1], &values[2])
+                else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`adamFused` needs parameter and moment tensors first",
+                    ));
+                };
+                let lr = match &values[3] {
+                    Value::Float(f) => *f,
+                    Value::Int(i) => *i as f64,
+                    _ => {
+                        return Err(RuntimeError::new(
+                            span,
+                            "`adamFused` needs a numeric learning rate",
+                        ));
+                    }
+                };
+                let (pn, mn, vn) = galva_tensor::adam::adam_step(p, m, v, lr, 0.9, 0.999, 1e-8)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Value::List(Rc::new(std::cell::RefCell::new(vec![
+                    Value::Tensor(pn),
+                    Value::Tensor(mn),
+                    Value::Tensor(vn),
+                ]))))
             }
             other => Err(RuntimeError::new(
                 span,

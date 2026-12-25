@@ -5,6 +5,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Added — M6 slice 7: the fused Adam primitive, bit-exact by proof
+
+- `adamFused(p, m, v, lrT)` — one Adam step fused in the engine, behind
+  `galva.optim`'s `adam()`: twelve elementwise kernels per parameter step
+  become one on device. Per element the same operations in the same order as
+  the composition it replaces, byte-identity proven in
+  `galva-tensor/tests/adam.rs` on both CPU and CUDA — fusion never means
+  approximation. Constants narrow through the f64 path the language itself
+  uses, which the implementation documents as non-negotiable. Measured the
+  honest way (`benches/adam-fusion.sh`, same binary, same session,
+  alternating arms): CUDA tiny-gpt 1.31 s to 1.04 s (-21%), CPU a wash —
+  at toy sizes the optimizer was launch overhead, at real sizes arithmetic
+  dominates everything. Both engines, both devices: the interpreter dispatches
+  the builtin, compiled programs call `galva_rt_adam_fused`.
+
 ### Performance — M6: the crossover, reached by measurement
 
 - The cuBLAS handle is cached per thread instead of created per contraction:

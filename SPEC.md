@@ -455,6 +455,17 @@ t.zerosLike()            // zeros with the same shape and axes
 t.item()                 // a one-element tensor's number, for generation loops
 ```
 
+**`adamFused(p, m, v, lrT)`** is the engine's fused form of one Adam step — the
+primitive behind `galva.optim`'s `adam()`. Per element it performs exactly the
+operations of the composition it replaces, in the same order, and the test
+suite proves byte-identity against that composition on every device — fusion
+in Galva never means approximation. Its outputs are detached leaves, exactly
+the optimizer contract below. The fusion exists because the optimizer step is
+twelve elementwise kernels per parameter on device; the fused form is one.
+Hyperparameters are Adam's standard ones (beta1 0.9, beta2 0.999, eps 1e-8);
+anyone needing others writes the composition in plain Galva, as `std/optim.gva`
+documents it line by line.
+
 **`detach` is load-bearing, not optional.** Optimizer arithmetic is tensor arithmetic,
 so an update like `w - lr * m / (sqrt(v) + eps)` builds graph history. If the updated
 parameter is not detached, the next step's forward pass chains into every previous

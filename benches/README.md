@@ -35,7 +35,33 @@ toolchain), release build, 200-step workload — the M6 crossover evidence:
 CUDA is 1.5x faster at tiny-gpt's size after the cuBLAS handle caching fix
 (before it: 2x slower — the handle was created per contraction, ~230 us of
 heuristics against microseconds of math). The remaining runtime is dominated
-by kernel-launch count, not arithmetic; see ROADMAP M6 slice 7.
+by kernel-launch count, not arithmetic; see ROADMAP M6 slice 7. Post-fusion
+numbers below — run the harness, do not trust this table over it.
+
+## `adam-fusion.sh` — the fused optimizer A/B (M6 slice 7)
+
+```bash
+bash benches/adam-fusion.sh
+```
+
+The fused Adam primitive measured the honest way: one interpreter binary, one
+session, two tiny-gpt twins differing only in the optimizer call — std adam()
+(fused) against the composition written out by hand (unfused), alternating
+runs, best of 3 each. Bit check first: identical losses (step 100: 2.6276 both
+arms — the byte-exactness proofs live in `galva-tensor/tests/adam.rs`).
+
+| device | unfused best | fused best | result |
+|---|---|---|---|
+| cpu | 2.25 s | 2.22 s | **wash** — same arithmetic, memory-bound either way |
+| cuda | 1.31 s | 1.04 s | **fusion wins ~21%** — consistent in every repetition (1.45/1.18, 1.33/1.04, 1.31/1.06) |
+
+The mechanism in launch counts: each parameter step was twelve elementwise
+kernels; it is now one. Over 30 tiny-gpt steps the census shows 570 fused
+optimizer ops where the composition launched 6 840 — at tiny-gpt's toy sizes
+launch overhead, not arithmetic, was the optimizer's cost. Honest framing:
+this is a small-model win; at large sizes arithmetic dominates everything
+(the dim-128 scaling probe already has CUDA 4.9x faster than CPU), and the
+fusion costs nothing there either.
 
 ## `fib` — native vs interpreter (M5 slice 1)
 

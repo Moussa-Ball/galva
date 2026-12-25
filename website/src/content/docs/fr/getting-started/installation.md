@@ -41,12 +41,15 @@ Le CPU est le device par défaut pendant la transition CUDA. `--device cuda`
 place la création des tenseurs sur le GPU pour tout le run — entraînement
 compris — et un binaire compilé fait de même avec `GALVA_DEVICE=cuda` dans son
 environnement. Un tenseur vit là où il a été créé ; mélanger les devices dans
-une même opération est une erreur, jamais un transfert silencieux. Une mesure
-honnête, faite sur l’exemple du projet : à la taille de tiny-gpt, le CPU reste
-gagnant, parce que des milliers de petits lancements de noyaux coûtent plus
-que l’arithmétique qu’ils effectuent — la politique automatique reste donc
-CPU d’abord jusqu’à ce que le travail de fusion du compilateur déplace le
-point de bascule, et cette page le dira quand ce sera fait.
+une même opération est une erreur, jamais un transfert silencieux. La mesure
+honnête, faite sur l’exemple du projet et reproductible dans `benches/` : sur
+la charge tiny-gpt de référence, CUDA est désormais environ **2× plus rapide**
+que le CPU sur la GTX 1650 de la machine de développement — et l’écart
+s’agrandit avec la taille (4,9× à dim 128), parce que le coût de lancement
+est un artefact des petits modèles alors que l’arithmétique domine les vrais.
+Le device par défaut reste le CPU pour l’instant — choix conservateur le
+temps que la politique automatique soit conçue — mais pour tout entraînement
+sérieux, `--device cuda` est la recommandation mesurée.
 
 ## Prévu : la vraie installation
 

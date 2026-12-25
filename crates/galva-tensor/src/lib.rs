@@ -11,6 +11,7 @@
 // Index arithmetic here is inherently strided; explicit indices read truer.
 #![allow(clippy::needless_range_loop)]
 
+pub mod adam;
 pub mod backward;
 mod census;
 pub(crate) mod cuda;

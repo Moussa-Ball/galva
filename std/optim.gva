@@ -7,18 +7,21 @@
 // lrT: the bias-corrected learning rate for this step.
 // Returns [pNext, mNext, vNext] — assign all three.
 export fn adam(p, m, v, lrT) {
-  g = p.grad
-  beta1 = 0.9
-  beta2 = 0.999
-  eps = 1e-8
-  // Every output is detached: a parameter update is never part of the
-  // autodiff graph. Without detach the graph would chain through every
-  // step — memory grows linearly and each backward walk slows down.
-  mNext = (m * beta1 + g * (1.0 - beta1)).detach()
-  vNext = (v * beta2 + g * g * (1.0 - beta2)).detach()
-  pNext = (p - mNext * lrT / (vNext ** 0.5 + eps)).detach()
-  return [pNext, mNext, vNext]
+  // The step is computed by the engine's fused primitive — one kernel instead
+  // of twelve on device, bit-identical to the composition it replaces (the
+  // same operations in the same order per element, verified byte for byte in
+  // the test suite). Outputs are detached leaves exactly as the composition's
+  // were: a parameter update is never part of the autodiff graph.
+  return adamFused(p, m, v, lrT)
 }
+
+// The composition adamFused replaces, kept here because it is the readable
+// reference the fusion is proven against — per element, in this exact order:
+//   mNext = m * 0.9 + g * (1.0 - 0.9)
+//   vNext = v * 0.999 + (g * g) * (1.0 - 0.999)
+//   pNext = p - mNext * lrT / (vNext ** 0.5 + 1e-8)
+// Constants narrow from f64 to f32 the way the language narrows them, which is
+// why the fusion cannot use its own rounding of 1.0 - beta — see adam.rs.
 
 // Bias-corrected learning rate for a step number — the schedule Adam expects.
 export fn adamLr(lr, step) {

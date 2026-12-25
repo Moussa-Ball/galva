@@ -32,6 +32,7 @@ const BUILTINS: &[&str] = &[
     "causalMask",
     "softmax",
     "crossEntropy",
+    "adamFused",
     "gather",
     "concat",
     "argmax",
@@ -1869,6 +1870,7 @@ impl Checker {
             }
             "flat" | "split" | "merge" => Ty::Unknown,
             "crossEntropy" => Ty::Tensor(vec![]),
+            "adamFused" => Ty::List(Box::new(Ty::Tensor(vec![]))),
             "idxImages" | "idxLabels" | "charTokens" => Ty::Unknown,
             "readText" | "detokenize" | "str" => Ty::Text,
             "textLines" => Ty::List(Box::new(Ty::Text)),

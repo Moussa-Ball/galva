@@ -17,7 +17,7 @@ Galva est construit en douze étapes, chacune avec une ligne d’arrivée vérif
 | M3 | Interpréteur de référence : tenseurs, autodiff, entraînement réel | **Disponible** |
 | M4 | Bibliothèque standard : couches, attention, optimiseurs, `train` | Disponible |
 | M5 | Compilateur CPU natif | **Disponible** |
-| M6 | Backend CUDA | Planifié |
+| M6 | Backend CUDA | **Disponible** |
 | M7 | Débogueur d’apprentissage | Planifié |
 | M8 | Outillage éditeur | Planifié |
 | M9 | Calcul inspiré du cerveau | Planifié |

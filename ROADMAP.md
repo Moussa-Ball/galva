@@ -11,7 +11,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M3 | Reference interpreter: tensors, autodiff, CPU | done |
 | M4 | Standard library for networks and training | done |
 | M5 | Native CPU compiler (LLVM), `galva build` | done — M4 programs run natively byte-exact, benchmarks in `benches/`; composite printing byte-exact, `len` on objects and text, native errors carry source locations, convolutions compile and differentiate natively, the trainable tokenizer and `text()` compile byte-exact, the `train` construct compiles — train-xor trains natively byte-identical through nested library layers, `concat`/`rope` and the int/float conversions compile byte-exact, deep native errors carry source locations; the fusion campaign is measured to completion (ADR 0016): the compiler-level tensor IR is sequenced to M6, where fusion into GPU kernels is the dominant lever |
-| M6 | CUDA backend | in progress |
+| M6 | CUDA backend | done — tiny-gpt trains on the GTX 1650, per-op parity proven within documented tolerances, within-device determinism byte-exact, CUDA 2x faster than CPU on the standing workload (4.9x at scale); the fused Adam primitive measured -21% wall on device; CUDA Graphs and IR-fusion sequenced openly to M11 |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | planned |
 | M8 | Editor tooling: LSP, VS Code extension | planned |
 | M9 | Brain-inspired computation: neurons, networks, units in simulation | planned |
@@ -335,7 +335,7 @@ each validated by parity against the interpreter:
 **Exit:** M4 programs run natively with results matching the interpreter; benchmarks
 published in `benches/` with hardware and commands.
 
-## M6 — CUDA backend 🔄
+## M6 — CUDA backend ✅
 
 - Device management, cuBLAS/cuDNN dispatch, generated PTX for fused ops, parity tests.
 
@@ -438,13 +438,42 @@ convolutions). Work proceeds in slices, parity green at every step:
    is the dominant cost of the whole run. Fusing the chains would attack the
    smaller term; the structural lever is reducing launches wholesale
    (CUDA Graph capture of the static training step), which is its own
-   careful engineering. The IR-fusion slice is therefore resequenced behind
-   the graphs question, measurement in hand — not silently dropped: this
-   paragraph is the record of why.
+   careful engineering.
+
+   The scaling probe then settled what the fusion budget is worth spending
+   on: at tiny-gpt's toy size the GPU merely ties the CPU (launch-bound), at
+   dim 64 it wins 1.6x, at dim 128 it wins 4.9x — launch overhead is a
+   small-model artifact, arithmetic dominates real ones. The one fusion the
+   measurement justified was the optimizer step itself: twelve elementwise
+   kernels per parameter per step, 18-20% of all launches, exactly the kind
+   of chain fusion is for. **Done**: `adamFused` is a primitive of the shared
+   engine — same operations in the same order per element, byte-identity
+   against the unfused composition proven in `galva-tensor/tests/adam.rs` on
+   both devices, constants narrowing through the f64 path the language
+   itself uses. Measured the standing way (`benches/adam-fusion.sh`, one
+   binary, alternating arms): CUDA tiny-gpt 1.31 s to 1.04 s, -21%, every
+   repetition consistent; CPU a wash, honestly reported. std/optim.gva keeps
+   the composition written out line by line as the readable reference the
+   fusion is proven against — Galva's optimizer stays Galva you can read.
+
+   What remains open is the wholesale lever: CUDA Graph capture of the
+   static training step, and the IR-driven fusion ADR 0016 originally meant
+   by this slice. Both are large-model performance engineering — at the
+   sizes where they pay, the language is in M11's territory (multi-GPU,
+   checkpointing, real transformer workloads) — and both are sequenced
+   there openly rather than rushed here: the exit criterion of this
+   milestone is correctness, and it is met. This paragraph is the record
+   of the decision, measurement in hand.
 
 **Exit:** the M4 GPT trains on the GTX 1650 dev machine; parity with the interpreter within
 documented tolerances (cross-device relative 1e-5, absolute 1e-6 near zero — within-device
-parity stays byte-exact).
+parity stays byte-exact). **Met** — tiny-gpt trains end-to-end on the GTX 1650 (loss 4.17 →
+2.10 over 2000 steps), per-op parity proven in the 41-test engine suite on real hardware,
+within-device determinism verified empirically byte-identical five days apart, and the
+compiled binary on CUDA is byte-exact against the interpreter on CUDA — the strongest reading
+of the promise. Speed, published honestly as planned: CUDA beats the CPU oracle 2x on the
+standing workload after the fusion campaign (`benches/device-times.sh`), and 4.9x at
+dim-128 scale.
 
 ## M7 — Learning debugger
 
@@ -471,6 +500,10 @@ detected and reported with the layer, step and source line.
 
 - Checkpoint loading (safetensors, MXFP4), `spread` across GPUs, KV-cache derivation,
   GPT-OSS generation.
+- The performance levers M6 measured and sequenced here openly: CUDA Graph capture of
+  the static training step (launch overhead is the dominant cost at small sizes, ~3 us
+  times ~1000 launches per step after the Adam fusion) and IR-driven cross-op fusion
+  into GPU kernels (ADR 0016's plan, waiting on the IR both share).
 
 **Exit:** `examples/gpt-oss.gva` loads, checks and generates; `spread` runs a model
 across the dev machine's GPUs (inherited from the original M2 exit criterion).

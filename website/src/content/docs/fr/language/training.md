@@ -16,7 +16,7 @@ train(model, data, epochs: 400, optimizer: AdamW(0.1, weightDecay: 0.0), loss: m
 
 - Les **paramètres entraînables** sont les membres tenseurs de l’instance du modèle, récursivement dans les couches membres, dans l’ordre de déclaration.
 - `data` est un objet avec des tenseurs `input` et `target` partageant un axe `batch` initial — ce que `batched` prépare. Chaque pas découpe un lot, calcule `loss(model(input), target)`, appelle `backward()`, et laisse l’optimiseur relier chaque paramètre à une feuille fraîche détachée.
-- L’**optimiseur est du Galva pur** que vous pouvez lire dans `galva.optim` — `AdamW(lr)` est un objet portant ses moments, son `step` retournant les paramètres mis à jour. Le contrat de détachement est celui que la boucle manuelle documente : une mise à jour ne fait jamais partie du graphe d’autodiff.
+- L’**optimiseur est du Galva pur** que vous pouvez lire dans `galva.optim` — `AdamW(lr)` est un objet portant ses moments, son `step` retournant les paramètres mis à jour. Le contrat de détachement est celui que la boucle manuelle documente : une mise à jour ne fait jamais partie du graphe d’autodiff. Chaque pas d’Adam passe par la primitive fusionnée du moteur (`adamFused`) — un seul noyau au lieu de douze sur device, identique octet pour octet à la composition qu’il remplace, que `std/optim.gva` conserve écrite ligne par ligne comme référence lisible.
 - `loss:` est une valeur de fonction ordinaire de `(prediction, target)` — une lambda, une fonction de bibliothèque, tout appelable.
 
 `examples/train-xor.gva` apprend XOR de bout en bout à travers deux couches membres imbriquées — les prédictions sortent exactes.
