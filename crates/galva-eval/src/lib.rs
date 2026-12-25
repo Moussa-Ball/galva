@@ -615,13 +615,10 @@ impl Interpreter {
         env
     }
 
-    fn unsupported(&self, span: Span, what: &str) -> RuntimeError {
+    fn unsupported(&self, span: Span, what: &str, milestone: &str) -> RuntimeError {
         RuntimeError::new(
             span,
-            format!(
-                "{what} is not part of the interpreter yet — milestone M3 covers the scalar \
-                 subset (numbers, text, lists, objects, functions, control flow)"
-            ),
+            format!("{what} is planned for {milestone} — the interpreter does not run it yet"),
         )
     }
 
@@ -650,7 +647,7 @@ impl Interpreter {
                 declare(env, &decl.name.name, Value::Function(Rc::new(closure)));
                 Ok(Flow::Normal(Value::None))
             }
-            StmtKind::Kernel(_) => Err(self.unsupported(stmt.span, "`kernel`")),
+            StmtKind::Kernel(_) => Err(self.unsupported(stmt.span, "`kernel`", "milestone M11")),
             StmtKind::Layer(decl) | StmtKind::Model(decl) => {
                 let mut members = Vec::new();
                 let mut run = None;
@@ -678,13 +675,13 @@ impl Interpreter {
                 declare(env, &decl.name.name, Value::LayerDef(def));
                 Ok(Flow::Normal(Value::None))
             }
-            StmtKind::Neuron(_) => Err(self.unsupported(stmt.span, "`neuron`")),
-            StmtKind::Agent(_) => Err(self.unsupported(stmt.span, "`agent`")),
-            StmtKind::RunDef { .. } => Err(self.unsupported(stmt.span, "`run` outside a layer")),
-            StmtKind::Interface { .. } => Err(self.unsupported(stmt.span, "sense/act interfaces")),
-            StmtKind::Parallel { .. } => Err(self.unsupported(stmt.span, "`parallel`")),
-            StmtKind::When { .. } => Err(self.unsupported(stmt.span, "`when`")),
-            StmtKind::EachStep { .. } => Err(self.unsupported(stmt.span, "`each step`")),
+            StmtKind::Neuron(_) => Err(self.unsupported(stmt.span, "`neuron`", "milestone M9")),
+            StmtKind::Agent(_) => Err(self.unsupported(stmt.span, "`agent`", "milestone M10")),
+            StmtKind::RunDef { .. } => Err(self.unsupported(stmt.span, "`run` outside a layer", "no milestone — `run` belongs inside a layer or model")),
+            StmtKind::Interface { .. } => Err(self.unsupported(stmt.span, "sense/act interfaces", "milestone M10")),
+            StmtKind::Parallel { .. } => Err(self.unsupported(stmt.span, "`parallel`", "milestone M11")),
+            StmtKind::When { .. } => Err(self.unsupported(stmt.span, "`when`", "milestone M9")),
+            StmtKind::EachStep { .. } => Err(self.unsupported(stmt.span, "`each step`", "milestone M9")),
             StmtKind::Every { period, body, .. } => {
                 // ADR 0006: exactly `if counter % N == 0 { body }` against the
                 // nearest enclosing loop's implicit counter.

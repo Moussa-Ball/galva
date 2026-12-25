@@ -1,5 +1,5 @@
 // A custom GPU kernel written in Galva: fused RMS normalization.
-// Planned syntax — not assigned to a roadmap milestone yet.
+// Planned syntax — waits for roadmap milestone M11 (user-written kernels on device).
 use galva
 
 kernel fastNorm(x: [tokens, dim], scale: [dim]) -> [tokens, dim] {

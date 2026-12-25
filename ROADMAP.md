@@ -521,6 +521,11 @@ detected and reported with the layer, step and source line.
 
 - Checkpoint loading (safetensors, MXFP4), `spread` across GPUs, KV-cache derivation,
   GPT-OSS generation.
+- User-written kernels (SPEC §14): `kernel`/`parallel` compile to device code. They
+  live here because they share the fusion milestone's foundation — compiling a
+  per-element tensor program to PTX is the same machine cross-op fusion needs —
+  and because the need for a hand-written kernel appears exactly at these scales.
+  Assigned 2026-12-25 with Moussa's approval.
 - The performance levers M6 measured and sequenced here openly: CUDA Graph capture of
   the static training step (launch overhead is the dominant cost at small sizes, ~3 us
   times ~1000 launches per step after the Adam fusion) and IR-driven cross-op fusion
