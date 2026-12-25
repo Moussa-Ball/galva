@@ -290,9 +290,6 @@ fn run(args: &[String]) -> ExitCode {
         eprintln!("{}", out.text);
         return ExitCode::FAILURE;
     }
-    for line in &interpreter.output {
-        println!("{line}");
-    }
     ExitCode::SUCCESS
 }
 

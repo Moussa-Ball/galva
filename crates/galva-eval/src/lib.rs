@@ -2128,6 +2128,11 @@ impl Interpreter {
                     .map(|v| v.display())
                     .collect::<Vec<_>>()
                     .join(" ");
+                // Output streams live (ADR 0018 slice 1): a long training run
+                // shows its progress, and a program that errors no longer
+                // swallows everything it printed before the error. The lines
+                // are still collected for the test suites that inspect them.
+                println!("{line}");
                 self.output.push(line);
                 Ok(Value::None)
             }
