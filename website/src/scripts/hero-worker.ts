@@ -1,3 +1,4 @@
+/// <reference lib="webworker" />
 // Worker side of the neural hero: every frame of the animation is produced
 // here, off the main thread, so the motion never competes with the reader.
 import { startNeuralHero, heroControl, type HeroHost } from './neural-hero';

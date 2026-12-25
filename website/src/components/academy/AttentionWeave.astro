@@ -37,7 +37,7 @@ const t = lang === 'fr'
 
     // hand-chosen attention patterns per querier word — pedagogy, not a model
     const isEn = words[0] === 'the';
-    const focus = isEn
+    const focus: Record<number, Record<number, number>> = isEn
       ? {
           7: { 1: 0.72, 5: 0.14, 3: 0.08, 10: 0.06 }, // "it" -> animal
           3: { 1: 0.5, 5: 0.3, 0: 0.2 },               // "cross" -> animal, street
