@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M9.6: STDP — synapses that learn
+
+- **`learning: stdp()` makes a connection plastic.** The pair-based
+  spike-timing rule of Bi & Poo (1998) in the nearest-spike form the
+  literature simulates: causal pairings potentiate, anti-causal depress,
+  both exponentially in the timing difference. `stdp(tau_plus: 20ms,
+  tau_minus: 20ms, a_plus: 1%, a_minus: 1.05%, max: 200%)` — the literature's
+  defaults, amplitudes as fractions of the synapse's initial weight so the
+  rule is exact in whatever quantity the user's weights mean, weights
+  hard-bounded in `[0, max · w₀]` so a synapse never inverts and potentiation
+  saturates. Updates apply at spike time, after the spike's own deliveries
+  are fixed: a potentiated synapse carries its new weight from the next
+  spike on, and learned weights persist across `simulate` calls — a network
+  can be taught in one phase and probed in the next.
+- **Verified at both levels honesty requires.** Behaviorally: the classic
+  demonstration — a subthreshold synapse, causal pairing for three seconds,
+  then a probe phase where the target fires only if learning happened, with
+  the no-learning control staying silent. Arithmetically: one controlled
+  pairing, spike times measured from the recording itself, the weight change
+  compared against Bi & Poo's exponential to 1e-15.
+
 ### Added — M9.3: geometry — neurons positioned in space, connectivity by distance
 
 - **Populations can be positioned.** `LIF * 800 at grid(20, 40, spacing:

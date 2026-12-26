@@ -3,7 +3,7 @@ title: Neurones à impulsions
 description: déclarations neuron, populations, réseaux et simulation à pas fixe — le calcul inspiré du cerveau avec de vraies unités.
 ---
 
-**En cours** — le milestone M9 est construit publiquement. Ce qui tourne aujourd’hui, dans l’interpréteur : les déclarations `neuron` avec de vraies unités, les populations, `network`, `connect` et les synapses, le positionnement géométrique avec connectivité dépendant de la distance, et `simulate` avec injection d’entrée et enregistrement des impulsions. Ce qui n’existe pas encore : STDP, l’entraînement par gradients de substitution, le backend compilé — l’interpréteur est l’oracle de correction contre lequel tout le reste sera mesuré.
+**En cours** — le milestone M9 est construit publiquement. Ce qui tourne aujourd’hui, dans l’interpréteur : les déclarations `neuron` avec de vraies unités, les populations, `network`, `connect` et les synapses, le positionnement géométrique avec connectivité dépendant de la distance, la plasticité STDP, et `simulate` avec injection d’entrée et enregistrement des impulsions. Ce qui n’existe pas encore : l’entraînement par gradients de substitution, le backend compilé — l’interpréteur est l’oracle de correction contre lequel tout le reste sera mesuré.
 
 ## Un neurone est une petite machine dans le temps
 
@@ -97,6 +97,19 @@ for s in rec.spikes {
 Le driver est à la même position que la cible 0 et à 100 µm de la cible 1, où `exp(-dist/50um)` vaut `exp(-2)` — environ 13 % du poids de la synapse proche. Exécutez : seul l’index `0` tire, jamais l’autre. Les neurones proches se connectent densément, les lointains faiblement ; `delay: dist / (1m / 2s)` fait suivre au temps de conduction la longueur de l’axone. La topologie d’une colonne corticale en trois lignes — et `dist` n’existe que dans ces expressions : partout ailleurs c’est un nom inconnu.
 
 Deux choses honnêtes à savoir. Utiliser `dist` quand l’une des populations n’est pas positionnée est une erreur d’exécution qui nomme le `at` manquant — les positions sont des valeurs d’exécution, aucune vérification statique ne peut les connaître. Et un délai plus petit qu’un pas est indiscernable de zéro — les deux arrivent au premier pas après l’impulsion, donc choisissez `step:` assez petit pour que les délais qui comptent dans votre modèle couvrent plusieurs pas.
+
+## Plasticité — des synapses qui apprennent
+
+`learning: stdp()` sur une connexion rend ses synapses plastiques — la plasticité dépendant du moment des impulsions par paires de Bi & Poo (1998), dans la forme au pic le plus proche que la littérature simule. Chaque synapse se souvient des derniers pics de ses neurones source et cible. Quand la cible tire après sa source — causal, la source a contribué — la synapse se potentialise ; quand la source tire après sa cible — anti-causal — elle se déprime, d’un montant qui décroît exponentiellement avec l’écart temporel :
+
+<!-- galva: fragment -->
+```galva
+brain.connect(pre, post, weight: 0.5mV, learning: stdp())
+```
+
+`stdp(tau_plus: 20ms, tau_minus: 20ms, a_plus: 1%, a_minus: 1.05%, max: 200%)` — chaque paramètre optionnel, les défauts ceux de la littérature : fenêtres de 20 ms et dépression légèrement plus forte que la potentialisation, le rapport que Song & Abbott ont montré nécessaire à un apprentissage stable. Les amplitudes sont des fractions du poids *initial* de la synapse — la règle est exacte quelle que soit la quantité que vos poids signifient — et le poids est borné dans `[0, max · w₀]` : une synapse n’inverse jamais son signe, la potentialisation sature au lieu d’exploser.
+
+La démonstration que la suite de tests exécute : une synapse commence trop faible pour piloter sa cible — une impulsion, un pas d’entrée, un saut de 10 mV là où il en faut 15. Les deux neurones sont alors pilotés avec la source en tête, donc chaque cycle est un appariement causal. Trois secondes plus tard, la phase sonde ne pilote plus que la source — et la cible tire. Le contrôle sans `learning:` reste silencieux. Et l’arithmétique elle-même est vérifiée à la précision du flottant : un appariement contrôlé, les moments de pics mesurés dans l’enregistrement, le changement de poids comparé exactement à l’exponentielle de Bi & Poo.
 
 ## La simulation est une horloge à pas fixe
 

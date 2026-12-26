@@ -14,7 +14,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M6 | CUDA backend | done — tiny-gpt trains on the GTX 1650, per-op parity proven within documented tolerances, within-device determinism byte-exact, CUDA 2x faster than CPU on the standing workload (3x at dim-128 scale and widening); the fused Adam primitive measured -21% wall on device; CUDA Graphs and IR-fusion sequenced openly to M11 |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | done — injected faults each detected with layer, step and source line; watch on by default, CUDA overhead +9.5% measured (CPU +22%, consolidation published in ADR 0018) |
 | M8 | Editor tooling for Galva Studio: language server, structured debugger output | resequenced — happens with Studio construction (ADR 0020) |
-| M9 | Brain-inspired computation: neurons, networks, units in simulation | in progress — neurons, populations, networks, `connect`, geometric positioning with `dist`-dependent connectivity and `simulate` run in the interpreter (oracle verified against analytic physics); STDP/surrogates remain |
+| M9 | Brain-inspired computation: neurons, networks, units in simulation | in progress — neurons, populations, networks, `connect`, geometric positioning with `dist`-dependent connectivity, STDP plasticity and `simulate` run in the interpreter (oracle verified against analytic physics and Bi & Poo's exact exponential); surrogate gradients remain |
 | M10 | Modalities and deployment: vision, audio, RL/agents, WASM/WebGPU, `serve` | planned |
 | M11 | Large models: GPT-OSS loads and generates, multi-GPU `spread` | planned |
 

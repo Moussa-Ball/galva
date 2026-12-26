@@ -73,6 +73,7 @@ const BUILTINS: &[&str] = &[
     "network",
     "connect",
     "grid",
+    "stdp",
     "spike",
     "pause",
     "spikes",

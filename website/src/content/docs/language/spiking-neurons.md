@@ -3,7 +3,7 @@ title: Spiking neurons
 description: neuron declarations, populations, networks and fixed-step simulation — brain-inspired computation with real units.
 ---
 
-**In progress** — milestone M9 is being built in the open. What runs today, in the interpreter: `neuron` declarations with real units, populations, `network`, `connect` and synapses, geometric positioning with distance-dependent connectivity, and `simulate` with input injection and spike recording. What does not exist yet: STDP, surrogate-gradient training, the compiled backend — the interpreter is the correctness oracle everything else will be measured against.
+**In progress** — milestone M9 is being built in the open. What runs today, in the interpreter: `neuron` declarations with real units, populations, `network`, `connect` and synapses, geometric positioning with distance-dependent connectivity, STDP plasticity, and `simulate` with input injection and spike recording. What does not exist yet: surrogate-gradient training, the compiled backend — the interpreter is the correctness oracle everything else will be measured against.
 
 ## A neuron is a small machine in time
 
@@ -97,6 +97,19 @@ for s in rec.spikes {
 The driver sits at the same position as target 0 and 100µm from target 1, where `exp(-dist/50um)` is `exp(-2)` — about 13% of the near synapse's weight. Run it: only index `0` ever fires. Nearby neurons connect densely, distant ones sparsely; `delay: dist / (1m / 2s)` makes conduction time follow the axon length. The cortical-column topology in three lines, and `dist` exists only inside these expressions — anywhere else it is an unknown name.
 
 Two honest things to know. Using `dist` when either population is unpositioned is a runtime error naming the missing `at` — positions are runtime values, so no compile-time check can know. And a delay smaller than one step cannot be told apart from zero — both arrive at the first step after the spike, so choose `step:` small enough that the delays your model cares about span several steps.
+
+## Plasticity — synapses that learn
+
+`learning: stdp()` on a connection makes its synapses plastic — the pair-based spike-timing-dependent plasticity of Bi & Poo (1998), in the nearest-spike form the literature simulates. Every synapse remembers when its source and target neurons last spiked. When the target spikes after its source — causal, the source contributed — the synapse potentiates; when the source spikes after its target — anti-causal — it depresses, both by an amount that decays exponentially with the timing difference:
+
+<!-- galva: fragment -->
+```galva
+brain.connect(pre, post, weight: 0.5mV, learning: stdp())
+```
+
+`stdp(tau_plus: 20ms, tau_minus: 20ms, a_plus: 1%, a_minus: 1.05%, max: 200%)` — every parameter optional, the defaults the literature's: 20ms windows and depression slightly stronger than potentiation, the ratio Song & Abbott showed is required for stable learning. Amplitudes are fractions of the synapse's *initial* weight — the rule is exact in whatever quantity your weights mean — and the weight is hard-bounded in `[0, max · w₀]`: a synapse never inverts its sign, potentiation saturates instead of exploding.
+
+The demonstration the test suite runs: a synapse starts too weak to drive its target — one spike, one step of input, a 10mV jump where 15mV is needed. Both neurons are then driven with the source leading, so every cycle is a causal pairing. Three seconds later the probe phase drives the source alone — and the target fires. The control without `learning:` stays silent. And the arithmetic itself is verified to floating-point precision: one controlled pairing, spike times measured from the recording, the weight change compared against Bi & Poo's exponential exactly.
 
 ## Simulation is a fixed-step clock
 

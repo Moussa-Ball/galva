@@ -129,6 +129,19 @@ pub struct Connection {
     pub source: usize,
     pub target: usize,
     pub synapses: Vec<Synapse>,
+    /// The plasticity rule `learning:` carries, if any (SPEC §12.4).
+    pub learning: Option<StdpRule>,
+}
+
+/// The pair-based STDP of SPEC §12.4 — times in seconds, amplitudes and the
+/// bound as fractions of the synapse's initial weight.
+#[derive(Clone)]
+pub struct StdpRule {
+    pub tau_plus: f64,
+    pub tau_minus: f64,
+    pub a_plus: f64,
+    pub a_minus: f64,
+    pub max: f64,
 }
 
 /// A synapse: who fires, who receives, what the spike contributes, how long
@@ -138,14 +151,18 @@ pub struct Synapse {
     pub src_neuron: usize,
     pub tgt_neuron: usize,
     pub weight: f64,
+    /// The initial weight — STDP's amplitudes and bound are fractions of it.
+    pub w0: f64,
     pub delay: f64,
 }
 
 /// The running simulation's context, live while a `when` block executes —
 /// `spike()` and `pause()` are meaningful only here.
 /// Adjacency for delivery: `[population][neuron]` → the outgoing
-/// `(target population, target neuron, weight, delay)` of every synapse.
-pub type Adjacency = Vec<Vec<Vec<(usize, usize, f64, f64)>>>;
+/// `(target population, target neuron, delay, connection, synapse)` of every
+/// synapse. The weight is read live from the network at emission — plasticity
+/// rewrites it between spikes, and the next spike must carry the new weight.
+pub type Adjacency = Vec<Vec<Vec<(usize, usize, f64, usize, usize)>>>;
 
 /// What a step's synaptic arrivals carry: `(target population, target
 /// neuron, weight)`.
@@ -162,6 +179,10 @@ pub struct SimContext {
     pub refractory_until: Rc<RefCell<f64>>,
     pub adjacency: Rc<Adjacency>,
     pub deliveries: Rc<RefCell<Deliveries>>,
+    pub net: Rc<RefCell<Network>>,
+    /// Last spike time of every neuron — `[population][neuron]` — the memory
+    /// nearest-spike STDP pairs against.
+    pub last_spikes: Rc<RefCell<Vec<Vec<Option<f64>>>>>,
 }
 
 pub struct Closure {
@@ -727,6 +748,7 @@ impl Interpreter {
             "pause",
             "spikes",
             "grid",
+            "stdp",
             "str",
             "int",
             "float",
@@ -2577,12 +2599,41 @@ impl Interpreter {
             args.iter()
                 .find(|a| a.name.as_ref().is_some_and(|n| n.name == key))
         };
-        if named("learning").is_some() {
-            return Err(RuntimeError::new(
-                span,
-                "`learning:` arrives with STDP — the next slice of M9, in progress",
-            ));
-        }
+        let learning = match named("learning") {
+            Some(arg) => {
+                let v = self.expr(&arg.value, env)?;
+                let Value::Object(entries) = &v else {
+                    return Err(RuntimeError::new(
+                        arg.value.span,
+                        "`learning:` takes a plasticity rule — `learning: stdp()`",
+                    ));
+                };
+                let borrowed = entries.borrow();
+                let get = |key: &str| {
+                    borrowed
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .and_then(|(_, v)| as_float(v))
+                };
+                let is_stdp = borrowed.iter().any(|(k, v)| {
+                    k == "kind" && matches!(v, Value::Text(t) if t.as_str() == "stdp")
+                });
+                if !is_stdp {
+                    return Err(RuntimeError::new(
+                        arg.value.span,
+                        "`learning:` takes a plasticity rule — `learning: stdp()`",
+                    ));
+                }
+                Some(StdpRule {
+                    tau_plus: get("tau_plus").unwrap_or(0.02),
+                    tau_minus: get("tau_minus").unwrap_or(0.02),
+                    a_plus: get("a_plus").unwrap_or(0.01),
+                    a_minus: get("a_minus").unwrap_or(0.0105),
+                    max: get("max").unwrap_or(2.0),
+                })
+            }
+            None => None,
+        };
         let weight_expr = named("weight").ok_or_else(|| {
             RuntimeError::new(span, "connect needs `weight:` — what a spike contributes")
         })?;
@@ -2679,6 +2730,7 @@ impl Interpreter {
                         src_neuron,
                         tgt_neuron,
                         weight,
+                        w0: weight,
                         delay,
                     });
                 }
@@ -2690,6 +2742,7 @@ impl Interpreter {
                 source,
                 target,
                 synapses,
+                learning,
             });
             borrowed.connect_count += 1;
         }
@@ -2827,13 +2880,14 @@ impl Interpreter {
                 .map(|(_, _, neurons)| (0..neurons.len()).map(|_| Vec::new()).collect())
                 .collect();
             let borrowed = net.borrow();
-            for conn in &borrowed.connections {
-                for syn in &conn.synapses {
+            for (ci, conn) in borrowed.connections.iter().enumerate() {
+                for (si, syn) in conn.synapses.iter().enumerate() {
                     built[conn.source][syn.src_neuron].push((
                         conn.target,
                         syn.tgt_neuron,
-                        syn.weight,
                         syn.delay,
+                        ci,
+                        si,
                     ));
                 }
             }
@@ -2841,6 +2895,15 @@ impl Interpreter {
         };
         let deliveries: Rc<RefCell<Deliveries>> =
             Rc::new(RefCell::new((0..=steps).map(|_| Vec::new()).collect()));
+        // Spike memory for plasticity — empty at the clock's start, like the
+        // neurons' voltages: a simulation is a fresh physical system wired
+        // with whatever the synapses have learned so far.
+        let last_spikes: Rc<RefCell<Vec<Vec<Option<f64>>>>> = Rc::new(RefCell::new(
+            populations
+                .iter()
+                .map(|(_, _, neurons)| vec![None; neurons.len()])
+                .collect(),
+        ));
         for i in 0..steps {
             let t = i as f64 * step;
             // Input first: the injection plus whatever the axons deliver at
@@ -2896,6 +2959,8 @@ impl Interpreter {
                                 refractory_until: neuron.refractory_until.clone(),
                                 adjacency: adjacency.clone(),
                                 deliveries: deliveries.clone(),
+                                net: net.clone(),
+                                last_spikes: last_spikes.clone(),
                             });
                             let outcome = self.block(body, &scope);
                             self.sim = None;
@@ -2941,6 +3006,31 @@ impl Interpreter {
         }
         if name == "network" {
             return self.network_builtin(&args, span);
+        }
+        if name == "stdp" {
+            // `stdp(tau_plus:, tau_minus:, a_plus:, a_minus:, max:)` — the
+            // plasticity rule of SPEC §12.4, all parameters optional with the
+            // literature's defaults. The object carries the unevaluated
+            // quantities; connect reads them.
+            let get = |key: &str, default: f64| -> Result<f64, RuntimeError> {
+                match args.iter().find(|(n, _)| n.as_deref() == Some(key)) {
+                    Some((_, v)) => as_float(v).ok_or_else(|| {
+                        RuntimeError::new(span, format!("stdp's `{key}` is a number"))
+                    }),
+                    None => Ok(default),
+                }
+            };
+            return Ok(Value::Object(Rc::new(RefCell::new(vec![
+                ("kind".to_string(), Value::Text(Rc::new("stdp".to_string()))),
+                ("tau_plus".to_string(), Value::Float(get("tau_plus", 0.02)?)),
+                (
+                    "tau_minus".to_string(),
+                    Value::Float(get("tau_minus", 0.02)?),
+                ),
+                ("a_plus".to_string(), Value::Float(get("a_plus", 0.01)?)),
+                ("a_minus".to_string(), Value::Float(get("a_minus", 0.0105)?)),
+                ("max".to_string(), Value::Float(get("max", 2.0)?)),
+            ]))));
         }
         if name == "grid" {
             // `grid(rows, cols, spacing:)` — a layout spec the `at` clause
@@ -3000,14 +3090,69 @@ impl Interpreter {
                         .push((sim.time, sim.population.clone(), sim.index));
                     // The spike travels: every outgoing synapse delivers its
                     // weight after the delay — never in the emitting step
-                    // (ADR 0022), so arrival is at least the next step.
-                    for &(tp, tn, w, delay) in &sim.adjacency[sim.pop_index][sim.index] {
+                    // (ADR 0022), so arrival is at least the next step. The
+                    // weight is read live: plasticity rewrites synapses, and
+                    // each spike carries the weight as it is when it leaves.
+                    for &(tp, tn, delay, ci, si) in &sim.adjacency[sim.pop_index][sim.index] {
+                        let w = sim.net.borrow().connections[ci].synapses[si].weight;
                         let conduction = (delay / sim.step).round() as u64;
                         let arrival = sim.step_index + conduction.max(1);
                         let mut pending = sim.deliveries.borrow_mut();
                         if (arrival as usize) < pending.len() {
                             pending[arrival as usize].push((tp, tn, w));
                         }
+                    }
+                    // Plasticity (SPEC §12.4), nearest-spike pairing, applied
+                    // after this spike's deliveries are fixed — a potentiated
+                    // synapse carries its new weight from the next spike on.
+                    {
+                        let t = sim.time;
+                        let pre_pop = sim.pop_index;
+                        let pre_index = sim.index;
+                        let mut net = sim.net.borrow_mut();
+                        let mut last = sim.last_spikes.borrow_mut();
+                        for conn in &mut net.connections {
+                            let Some(rule) = conn.learning.clone() else {
+                                continue;
+                            };
+                            if conn.source == pre_pop {
+                                // This neuron spiked as the source: pair
+                                // against each target's last spike — post
+                                // before pre is anti-causal, depression.
+                                for syn in &mut conn.synapses {
+                                    if syn.src_neuron != pre_index {
+                                        continue;
+                                    }
+                                    if let Some(t_post) = last[conn.target][syn.tgt_neuron]
+                                        && t_post < t
+                                    {
+                                        let dw = -rule.a_minus
+                                            * syn.w0
+                                            * (-(t - t_post) / rule.tau_minus).exp();
+                                        syn.weight = (syn.weight + dw).max(0.0);
+                                    }
+                                }
+                            }
+                            if conn.target == pre_pop {
+                                // This neuron spiked as the target: pair
+                                // against each source's last spike — pre
+                                // before post is causal, potentiation.
+                                for syn in &mut conn.synapses {
+                                    if syn.tgt_neuron != pre_index {
+                                        continue;
+                                    }
+                                    if let Some(t_pre) = last[conn.source][syn.src_neuron]
+                                        && t_pre < t
+                                    {
+                                        let dw = rule.a_plus
+                                            * syn.w0
+                                            * (-(t - t_pre) / rule.tau_plus).exp();
+                                        syn.weight = (syn.weight + dw).min(rule.max * syn.w0);
+                                    }
+                                }
+                            }
+                        }
+                        last[pre_pop][pre_index] = Some(t);
                     }
                     Ok(Value::None)
                 }
@@ -3677,5 +3822,147 @@ impl Interpreter {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stdp_tests {
+    //! The exact arithmetic of STDP (SPEC §12.4): one controlled pairing,
+    //! spike times measured from the recording itself, the weight change
+    //! compared against Bi & Poo's exponential to floating-point precision.
+    use super::*;
+
+    #[test]
+    fn one_causal_pairing_potentiates_by_the_exact_exponential() {
+        let source = r#"
+neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+brain = network(pre: LIF * 1, post: LIF * 1)
+brain.connect(pre, post, weight: 100mV, learning: stdp(), seed: 1)
+rec = brain.simulate(40ms, step: 0.1ms, input: {pre: 20mV, post: 19.5mV}, record: [spikes])
+"#;
+        let parsed = galva_syntax::parser::parse_str(source);
+        assert!(!parsed.diagnostics.has_errors(), "the program parses");
+        let path = std::path::Path::new("/tmp/stdp-exact.gva");
+        let mut interp = Interpreter::new();
+        if let Err(e) = interp.run_file(&parsed.program, path) {
+            panic!("the run succeeds: {}", e.message);
+        }
+        let scope = interp.global_scope.as_ref().expect("a global scope");
+        // The recording: exactly one pre spike then one post spike — the
+        // controlled pairing the math is checked against.
+        let rec = lookup(scope, "rec").expect("rec exists");
+        let Value::Object(entries) = rec else {
+            panic!("rec is an object");
+        };
+        let spikes = entries
+            .borrow()
+            .iter()
+            .find(|(k, _)| k == "spikes")
+            .map(|(_, v)| v.clone())
+            .expect("rec.spikes exists");
+        let mut times: Vec<(f64, String)> = Vec::new();
+        if let Value::List(items) = &spikes {
+            for item in items.borrow().iter() {
+                if let Value::Object(fields) = item {
+                    let borrowed = fields.borrow();
+                    let time = borrowed
+                        .iter()
+                        .find(|(k, _)| k == "time")
+                        .and_then(|(_, v)| as_float(v))
+                        .expect("a spike time");
+                    let pop = match borrowed.iter().find(|(k, _)| k == "population") {
+                        Some((_, Value::Text(t))) => t.to_string(),
+                        _ => panic!("a population name"),
+                    };
+                    times.push((time, pop));
+                }
+            }
+        }
+        let pre_times: Vec<f64> = times
+            .iter()
+            .filter(|(_, p)| p == "pre")
+            .map(|(t, _)| *t)
+            .collect();
+        let post_times: Vec<f64> = times
+            .iter()
+            .filter(|(_, p)| p == "post")
+            .map(|(t, _)| *t)
+            .collect();
+        assert_eq!(
+            (pre_times.len(), post_times.len()),
+            (1, 1),
+            "exactly one spike each — the controlled pairing, got {times:?}"
+        );
+        let (t_pre, t_post) = (pre_times[0], post_times[0]);
+        assert!(t_pre < t_post, "pre leads — the pairing is causal");
+        // The network's synapse: potentiated by exactly
+        // a_plus · w0 · exp(-(t_post - t_pre) / tau_plus), no more, no less.
+        let brain = lookup(scope, "brain").expect("brain exists");
+        let Value::Network(net) = brain else {
+            panic!("brain is a network");
+        };
+        let synapse = &net.borrow().connections[0].synapses[0];
+        let w0 = synapse.w0;
+        let expected = w0 + 0.01 * w0 * (-(t_post - t_pre) / 0.02).exp();
+        assert!(
+            (synapse.weight - expected).abs() < 1e-15,
+            "weight {} but Bi & Poo say {} (w0 {w0}, Δt {}s)",
+            synapse.weight,
+            expected,
+            t_post - t_pre
+        );
+    }
+
+    #[test]
+    fn an_anti_causal_pairing_depresses_instead() {
+        // The mirror: post driven harder so it fires first; when pre's spike
+        // finally arrives, the pairing is anti-causal and the weight drops by
+        // exactly a_minus · w0 · exp(-Δt/tau_minus).
+        let source = r#"
+neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+brain = network(pre: LIF * 1, post: LIF * 1)
+brain.connect(pre, post, weight: 100mV, learning: stdp(), seed: 1)
+rec = brain.simulate(32ms, step: 0.1ms, input: {pre: 19.5mV, post: 20mV}, record: [spikes])
+"#;
+        let parsed = galva_syntax::parser::parse_str(source);
+        let path = std::path::Path::new("/tmp/stdp-anti.gva");
+        let mut interp = Interpreter::new();
+        if let Err(e) = interp.run_file(&parsed.program, path) {
+            panic!("the run succeeds: {}", e.message);
+        }
+        let scope = interp.global_scope.as_ref().expect("a global scope");
+        let brain = lookup(scope, "brain").expect("brain exists");
+        let Value::Network(net) = brain else {
+            panic!("brain is a network");
+        };
+        let synapse = &net.borrow().connections[0].synapses[0];
+        assert!(
+            synapse.weight < synapse.w0,
+            "anti-causal pairing depresses: weight {} started at {}",
+            synapse.weight,
+            synapse.w0
+        );
+        // And the depression never crosses zero — a synapse never inverts.
+        assert!(synapse.weight >= 0.0);
     }
 }

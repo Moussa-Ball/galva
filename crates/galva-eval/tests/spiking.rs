@@ -469,3 +469,68 @@ print(n)
         Err(err) => panic!("program failed: {err}"),
     }
 }
+
+#[test]
+fn causal_pairing_potentiates_until_the_synapse_drives() {
+    // The classic STDP demonstration. A synapse starts too weak: one spike
+    // delivers 2000mV of input for a single step, a 10mV jump — not enough
+    // to carry the postsynaptic neuron from rest (-65mV) across threshold
+    // (-50mV). During the learning phase both neurons are driven, the source
+    // slightly harder, so it fires first in every cycle — the causal pairing
+    // potentiates the synapse a few percent per cycle. Then the probe phase
+    // drives the source alone: if learning happened, the synapse — capped at
+    // twice its initial weight, a 20mV jump — now fires the target.
+    let program = format!(
+        "{LIF}
+brain = network(pre: LIF * 1, post: LIF * 1)
+brain.connect(pre, post, weight: 2000mV, learning: stdp(), seed: 1)
+// learning phase — both driven, pre leading
+brain.simulate(3s, step: 0.1ms, input: {{pre: 20mV, post: 19mV}}, record: [spikes])
+// probe phase — the target has no drive of its own anymore
+rec = brain.simulate(200ms, step: 0.1ms, input: {{pre: 20mV}}, record: [spikes])
+n = 0
+for s in rec.spikes {{
+  if s.population == \"post\" {{
+    n += 1
+  }}
+}}
+print(n)
+"
+    );
+    match run_file(&program) {
+        Ok(lines) => {
+            let n: i64 = lines[0].parse().expect("a spike count");
+            assert!(
+                n >= 1,
+                "a potentiated synapse drives the target in the probe phase — got 0 post spikes"
+            );
+        }
+        Err(err) => panic!("program failed: {err}"),
+    }
+}
+
+#[test]
+fn without_learning_the_probe_stays_silent() {
+    // The control: the identical network without `learning:` must show zero
+    // post spikes in the probe — otherwise the demonstration above proves
+    // nothing.
+    let program = format!(
+        "{LIF}
+brain = network(pre: LIF * 1, post: LIF * 1)
+brain.connect(pre, post, weight: 2000mV, seed: 1)
+brain.simulate(3s, step: 0.1ms, input: {{pre: 20mV, post: 19mV}}, record: [spikes])
+rec = brain.simulate(200ms, step: 0.1ms, input: {{pre: 20mV}}, record: [spikes])
+n = 0
+for s in rec.spikes {{
+  if s.population == \"post\" {{
+    n += 1
+  }}
+}}
+print(n)
+"
+    );
+    match run_file(&program) {
+        Ok(lines) => assert_eq!(lines[0], "0", "no learning, no drive — silence"),
+        Err(err) => panic!("program failed: {err}"),
+    }
+}

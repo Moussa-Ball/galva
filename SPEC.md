@@ -582,6 +582,34 @@ brain.simulate(1s, step: 0.1ms, record: [spikes])
 - Populations are simulated in parallel on CPU or GPU. Spiking networks are trainable with
   surrogate gradients: `train(brain, data, surrogate: fastSigmoid)`.
 
+### 12.4 Plasticity — STDP
+
+`learning: stdp()` on a connection makes its synapses plastic. The rule is the classical
+pair-based spike-timing-dependent plasticity of Bi & Poo (1998), in the nearest-spike
+form the literature simulates (Song, Miller & Abbott 2000): every synapse remembers when
+its source and target neurons last spiked, and every spike updates the weight by an
+amount that decays exponentially with the timing difference.
+
+- When the target spikes at time `t` and the source last spiked at `t_pre < t`, the
+  pairing is causal — the source contributed — and the synapse potentiates:
+  `Δw = a_plus · w₀ · exp(-(t - t_pre) / tau_plus)`.
+- When the source spikes at time `t` and the target last spiked at `t_post < t`, the
+  pairing is anti-causal and the synapse depresses:
+  `Δw = -a_minus · w₀ · exp(-(t - t_post) / tau_minus)`.
+- `w₀` is the synapse's initial weight. Amplitudes are dimensionless fractions of it —
+  the rule is exact in whatever quantity the user's weights mean, because plasticity
+  scales with the synapse, not with a unit the language chooses. Weights are hard-bounded
+  in `[0, max · w₀]` — a synapse never inverts its sign, and potentiation saturates
+  instead of exploding.
+- `stdp(tau_plus: 20ms, tau_minus: 20ms, a_plus: 1%, a_minus: 1.05%, max: 200%)` — the
+  defaults are the literature's: 20ms windows, and depression slightly stronger than
+  potentiation, the ratio Song & Abbott showed is required for stable learning. With
+  the defaults, a perfectly coincident causal pairing strengthens the synapse by one
+  percent of its initial weight per pair.
+- Updates apply at spike time, inside the step the spike is emitted, before delivery —
+  a potentiated synapse carries its new weight from the next spike on. Plasticity is
+  deterministic: same seed, same times, same weights.
+
 ### 12.1 Simulation semantics
 
 Simulation is clock-driven at the fixed `step:` duration (ADR 0022). Within one step,
