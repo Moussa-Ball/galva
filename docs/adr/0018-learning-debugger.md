@@ -278,6 +278,11 @@ number stands near the SPEC's few-percent budget; the residual is the scan
 kernels behind cuBLAS contractions, which cannot be fused into a library
 kernel, published rather than hidden.
 
+Moussa reviewed the measured costs on 2026-12-26 and accepted the milestone
+as closed with them: the CPU residual is documented consolidation work, not
+a blocker — if it is ever attacked, the published number is what the work is
+measured against.
+
 ## Alternatives considered
 
 - **Capturing interpreter state for replay** (snapshots of environments,
