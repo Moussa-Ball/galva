@@ -3,9 +3,7 @@
 // A program is never a lump of text here: every line (or group of lines) is a
 // step you can walk through, with what the machine actually does inside and
 // the real output it produces. Click lines, use the buttons or arrow keys.
-import { codeToHtml } from 'shiki';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { getGalvaHighlighter } from '../../shiki-singleton';
 
 export interface WalkStep {
   lines: number[]; // 1-based line numbers this step covers
@@ -24,16 +22,9 @@ interface Props {
 
 const { code, steps, lang = 'en', file } = Astro.props;
 
-const grammar = JSON.parse(
-  readFileSync(join(process.cwd(), '..', 'editors', 'vscode', 'syntaxes', 'galva.tmLanguage.json'), 'utf8'),
-);
-const theme = JSON.parse(
-  readFileSync(join(process.cwd(), 'src', 'styles', 'galva-ink.json'), 'utf8'),
-);
-
-const highlighted = await codeToHtml(code.replace(/\n$/, ''), {
-  lang: { ...grammar, embeddedLangs: [] },
-  theme,
+const highlighted = (await getGalvaHighlighter()).codeToHtml(code.replace(/\n$/, ''), {
+  lang: 'galva',
+  theme: 'galva-ink',
 });
 
 // Wrap every line span in an addressable row with its number.
