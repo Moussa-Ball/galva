@@ -1114,13 +1114,24 @@ impl Interpreter {
                 })?;
                 Ok(Value::Float(amount / 100.0))
             }
-            ExprKind::Unit { unit, .. } => Err(RuntimeError::new(
-                expr.span,
-                format!(
-                    "physical units like `{unit}` arrive with the unit system — \
-                     for now plain numbers are supported"
-                ),
-            )),
+            ExprKind::Unit {
+                amount,
+                unit,
+                is_float: _,
+            } => {
+                let value = amount.replace('_', "").parse::<f64>().map_err(|_| {
+                    RuntimeError::new(expr.span, format!("`{amount}` is not a valid number"))
+                })?;
+                match galva_syntax::units::parse_unit(unit) {
+                    Some((_, scale)) => Ok(Value::Float(value * scale)),
+                    None => Err(RuntimeError::new(
+                        expr.span,
+                        format!(
+                            "`{unit}` is not a known unit — this should have been caught at check time"
+                        ),
+                    )),
+                }
+            }
             ExprKind::Text(text) => Ok(Value::Text(Rc::new(text.clone()))),
             ExprKind::TextInterp(parts) => {
                 let mut out = String::new();

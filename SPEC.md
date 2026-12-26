@@ -529,9 +529,14 @@ tau * 2          // fine — scaling never changes a dimension
 tau < 1s         // fine — comparisons need the same dimension too
 ```
 
-When the checker cannot know a unit, it stays silent. Checking is compile-time only for
-now: unit values do not run yet — they arrive with the brain-inspired runtime (M9),
-where they are used.
+When the checker cannot know a unit, it stays silent.
+
+### 11.2 Units at runtime
+
+Units are erased at runtime (ADR 0021): a quantity is a plain float, normalized to
+SI base units where it is evaluated. `20ms` is `0.02` seconds; `-65mV` is `-0.065` volts;
+printing a quantity prints the number. Dividing by a unit quantity yields a plain ratio —
+`tau / 1ms` is twenty for twenty milliseconds — which is how readable output is written.
 
 ## 12. Brain-inspired computation
 
@@ -560,6 +565,45 @@ brain.simulate(1s, step: 0.1ms, record: [spikes])
 - `Name * n` creates a population of `n` neurons.
 - Populations are simulated in parallel on CPU or GPU. Spiking networks are trainable with
   surrogate gradients: `train(brain, data, surrogate: fastSigmoid)`.
+
+### 12.1 Simulation semantics
+
+Simulation is clock-driven at the fixed `step:` duration (ADR 0022). Within one step,
+in order: synaptic input is summed, every `each step dt` block runs with `dt` bound to
+the step duration, every `when` condition is evaluated and its block run, then recorders
+sample. A spike emitted in a step never affects that same step — it arrives at its targets
+no earlier than the next one. `pause(d)` suspends the neuron's dynamics for the duration
+`d`: input arriving during the refractory period is lost, not accumulated. Events are a
+property of the model, not of the hardware — the semantics are identical whether the
+execution is dense and clock-driven (CPU, GPU) or event-driven (neuromorphic targets).
+
+### 12.2 Geometry
+
+Neurons can be positioned in space. Positioning is part of the population expression:
+
+```galva
+brain = network(
+  excitatory: LIF * 800 at grid(20, 40, spacing: 100um),
+  inhibitory: LIF(tau: 10ms) * 200 at grid(10, 20, spacing: 100um),
+)
+```
+
+- `grid(rows, cols, spacing:)` lays the population on a rectangular grid; positions are
+  distances, so `dist` below carries the length dimension. Without `at`, a population is
+  unpositioned.
+- Inside `connect`, the expressions for `chance:`, `weight:` and `delay:` may use `dist` —
+  the distance between the source and target neuron of each candidate synapse:
+
+```galva
+brain.connect(excitatory, inhibitory,
+  chance: 60% * exp(-(dist / 200um) ** 2),
+  delay: dist / (1m / 1s),
+  weight: 0.5mV)
+```
+
+  Nearby neurons connect densely, distant ones sparsely, and conduction delay follows
+  the axon length — the topology of a cortical column in three lines. Using `dist` when
+  either population is unpositioned is a compile-time error.
 
 ## 13. Agents and real time
 

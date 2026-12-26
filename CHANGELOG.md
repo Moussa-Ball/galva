@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M9 begins: units execute (ADR 0021, ADR 0022)
+
+- **Quantities run.** A number with a unit is no longer rejected at runtime:
+  `print(20ms + 5ms)` prints `0.025`. Units are erased at runtime — a quantity
+  is a plain float normalized to SI base units where it is evaluated, in the
+  interpreter and in compiled binaries alike, byte-exact between the two. The
+  compile-time dimension checking of M2 is unchanged and remains the whole
+  point: nothing is re-verified while running because nothing needs to be. One
+  segmentation implementation in `galva-syntax` now serves the checker (which
+  reads dimensions) and both engines (which read scale factors), so the two
+  can never disagree. The simulation semantics for what comes next — fixed
+  timestep, step ordering, refractory periods, hardware-neutral events — are
+  decided in ADR 0022, and SPEC §12 gains the geometry of positioned
+  populations and distance-dependent connectivity before any of it is built.
+
 
 ### Fixed
 

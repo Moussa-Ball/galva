@@ -2885,6 +2885,27 @@ impl<'ctx> Compiler<'ctx> {
             ExprKind::Lambda { params, body } => self.compile_lambda(params, body),
             ExprKind::Index { object, indices } => self.list_index(object, indices),
             ExprKind::Repeat { count, var, body } => self.compile_repeat(count, var, body),
+            ExprKind::Unit {
+                amount,
+                unit,
+                is_float: _,
+            } => {
+                let cleaned: String = amount.chars().filter(|c| *c != '_').collect();
+                let value = cleaned
+                    .parse::<f64>()
+                    .map_err(|_| CompileError::bare(format!("`{amount}` is not a valid number")))?;
+                match galva_syntax::units::parse_unit(unit) {
+                    Some((_, scale)) => Ok(Val::Float(
+                        self.context.f64_type().const_float(value * scale),
+                    )),
+                    None => err_at(
+                        expr.span,
+                        format!(
+                            "`{unit}` is not a known unit — this should have been caught at check time"
+                        ),
+                    ),
+                }
+            }
             ExprKind::NoneLit => Ok(Val::NoneLit),
             other => err_at(
                 expr.span,

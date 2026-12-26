@@ -55,7 +55,7 @@ cargo run --release -- run --device cpu examples/tiny-gpt.gva
 **Honest limits, stated plainly:**
 
 - The interpreter is a tree-walking reference implementation. It favors clarity over speed. `galva build` compiles the same program to native code.
-- Static checking (M2) is done: `galva check` verifies names, types, named-axis shapes, `none` safety, units of measure and type annotations before anything runs, with zero false positives on every runnable example. A catalogue of wrong programs (`tests/wrong/`) pins every diagnostic a user can meet end to end, each documented in these pages. Known limits, honestly: optional types do not cross *unannotated* calls, dtype checking waits on dtype tracking in the compiler, and units are checked but do not run yet — that runtime is M9.
+- Static checking (M2) is done: `galva check` verifies names, types, named-axis shapes, `none` safety, units of measure and type annotations before anything runs, with zero false positives on every runnable example. A catalogue of wrong programs (`tests/wrong/`) pins every diagnostic a user can meet end to end, each documented in these pages. Known limits, honestly: optional types do not cross *unannotated* calls, dtype checking waits on dtype tracking in the compiler, and units are checked at compile time, evaluating at runtime as plain SI-base floats since the first slice of M9.
 - `neuron`, `agent` and `kernel` parse but do not run yet. Programs written against the target design live in `examples-planned/`, apart from the runnable ones.
 - Convolutions compute on the CPU even in a GPU run; CUDA convolution kernels are M10 work.
 

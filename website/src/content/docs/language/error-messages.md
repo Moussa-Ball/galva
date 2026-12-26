@@ -97,7 +97,7 @@ error[E0112]: these units don't fit together — you cannot add time and voltage
 
 The rules are the physics. Addition, subtraction and comparisons need the same dimension — `tau + 5ms` and `tau < 1s` are fine, whatever the prefix. Multiplication and division compose freely: `5mV / 20ms` is a `V/s`. A bare number has no dimension, so `tau + 5` is an error — write the unit you mean. A suffix the checker does not know (`5xyz`, or a prefix alone like `5M`) is error E0111. The known units: `s`, `m`, `kg`, `A`, `K`, `V`, `Ohm`, `F`, `S`, `Hz`, `N`, `rad`, `deg`, with the SI prefixes `n u m k M G` — and case matters: `s` is the second, `S` the siemens.
 
-One current limit: units are checked, not yet run — programs using them execute when the brain-inspired runtime lands.
+At runtime a quantity is a plain float in SI base units — `20ms` is `0.02` seconds, `-65mV` is `-0.065` volts, and `print` shows the number. The check has already happened at compile time, so nothing is re-verified while running. To print a quantity in words, divide it back: `tau / 1ms` is the plain ratio twenty for twenty milliseconds. What does not exist yet is the brain-inspired syntax that uses these quantities — `neuron`, `simulate` — which is milestone M9, in progress.
 
 ## E0113 and E0114 — type annotations that mean what they say
 

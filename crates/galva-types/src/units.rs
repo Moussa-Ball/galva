@@ -1,92 +1,11 @@
-//! Physical dimensions and unit-string parsing (SPEC §11.1, ADR 0008).
+//! Dimensions come from the shared implementation in `galva-syntax` (SPEC §11,
+//! ADR 0008, ADR 0021) — one segmentation for checker and engines. Only the
+//! diagnostic formatting, which nothing but the checker needs, lives here.
 
-/// A physical dimension: exponents over the six base dimensions, in the order
-/// time, length, mass, current, temperature, angle.
-/// Two quantities are compatible exactly when their dimensions are equal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Dim(pub(crate) [i8; 6]);
+pub(crate) use galva_syntax::units::Dim;
 
-impl Dim {
-    pub(crate) const ZERO: Dim = Dim([0; 6]);
-
-    pub(crate) fn compose(&self, other: &Dim, sign: i8) -> Dim {
-        let mut out = [0; 6];
-        for i in 0..6 {
-            out[i] = self.0[i] + other.0[i] * sign;
-        }
-        Dim(out)
-    }
-
-    pub(crate) fn scale(&self, n: i8) -> Dim {
-        let mut out = [0; 6];
-        for i in 0..6 {
-            out[i] = self.0[i] * n;
-        }
-        Dim(out)
-    }
-
-    pub(crate) fn is_dimensionless(&self) -> bool {
-        self.0.iter().all(|e| *e == 0)
-    }
-}
-
-/// Base and derived units as dimension vectors — indices are time, length,
-/// mass, current, temperature, angle.
-fn base_units() -> &'static [(&'static str, Dim)] {
-    &[
-        ("Ohm", Dim([0, 2, 1, -2, 0, 0])),
-        ("rad", Dim([0, 0, 0, 0, 0, 1])),
-        ("deg", Dim([0, 0, 0, 0, 0, 1])),
-        ("kg", Dim([0, 0, 1, 0, 0, 0])),
-        ("Hz", Dim([-1, 0, 0, 0, 0, 0])),
-        ("s", Dim([1, 0, 0, 0, 0, 0])),
-        ("m", Dim([0, 1, 0, 0, 0, 0])),
-        ("A", Dim([0, 0, 0, 1, 0, 0])),
-        ("K", Dim([0, 0, 0, 0, 1, 0])),
-        ("V", Dim([-3, 2, 1, -1, 0, 0])),
-        ("F", Dim([4, -2, -1, 2, 0, 0])),
-        ("S", Dim([3, -2, -1, 2, 0, 0])),
-        ("N", Dim([-2, 1, 1, 0, 0, 0])),
-    ]
-}
-
-/// Parse a unit suffix multiplicatively, longest `prefix + unit` first, then
-/// the longest bare unit — `mV` is millivolt, `Nm` newton·meter, `kg` atomic
-/// because `g` is not a unit (SPEC §11.1). Prefixes scale values, never
-/// dimensions, so they only guide the segmentation.
 pub(crate) fn parse_unit(unit: &str) -> Option<Dim> {
-    const PREFIXES: [char; 6] = ['n', 'u', 'm', 'k', 'M', 'G'];
-    if unit.is_empty() {
-        return None;
-    }
-    let mut dim = Dim::ZERO;
-    let mut rest = unit;
-    while !rest.is_empty() {
-        let mut hit: Option<Dim> = None;
-        let mut len = 0;
-        for prefix in PREFIXES {
-            if let Some(after) = rest.strip_prefix(prefix) {
-                for (name, d) in base_units() {
-                    if after.starts_with(name) && name.len() + 1 > len {
-                        hit = Some(*d);
-                        len = name.len() + 1;
-                    }
-                }
-            }
-        }
-        if hit.is_none() {
-            for (name, d) in base_units() {
-                if rest.starts_with(name) && name.len() > len {
-                    hit = Some(*d);
-                    len = name.len();
-                }
-            }
-        }
-        hit?;
-        dim = dim.compose(&hit?, 1);
-        rest = &rest[len..];
-    }
-    Some(dim)
+    galva_syntax::units::parse_unit(unit).map(|(dim, _)| dim)
 }
 
 /// A dimension in words, for diagnostics: an exact known unit when there is

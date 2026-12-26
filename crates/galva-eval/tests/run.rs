@@ -167,11 +167,6 @@ fn errors_are_human() {
 }
 
 #[test]
-fn units_are_honest_about_the_future() {
-    fails("print(20ms)\n", "unit system");
-}
-
-#[test]
 fn layers_are_honest_about_the_future() {
     // Layers construct and run — the remaining boundary is `repeat` in
     // member position, which must fail in clear words, not silently.
@@ -343,4 +338,30 @@ fn data_source_errors_are_plain_words() {
         "c = text(\"/tmp/*.galva-never-matches\")\n",
         "matches nothing",
     );
+}
+
+#[test]
+fn units_evaluate_to_si_base() {
+    prints("print(20ms + 5ms)\n", &["0.025"]);
+    prints("print(-65mV)\n", &["-0.065"]);
+    // IEEE honest: 100 × 1e-6 is not the same f64 as the literal 0.0001 —
+    // the output documents floating-point reality, as every language does.
+    prints(
+        "print(1s)\nprint(1us)\nprint(100um)\n",
+        &["1", "0.000001", "0.00009999999999999999"],
+    );
+    prints("print(5mV / 20ms)\n", &["0.25"]);
+    prints("print(2kg * 3)\n", &["6"]);
+    prints(
+        "print(90deg / 1rad)\n",
+        &[&format!("{}", std::f64::consts::FRAC_PI_2)],
+    );
+    prints("print(20ms / 1ms)\n", &["20"]);
+}
+
+#[test]
+fn units_compose_multiplicatively() {
+    prints("print(1N * 1m)\nprint(1Nm)\n", &["1", "1"]);
+    prints("print(60Hz * 1s)\n", &["60"]);
+    prints("print(1kOhm)\nprint(1MOhm)\n", &["1000", "1000000"]);
 }

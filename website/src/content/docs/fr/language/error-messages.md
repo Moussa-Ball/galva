@@ -97,7 +97,7 @@ error[E0112]: these units don't fit together — you cannot add time and voltage
 
 Les règles sont celles de la physique. L’addition, la soustraction et les comparaisons exigent la même dimension — `tau + 5ms` et `tau < 1s` sont corrects, quel que soit le préfixe. La multiplication et la division composent librement : `5mV / 20ms` est un `V/s`. Un nombre nu n’a pas de dimension, donc `tau + 5` est une erreur — écrivez l’unité que vous voulez dire. Un suffixe inconnu (`5xyz`, ou un préfixe seul comme `5M`) est l’erreur E0111. Les unités connues : `s`, `m`, `kg`, `A`, `K`, `V`, `Ohm`, `F`, `S`, `Hz`, `N`, `rad`, `deg`, avec les préfixes SI `n u m k M G` — et la casse compte : `s` est la seconde, `S` le siemens.
 
-Une limite actuelle : les unités sont vérifiées, pas encore exécutées — les programmes qui les utilisent tourneront avec le runtime des réseaux de neurones impulsionnels.
+À l’exécution, une quantité est un simple flottant en unités de base SI — `20ms` vaut `0.02` secondes, `-65mV` vaut `-0.065` volts, et `print` affiche le nombre. La vérification a déjà eu lieu à la compilation, donc rien n’est reverifié pendant l’exécution. Pour afficher une quantité en toutes lettres, divisez-la : `tau / 1ms` est le simple ratio vingt pour vingt millisecondes. Ce qui n’existe pas encore, c’est la syntaxe impulsionnelle qui utilise ces quantités — `neuron`, `simulate` — l’objet du milestone M9, en cours.
 
 ## E0113 et E0114 — des annotations de types qui disent vrai
 

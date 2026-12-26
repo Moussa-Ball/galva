@@ -1217,3 +1217,14 @@ fn full_constructor_interpreter_surface_is_paralleled() {
         "tensor(n 2) [2.000, 2.000]\n",
     );
 }
+
+#[test]
+fn units_compile_to_scaled_floats() {
+    // ADR 0021: units are erased at runtime — the literal is a constant-folded
+    // scaled float, byte-identical to what the interpreter evaluates.
+    assert_output(
+        "units",
+        "print(20ms + 5ms)\nprint(-65mV)\nprint(5mV / 20ms)\nprint(1kOhm)\nprint(2kg * 3)\n",
+        "0.025\n-0.065\n0.25\n1000\n6\n",
+    );
+}
