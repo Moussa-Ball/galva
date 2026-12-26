@@ -149,6 +149,47 @@ const paint = (out: string) =>
     })
     .join('\n');
 const painted = cases.map((c) => ({ ...c, srcHtml: highlightGalva(c.src), outHtml: paint(c.out) }));
+
+// The learning debugger, verbatim: a real session on exploder.gva — `galva run`
+// stops at the first non-finite with the step, layer and line; `galva debug`
+// replays it and dumps the inputs' autopsy. Not one character retouched.
+const watchSession = [
+  ['p', 'galva run exploder.gva'],
+  ['e', 'error[E0300]: watch: first non-finite values in forward — step 0, produced by `exp` in layer `Exploder`: 2 +Inf out of 3 values — its inputs were finite, this operation created them'],
+  ['d', 'replay this step: galva debug exploder.gva'],
+  ['d', '  --> exploder.gva:5:12'],
+  ['d', '    |'],
+  ['l', '  5 |     return exp(y * 100.0)'],
+  ['c', '    |            ^^^^^^^^^^^^^^'],
+  ['d', '    |'],
+  ['p', 'galva debug exploder.gva'],
+  ['e', 'error[E0300]: watch: first non-finite values in forward — step 0, produced by `exp` in layer `Exploder`: 2 +Inf out of 3 values — its inputs were finite, this operation created them'],
+  ['o', 'inputs at the fault:'],
+  ['o', '  input 0 — produced by `mul` [dim=3]: all finite, min -6.494212, max 157.38986, mean 93.7717'],
+  ['d', '  --> exploder.gva:5:12'],
+  ['d', '    |'],
+  ['l', '  5 |     return exp(y * 100.0)'],
+  ['c', '    |            ^^^^^^^^^^^^^^'],
+]
+  .map(([k, t]) => {
+    const e = esc(t);
+    if (k === 'p') return `<span class="t-p">$</span> ${e}`;
+    if (k === 'e') {
+      const i = e.indexOf(':');
+      return `<span class="d-err">${e.slice(0, i)}</span><span class="d-head">${e.slice(i)}</span>`;
+    }
+    if (k === 'c') {
+      const m = e.match(/^(\s+\|\s*)(\^+)$/);
+      return m ? `<span class="d-dim">${m[1]}</span><span class="d-mark">${m[2]}</span>` : `<span class="d-dim">${e}</span>`;
+    }
+    if (k === 'l') {
+      const m = e.match(/^(\s+\d+\s*\|)(.*)$/);
+      return m ? `<span class="d-dim">${m[1]}</span>${m[2]}` : e;
+    }
+    if (k === 'o') return `<span class="t-o">${e}</span>`;
+    return `<span class="d-dim">${e}</span>`;
+  })
+  .join('\n');
 const ticks = Array.from({ length: 61 }, (_, i) => i);
 ---
 
@@ -246,8 +287,8 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
               <button type="button" data-copy={clone} data-done={s.copied}>{s.copy}</button>
             </div>
             <p class="platforms">
-              <span>linux</span><i>·</i><span>macOS</span><i>·</i><span>windows</span>
-              <em>{fr ? 'un seul outil natif, compilé depuis la source' : 'one native toolchain, built from source'}</em>
+              <span>linux</span><i>·</i><span class="notyet">macOS</span><i>·</i><span class="notyet">windows</span>
+              <em>{fr ? 'vérifié sur linux — le reste n’est pas revendiqué' : 'verified on linux — the rest is not claimed'}</em>
             </p>
           </div>
           <div class="hero-visual">
@@ -407,6 +448,27 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
 
       <section class="sec wrap">
         <div class="sec-head">
+          <p class="kicker">{s.debugger.kicker}</p>
+          <h2>{s.debugger.title}</h2>
+          <p class="sec-body">{s.debugger.body}</p>
+        </div>
+        <div class="watch-term">
+          <div class="pane-title"><span class="t-p">$</span> galva — exploder.gva</div>
+          <pre set:html={watchSession} />
+        </div>
+        <ul class="points watch-points">
+          {s.debugger.points.map((p) => (
+            <li>
+              <strong>{p.title}</strong>
+              <span>{p.body}</span>
+            </li>
+          ))}
+        </ul>
+        <p class="footnote">{s.debugger.note}</p>
+      </section>
+
+      <section class="sec wrap">
+        <div class="sec-head">
           <p class="kicker">{s.domains.kicker}</p>
           <h2>{s.domains.title}</h2>
           <p class="sec-body">{s.domains.body}</p>
@@ -419,6 +481,23 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
             </li>
           ))}
         </ul>
+      </section>
+
+      <section class="sec wrap">
+        <div class="sec-head">
+          <p class="kicker">{s.studio.kicker}</p>
+          <h2>{s.studio.title}</h2>
+          <p class="sec-body">{s.studio.body}</p>
+        </div>
+        <ul class="studio-grid">
+          {s.studio.principles.map((p) => (
+            <li>
+              <strong>{p.title}</strong>
+              <span>{p.body}</span>
+            </li>
+          ))}
+        </ul>
+        <p class="footnote studio-note"><span class="studio-badge">{s.studio.badge}</span> {s.studio.note}</p>
       </section>
 
       <section class="sec wrap">

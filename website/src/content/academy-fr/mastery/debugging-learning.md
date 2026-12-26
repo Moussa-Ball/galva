@@ -24,10 +24,10 @@ Voici une scène de chaque laboratoire d'IA de la planète, répétée quotidien
 
 **Changez une chose à la fois.** Changez deux boutons et le résultat ne vous apprend rien. C'est la méthode scientifique, mais il faut la répéter parce que la frustration pousse tout le monde à la violer.
 
-**Regardez les nombres, pas les impressions.** La courbe de perte, la taille des gradients, la taille des mises à jour des poids — un œil entraîné les lit comme un médecin lit les signes vitaux. La fièvre a une forme ; la santé aussi. La feuille de route de Galva elle-même mise là-dessus — la santé des gradients et le traçage des NaN comme outils de première classe — parce que l'expérience du domaine est uniforme : les équipes qui mesurent gagnent.
+**Regardez les nombres, pas les impressions.** La courbe de perte, la taille des gradients, la taille des mises à jour des poids — un œil entraîné les lit comme un médecin lit les signes vitaux. La fièvre a une forme ; la santé aussi. Galva est construit directement là-dessus — `watch` localise le premier NaN avec le pas, la couche et la ligne de source, les sentinelles avertissent des explosions de gradients et des neurones morts pendant qu'un entraînement sain reste silencieux, et `galva debug` rejoue une faute de façon déterministe — parce que l'expérience du domaine est uniforme : les équipes qui mesurent gagnent.
 
 ## À vous — l'exercice de fin d'études
 
-Prenez le programme XOR et injectez des bugs exprès : un taux d'apprentissage de 5, un comité de un, la réaffectation de `w1` supprimée. Prédisez ce que la perte fera dans chaque cas — *par écrit, avant d'exécuter*. Puis exécutez. Quand vos prédictions commenceront à se réaliser, vous ne serez plus en train de lire sur l'IA. Vous serez en train de la pratiquer.
+Prenez le programme XOR et injectez des bugs exprès : un taux d'apprentissage de 5, un comité de un, la réaffectation de `w1` supprimée. Prédisez ce que la perte fera dans chaque cas — *par écrit, avant d'exécuter*. Puis exécutez — et lisez ce que `watch` vous dit de chaque faute injectée. Essayez ensuite `galva explain` sur le modèle sain et comparez l'anatomie avec ce que vous attendiez. Quand vos prédictions commenceront à se réaliser, vous ne serez plus en train de lire sur l'IA. Vous serez en train de la pratiquer.
 
 **Suite : [inventer une architecture](/fr/academy/mastery/inventing/) — la dernière leçon.**

@@ -42,7 +42,22 @@ export interface LandingStrings {
     benchTitle: string;
     benchNote: string;
   };
+  debugger: {
+    kicker: string;
+    title: string;
+    body: string;
+    points: { title: string; body: string }[];
+    note: string;
+  };
   domains: { kicker: string; title: string; body: string; items: { title: string; state: State }[] };
+  studio: {
+    kicker: string;
+    badge: string;
+    title: string;
+    body: string;
+    principles: { title: string; body: string }[];
+    note: string;
+  };
   roadmap: {
     kicker: string;
     title: string;
@@ -91,10 +106,10 @@ export const en: LandingStrings = {
     { value: '310×', label: 'faster recursion, native binary vs interpreter' },
     { value: '95.88%', label: 'MNIST test accuracy, model written in Galva' },
     { value: '0 B', label: 'difference between native and interpreter output' },
-    { value: '255', label: 'automated tests, green on every push' },
+    { value: '414', label: 'automated tests, run green before every push' },
   ],
   proofNote:
-    'fib(32) on the development machine: 4.67 s interpreted, 0.015 s native. A scalar microbenchmark — tensor workloads are not claimed yet. Method in benches/README.md.',
+    'fib(32) on the development machine: 4.67 s interpreted, 0.015 s native — a scalar microbenchmark. Tensor workloads are benchmarked too: CUDA trains 2× faster than the CPU oracle on the standing benchmark. Methods in benches/.',
   axes: {
     kicker: '01 — Named axes',
     title: 'Dimensions have names. Bugs lose their hiding place.',
@@ -112,13 +127,15 @@ export const en: LandingStrings = {
     now: [
       'AI code you can actually read — axes have names, the standard library is written in Galva, and the academy walks you through real programs line by line.',
       'Mistakes cost at compile time — shapes, axes and types are checked before anything runs, not twenty minutes into a training loop.',
-      'One native toolchain — linux, macOS, windows, compiled from source, byte-exact with the reference interpreter.',
+      'One program, two engines — interpreted, or compiled ahead-of-time to a native binary byte-exact with the oracle. Verified on Linux; macOS and Windows are not claimed until they are tested.',
+      'Real training on the GPU — a small GPT trains end-to-end on CUDA, within documented numerical tolerances of the CPU oracle, 2× faster on the standing benchmark (benches/device-times.sh).',
+      'A learning debugger that exists — the first NaN is localized with the step, the layer and the source line, on CPU and GPU alike.',
     ],
     nextT: 'Under construction',
     next: [
-      'Faster prototyping — the compile-time loop is designed to collapse debugging time; it becomes true as the toolchain completes.',
-      'Closer to the hardware — ahead-of-time native compilation with whole-model memory planning and fusion. No memory claims until a benchmark in benches/ proves one.',
-      'GPU — CUDA backend in design, CPU-first today.',
+      'Galva Studio — the dedicated deep-learning IDE, in design today (below). The language server that powers it is milestone M8.',
+      'Brain-inspired computation — spiking neurons and plasticity; their units are already checked at compile time (M9).',
+      'Bigger scale — CUDA convolutions and graphs, IR-driven fusion, large models across GPUs (M10–M11).',
     ],
   },
   errors: {
@@ -142,8 +159,19 @@ export const en: LandingStrings = {
     benchTitle: 'fib(32), wall time',
     benchNote: 'Development machine, release build, measured 2026-12-09. Scalar recursion only.',
   },
+  debugger: {
+    kicker: '04 — Debuggable learning',
+    title: 'When training fails, the machine says where.',
+    body: 'A NaN twenty minutes into a run usually means an hour of print statements. In Galva, watch is on by default: the first non-finite value stops the run with the step, the layer and the source line — forward or backward, CPU or GPU. These are real, unmodified outputs.',
+    points: [
+      { title: 'Localized, not vague', body: 'Step, layer, line — and which operation created the first non-finite value, its inputs having been finite.' },
+      { title: 'Sentinels that stay silent', body: 'Exploding gradients, dead units, router collapse — disclosed thresholds, zero warnings on healthy training.' },
+      { title: 'Replay the fault', body: 'galva debug re-runs deterministically and dumps what the inputs were made of at the exact fault.' },
+    ],
+    note: 'Unmodified outputs of galva run and galva debug. Measured cost of watch: CPU +22%, CUDA +9.5% — published with its method in benches/watch-cost.sh.',
+  },
   domains: {
-    kicker: '04 — One grammar',
+    kicker: '05 — One grammar',
     title: 'Every kind of intelligence, the same few ideas.',
     body: 'Text, vision, audio, robots, spiking neurons. Galva is designed so one small grammar covers them all. Here is honestly where each stands.',
     items: [
@@ -161,8 +189,21 @@ export const en: LandingStrings = {
       { title: 'Multi-GPU', state: 'planned' },
     ],
   },
+  studio: {
+    kicker: '06 — In design',
+    badge: 'design — no software yet',
+    title: 'Galva Studio. The IDE this language deserves.',
+    body: 'Most editors treat deep learning as text with plugins. Galva Studio is designed around what it actually is: a training run you can scrub, shapes you can see, evidence you can click. It is a design today — nothing on this page is a product. The language server that powers it is milestone M8.',
+    principles: [
+      { title: 'Training is a timeline', body: 'Loss, gradient health and sentinel warnings on a strip you scrub — every point is a step you can inspect, down to the tensors it produced.' },
+      { title: 'One color per axis', body: 'tokens, heads, dim keep their color from the code to the shapes panel to the architecture diagram — you watch each axis appear, contract and vanish.' },
+      { title: 'Research without code', body: 'A sketch canvas for scientists: paint the data, draw the activation curve, connect the blocks — the canvas writes real Galva and runs it on the real interpreter.' },
+      { title: 'The agent shows evidence', body: 'Every claim links to the step and tensor it comes from. Fixes are applied in the open — diffed, replayed, never silent.' },
+    ],
+    note: 'The design is complete — twelve areas, from the sketch canvas to integrated source control — and it will be built as a native application, in the open, as M8 lands.',
+  },
   roadmap: {
-    kicker: '05 — Roadmap',
+    kicker: '07 — Roadmap',
     title: 'Nothing here is exaggerated.',
     body: 'A feature is available, being built, or planned. Nothing else is claimed.',
     labels: { done: 'Available', building: 'Being built', planned: 'Planned' },
@@ -173,8 +214,8 @@ export const en: LandingStrings = {
       { id: 'M3', title: 'Interpreter', state: 'done' },
       { id: 'M4', title: 'Standard library', state: 'done' },
       { id: 'M5', title: 'Native compiler', state: 'done' },
-      { id: 'M6', title: 'CUDA', state: 'planned' },
-      { id: 'M7', title: 'Learning debugger', state: 'planned' },
+      { id: 'M6', title: 'CUDA', state: 'done' },
+      { id: 'M7', title: 'Learning debugger', state: 'done' },
       { id: 'M8', title: 'Editor tooling', state: 'planned' },
       { id: 'M9', title: 'Brain-inspired', state: 'planned' },
       { id: 'M10', title: 'Modalities', state: 'planned' },
@@ -226,10 +267,10 @@ export const fr: LandingStrings = {
     { value: '310×', label: 'plus rapide en récursion, binaire natif contre interpréteur' },
     { value: '95,88\u00a0%', label: 'de précision MNIST en test, modèle écrit en Galva' },
     { value: '0 o', label: 'de différence entre la sortie native et celle de l’interpréteur' },
-    { value: '255', label: 'tests automatisés, verts à chaque push' },
+    { value: '414', label: 'tests automatisés, exécutés verts avant chaque push' },
   ],
   proofNote:
-    'fib(32) sur la machine de développement\u00a0: 4,67\u00a0s interprété, 0,015\u00a0s en natif. Un micro-benchmark scalaire — rien n’est encore affirmé sur les tenseurs. Méthode dans benches/README.md.',
+    'fib(32) sur la machine de développement\u00a0: 4,67\u00a0s interprété, 0,015\u00a0s en natif — un micro-benchmark scalaire. Les charges tensorielles sont benchmarkées aussi\u00a0: CUDA entraîne 2× plus vite que l’oracle CPU sur le benchmark de référence. Méthodes dans benches/.',
   axes: {
     kicker: '01 — Axes nommés',
     title: 'Les dimensions ont des noms. Les bugs n’ont plus où se cacher.',
@@ -247,13 +288,15 @@ export const fr: LandingStrings = {
     now: [
       'Du code d’IA réellement lisible — les axes ont des noms, la bibliothèque standard est écrite en Galva, et l’académie vous guide dans de vrais programmes ligne par ligne.',
       'Les erreurs se paient à la compilation — formes, axes et types sont vérifiés avant toute exécution, pas vingt minutes dans une boucle d’entraînement.',
-      'Une seule chaîne native — linux, macOS, windows, compilée depuis la source, à l’octet près identique à l’interpréteur de référence.',
+      'Un programme, deux moteurs — interprété, ou compilé à l’avance en binaire natif identique à l’octet près à l’oracle. Vérifié sur Linux\u00a0; macOS et Windows ne sont pas revendiqués tant qu’ils ne sont pas testés.',
+      'Un vrai entraînement sur GPU — un petit GPT s’entraîne de bout en bout sur CUDA, dans les tolérances numériques documentées de l’oracle CPU, 2× plus vite sur le benchmark de référence (benches/device-times.sh).',
+      'Un débogueur d’apprentissage qui existe — le premier NaN est localisé avec le pas, la couche et la ligne de source, sur CPU comme sur GPU.',
     ],
     nextT: 'En construction',
     next: [
-      'Prototypage plus rapide — la boucle de compilation est conçue pour effondrer le temps de débogage ; elle deviendra vraie à mesure que la chaîne se complète.',
-      'Plus proche du hardware — compilation native anticipée, planification mémoire du modèle entier et fusion. Aucune affirmation mémoire tant qu’un benchmark dans benches/ ne l’a prouvée.',
-      'GPU — backend CUDA en conception, CPU d’abord aujourd’hui.',
+      'Galva Studio — l’IDE dédié au deep learning, en conception aujourd’hui (ci-dessous). Le serveur de langage qui l’alimente est le milestone M8.',
+      'Le calcul inspiré du cerveau — neurones à impulsions et plasticité\u00a0; leurs unités sont déjà vérifiées à la compilation (M9).',
+      'Plus grande échelle — convolutions et graphes CUDA, fusion guidée par IR, grands modèles sur plusieurs GPU (M10–M11).',
     ],
   },
   errors: {
@@ -277,8 +320,19 @@ export const fr: LandingStrings = {
     benchTitle: 'fib(32), temps réel',
     benchNote: 'Machine de développement, build release, mesuré le 09/12/2026. Récursion scalaire uniquement.',
   },
+  debugger: {
+    kicker: '04 — Apprentissage déboguable',
+    title: 'Quand l’entraînement échoue, la machine dit où.',
+    body: 'Un NaN vingt minutes après le départ signifie d’habitude une heure de print. En Galva, watch est actif par défaut\u00a0: la première valeur non finie arrête le run avec le pas, la couche et la ligne de source — en forward comme en backward, sur CPU comme sur GPU. Ce sont de vraies sorties, non retouchées.',
+    points: [
+      { title: 'Localisé, pas vague', body: 'Le pas, la couche, la ligne — et quelle opération a créé la première valeur non finie, ses entrées étant finies.' },
+      { title: 'Des sentinelles silencieuses', body: 'Explosion de gradients, neurones morts, effondrement de routeur — seuils divulgués, zéro avertissement sur un entraînement sain.' },
+      { title: 'Rejouez la faute', body: 'galva debug relance de façon déterministe et dépose l’autopsie de ce dont les entrées étaient faites à la faute exacte.' },
+    ],
+    note: 'Sorties non retouchées de galva run et galva debug. Coût mesuré de watch\u00a0: CPU +22\u00a0%, CUDA +9,5\u00a0% — publié avec sa méthode dans benches/watch-cost.sh.',
+  },
   domains: {
-    kicker: '04 — Une seule grammaire',
+    kicker: '05 — Une seule grammaire',
     title: 'Toutes les formes d’intelligence, les mêmes idées.',
     body: 'Texte, vision, audio, robots, neurones à impulsions\u00a0: Galva est conçu pour qu’une petite grammaire couvre tout. Voici honnêtement où en est chacun.',
     items: [
@@ -296,8 +350,21 @@ export const fr: LandingStrings = {
       { title: 'Multi-GPU', state: 'planned' },
     ],
   },
+  studio: {
+    kicker: '06 — En conception',
+    badge: 'conception — aucun logiciel encore',
+    title: 'Galva Studio. L’IDE que ce langage mérite.',
+    body: 'La plupart des éditeurs traitent le deep learning comme du texte avec des plugins. Galva Studio est conçu autour de ce qu’il est vraiment\u00a0: un entraînement que l’on parcourt, des formes que l’on voit, des preuves que l’on clique. C’est une conception aujourd’hui — rien sur cette page n’est un produit. Le serveur de langage qui l’alimente est le milestone M8.',
+    principles: [
+      { title: 'L’entraînement est une ligne de temps', body: 'Perte, santé des gradients et avertissements des sentinelles sur une bande que l’on parcourt — chaque point est un pas inspectable, jusqu’aux tenseurs qu’il a produits.' },
+      { title: 'Une couleur par axe', body: 'tokens, heads, dim gardent leur couleur du code au panneau des formes jusqu’au diagramme d’architecture — on voit chaque axe apparaître, se contracter et disparaître.' },
+      { title: 'La recherche sans code', body: 'Un canvas à schémas pour les scientifiques\u00a0: peignez les données, dessinez la courbe d’activation, connectez les blocs — le canvas écrit du vrai Galva et l’exécute sur le vrai interpréteur.' },
+      { title: 'L’agent montre ses preuves', body: 'Chaque affirmation renvoie au pas et au tenseur d’où elle vient. Les corrections s’appliquent au grand jour — diffées, rejouées, jamais silencieuses.' },
+    ],
+    note: 'La conception est complète — douze zones, du canvas de schémas au contrôle de source intégré — et sera construite comme une application native, au grand jour, à mesure que M8 avance.',
+  },
   roadmap: {
-    kicker: '05 — Feuille de route',
+    kicker: '07 — Feuille de route',
     title: 'Rien n’est exagéré ici.',
     body: 'Une fonctionnalité est disponible, en construction ou prévue. Rien d’autre n’est affirmé.',
     labels: { done: 'Disponible', building: 'En construction', planned: 'Prévu' },
@@ -308,8 +375,8 @@ export const fr: LandingStrings = {
       { id: 'M3', title: 'Interpréteur', state: 'done' },
       { id: 'M4', title: 'Bibliothèque standard', state: 'done' },
       { id: 'M5', title: 'Compilateur natif', state: 'done' },
-      { id: 'M6', title: 'CUDA', state: 'planned' },
-      { id: 'M7', title: 'Débogueur d’apprentissage', state: 'planned' },
+      { id: 'M6', title: 'CUDA', state: 'done' },
+      { id: 'M7', title: 'Débogueur d’apprentissage', state: 'done' },
       { id: 'M8', title: 'Outillage éditeur', state: 'planned' },
       { id: 'M9', title: 'Inspiré du cerveau', state: 'planned' },
       { id: 'M10', title: 'Modalités', state: 'planned' },

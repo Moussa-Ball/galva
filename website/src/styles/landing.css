@@ -631,6 +631,7 @@ pre { margin: 0; }
   flex-wrap: wrap;
 }
 .platforms i { font-style: normal; color: rgba(212, 255, 63, 0.5); }
+.platforms .notyet { text-decoration: line-through; text-decoration-color: rgba(244, 244, 245, 0.4); opacity: 0.5; }
 .platforms em {
   font-style: normal;
   color: rgba(244, 244, 245, 0.28);
@@ -689,3 +690,17 @@ pre { margin: 0; }
   border: 1px solid rgba(244, 244, 245, 0.3);
 }
 @media (max-width: 760px) { .contract { grid-template-columns: 1fr; } }
+
+/* Learning debugger */
+.watch-term { border: 1px solid var(--line-2); border-radius: var(--r-lg); overflow: hidden; background: var(--ink-0); }
+.watch-term pre { margin: 0; padding: 20px; font: 12.5px/1.85 var(--mono); overflow-x: auto; color: #d4d4d8; white-space: pre; }
+.watch-points { margin-bottom: 24px; }
+
+/* Galva Studio — the design vision, honestly badged */
+.studio-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+@media (max-width: 800px) { .studio-grid { grid-template-columns: 1fr; } }
+.studio-grid li { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--ink-1); padding: 28px; display: flex; flex-direction: column; gap: 10px; }
+.studio-grid strong { font-weight: 500; font-size: 16px; letter-spacing: -0.01em; }
+.studio-grid span { color: var(--fg-2); font-size: 14.5px; line-height: 1.65; }
+.studio-note { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.studio-badge { font: 500 11px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: #0a0a0b; background: var(--volt); border-radius: 99px; padding: 4px 12px; flex: none; }

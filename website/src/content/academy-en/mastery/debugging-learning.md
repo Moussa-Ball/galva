@@ -24,10 +24,10 @@ Here is a scene from every AI lab on Earth, repeated daily: a training run, hour
 
 **Change one thing at a time.** Change two knobs and the result teaches you nothing. This is the scientific method, but it needs repeating because frustration makes everyone violate it.
 
-**Watch the numbers, not the vibes.** The loss curve, the size of the gradients, the size of the weight updates — a trained eye reads these like a physician reads vitals. Fever has a shape; so does health. Galva's own roadmap builds on this — gradient health and NaN tracing as first-class tools — because the field's experience is uniform: the teams who measure win.
+**Watch the numbers, not the vibes.** The loss curve, the size of the gradients, the size of the weight updates — a trained eye reads these like a physician reads vitals. Fever has a shape; so does health. Galva is built directly on this — `watch` localizes the first NaN with the step, the layer and the source line, sentinels warn on exploding gradients and dead units while healthy training stays silent, and `galva debug` replays a fault deterministically — because the field's experience is uniform: the teams who measure win.
 
 ## Try it yourself — the graduation exercise
 
-Take the XOR program and inject bugs on purpose: a learning rate of 5, a committee of one, the reassignment of `w1` deleted. Predict what the loss will do in each case — *in writing, before running*. Then run. When your predictions start coming true, you are no longer reading about AI. You are practicing it.
+Take the XOR program and inject bugs on purpose: a learning rate of 5, a committee of one, the reassignment of `w1` deleted. Predict what the loss will do in each case — *in writing, before running*. Then run — and read what `watch` tells you about each injected fault. Then try `galva explain` on the healthy model and compare the anatomy with what you expected. When your predictions start coming true, you are no longer reading about AI. You are practicing it.
 
 **Next: [inventing an architecture](/academy/mastery/inventing/) — the final lesson.**
