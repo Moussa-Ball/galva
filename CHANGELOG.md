@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M9.4: connect — synapses carry the spikes
+
+- **`connect` wires networks.** `brain.connect(excitatory, inhibitory,
+  chance:, weight:, delay:, seed:)` considers every pair of neurons, keeps a
+  synapse with probability `chance` drawn from a seeded deterministic
+  generator — same seed, same network, every run — and delivers each spike's
+  weight into the target's input for the step it arrives. Delays are
+  conduction times rounded to whole steps; a spike never affects its own
+  step, so causality is exact: in the test suite the target's spike lands
+  precisely one timestep after its driver's. `network` introduces its
+  population names in the calling scope — the declarative reading SPEC §12
+  always implied, now written explicitly — so `brain.connect(excitatory, …)`
+  is ordinary resolution, in the checker as in the interpreter. Connecting a
+  foreign population is an error in plain words, `chance: 0%` connects
+  nothing, and impulse semantics are the spec: synaptic filtering is the
+  user's model, written in the dynamics, because the language does not pick
+  your neurobiology for you.
+
 ### Added — M9.1/M9.2: neurons live, spike and refract, verified against physics
 
 - **Spiking neurons run in the interpreter.** A `neuron` declaration is a

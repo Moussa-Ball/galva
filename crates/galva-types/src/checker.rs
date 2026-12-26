@@ -1621,6 +1621,23 @@ impl Checker {
         args: &[Arg],
         span: Span,
     ) -> Ty {
+        // `network(name: population, …)` introduces its population names in
+        // the calling scope (SPEC §12) — the checker knows the same truth the
+        // interpreter enacts, so `brain.connect(excitatory, …)` resolves.
+        if fname == "network" {
+            for arg in args {
+                if let Some(name) = &arg.name {
+                    self.define(
+                        &name.name,
+                        Binding {
+                            ty: Ty::Unknown,
+                            const_int: None,
+                            origin: None,
+                        },
+                    );
+                }
+            }
+        }
         let shape_of_first_arg = || -> Option<Vec<Axis>> {
             args.first()
                 .filter(|a| a.name.is_none())

@@ -110,19 +110,55 @@ pub struct Population {
     pub count: usize,
 }
 
-/// A network: named populations. Connections arrive with `connect` (SPEC §12).
+/// A network: named populations plus the synapses `connect` wires between
+/// them (SPEC §12).
 pub struct Network {
     pub populations: Vec<(String, Rc<RefCell<Population>>)>,
+    pub connections: Vec<Connection>,
+    /// How many `connect` calls shaped this network — mixed into each call's
+    /// seed so two default-seeded connections do not draw correlated pairs.
+    pub connect_count: u64,
+}
+
+/// One `connect` statement's worth of synapses, in seconds for delays —
+/// conversion to whole steps happens against the simulation's own timestep.
+pub struct Connection {
+    pub source: usize,
+    pub target: usize,
+    pub synapses: Vec<Synapse>,
+}
+
+/// A synapse: who fires, who receives, what the spike contributes, how long
+/// the axon takes. The weight lives here so plasticity can rewrite it — the
+/// delivery reads it when the spike arrives, not when it left.
+pub struct Synapse {
+    pub src_neuron: usize,
+    pub tgt_neuron: usize,
+    pub weight: f64,
+    pub delay: f64,
 }
 
 /// The running simulation's context, live while a `when` block executes —
 /// `spike()` and `pause()` are meaningful only here.
+/// Adjacency for delivery: `[population][neuron]` → the outgoing
+/// `(target population, target neuron, weight, delay)` of every synapse.
+pub type Adjacency = Vec<Vec<Vec<(usize, usize, f64, f64)>>>;
+
+/// What a step's synaptic arrivals carry: `(target population, target
+/// neuron, weight)`.
+pub type Deliveries = Vec<Vec<(usize, usize, f64)>>;
+
 pub struct SimContext {
     pub time: f64,
+    pub step_index: u64,
+    pub step: f64,
+    pub pop_index: usize,
     pub population: String,
     pub index: usize,
     pub spikes: Rc<RefCell<Vec<(f64, String, usize)>>>,
     pub refractory_until: Rc<RefCell<f64>>,
+    pub adjacency: Rc<Adjacency>,
+    pub deliveries: Rc<RefCell<Deliveries>>,
 }
 
 pub struct Closure {
@@ -1860,7 +1896,18 @@ impl Interpreter {
             let value = self.expr(&arg.value, env)?;
             evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
         }
-        self.invoke(&function, evaluated, block, span)
+        let result = self.invoke(&function, evaluated, block, span)?;
+        // `network(name: population, …)` introduces its population names in
+        // the calling scope (SPEC §12) — one declarative statement, exactly as
+        // `neuron LIF` introduces `LIF`.
+        if matches!(&function, Value::Builtin(n) if *n == "network")
+            && let Value::Network(net) = &result
+        {
+            for (pname, pop) in &net.borrow().populations {
+                declare(env, pname, Value::Population(pop.clone()));
+            }
+        }
+        Ok(result)
     }
 
     /// `train(model, data, epochs:, optimizer:, loss:)` — ADR 0012: the manual
@@ -2380,7 +2427,110 @@ impl Interpreter {
         }
         Ok(Value::Network(Rc::new(RefCell::new(Network {
             populations,
+            connections: Vec::new(),
+            connect_count: 0,
         }))))
+    }
+
+    /// `brain.connect(source, target, chance:, weight:, delay:, seed:)` —
+    /// wires synapses between two populations the network holds (SPEC §12).
+    /// The draw is seeded and deterministic: same seed, same network.
+    fn connect_network(
+        &mut self,
+        net: &Rc<RefCell<Network>>,
+        args: &[(Option<String>, Value)],
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let mut positional = args.iter().filter(|(n, _)| n.is_none());
+        let population_index = |value: &Value, which: &str| -> Result<usize, RuntimeError> {
+            let Value::Population(pop) = value else {
+                return Err(RuntimeError::new(
+                    span,
+                    format!(
+                        "connect's {which} must be a population, found {} — write `brain.connect(excitatory, inhibitory, …)`",
+                        value.type_name()
+                    ),
+                ));
+            };
+            net.borrow()
+                .populations
+                .iter()
+                .position(|(_, p)| Rc::ptr_eq(p, pop))
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        span,
+                        "connect's populations must belong to this network — this one is foreign",
+                    )
+                })
+        };
+        let Some((_, src_value)) = positional.next() else {
+            return Err(RuntimeError::new(
+                span,
+                "connect takes a source and a target population",
+            ));
+        };
+        let Some((_, tgt_value)) = positional.next() else {
+            return Err(RuntimeError::new(
+                span,
+                "connect takes a source and a target population",
+            ));
+        };
+        let source = population_index(src_value, "source")?;
+        let target = population_index(tgt_value, "target")?;
+        let named = |key: &str| {
+            args.iter()
+                .find(|(n, _)| n.as_deref() == Some(key))
+                .map(|(_, v)| v.clone())
+        };
+        let weight = named("weight").and_then(|v| as_float(&v)).ok_or_else(|| {
+            RuntimeError::new(span, "connect needs `weight:` — what a spike contributes")
+        })?;
+        let chance = named("chance").and_then(|v| as_float(&v)).unwrap_or(1.0);
+        let delay = named("delay").and_then(|v| as_float(&v)).unwrap_or(0.0);
+        if let Some(learning) = named("learning") {
+            let _ = learning;
+            return Err(RuntimeError::new(
+                span,
+                "`learning:` arrives with STDP — the next slice of M9, in progress",
+            ));
+        }
+        let seed = named("seed").and_then(|v| as_float(&v)).unwrap_or(1.0) as u64;
+        let (src_count, tgt_count) = {
+            let borrowed = net.borrow();
+            (
+                borrowed.populations[source].1.borrow().count,
+                borrowed.populations[target].1.borrow().count,
+            )
+        };
+        let mixed_seed = seed
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(net.borrow().connect_count);
+        let mut rng = galva_tensor::SmallRng::new(mixed_seed);
+        let mut synapses = Vec::new();
+        for src_neuron in 0..src_count {
+            for tgt_neuron in 0..tgt_count {
+                if (rng.uniform() as f64) < chance {
+                    synapses.push(Synapse {
+                        src_neuron,
+                        tgt_neuron,
+                        weight,
+                        delay,
+                    });
+                }
+            }
+        }
+        let count = synapses.len();
+        {
+            let mut borrowed = net.borrow_mut();
+            borrowed.connections.push(Connection {
+                source,
+                target,
+                synapses,
+            });
+            borrowed.connect_count += 1;
+        }
+        let _ = count;
+        Ok(Value::None)
     }
 
     /// `brain.simulate(duration, step:, input:, record:)` — the fixed-step
@@ -2507,18 +2657,50 @@ impl Interpreter {
         // recording — a spike never affects its own step.
         let steps = (duration / step).round() as u64;
         let spikes: Rc<RefCell<Vec<(f64, String, usize)>>> = Rc::new(RefCell::new(Vec::new()));
+        // Adjacency, built once: `[population][neuron]` → outgoing synapses.
+        let adjacency: Rc<Adjacency> = {
+            let mut built: Adjacency = populations
+                .iter()
+                .map(|(_, _, neurons)| (0..neurons.len()).map(|_| Vec::new()).collect())
+                .collect();
+            let borrowed = net.borrow();
+            for conn in &borrowed.connections {
+                for syn in &conn.synapses {
+                    built[conn.source][syn.src_neuron].push((
+                        conn.target,
+                        syn.tgt_neuron,
+                        syn.weight,
+                        syn.delay,
+                    ));
+                }
+            }
+            Rc::new(built)
+        };
+        let deliveries: Rc<RefCell<Deliveries>> =
+            Rc::new(RefCell::new((0..=steps).map(|_| Vec::new()).collect()));
         for i in 0..steps {
             let t = i as f64 * step;
-            for (pname, def, neurons) in &populations {
-                let drive = injection
-                    .iter()
-                    .find(|(n, _)| n == pname)
-                    .map(|(_, v)| *v)
-                    .unwrap_or(0.0);
+            // Input first: the injection plus whatever the axons deliver at
+            // this step — summed per neuron before any dynamics run.
+            let mut inputs: Vec<Vec<f64>> = populations
+                .iter()
+                .map(|(pname, _, neurons)| {
+                    let drive = injection
+                        .iter()
+                        .find(|(n, _)| n == pname)
+                        .map(|(_, v)| *v)
+                        .unwrap_or(0.0);
+                    vec![drive; neurons.len()]
+                })
+                .collect();
+            for &(tp, tn, w) in &deliveries.borrow()[i as usize] {
+                inputs[tp][tn] += w;
+            }
+            for (pop_index, (pname, def, neurons)) in populations.iter().enumerate() {
                 for (index, neuron) in neurons.iter().enumerate() {
                     let in_refractory = t < *neuron.refractory_until.borrow();
                     let scope = new_env(Some(neuron.env.clone()));
-                    declare(&scope, "input", Value::Float(drive));
+                    declare(&scope, "input", Value::Float(inputs[pop_index][index]));
                     if !in_refractory {
                         for (var, body) in &def.dynamics {
                             declare(&scope, &var.name, Value::Float(step));
@@ -2542,10 +2724,15 @@ impl Interpreter {
                         if fires {
                             self.sim = Some(SimContext {
                                 time: t,
+                                step_index: i,
+                                step,
+                                pop_index,
                                 population: pname.clone(),
                                 index,
                                 spikes: spikes.clone(),
                                 refractory_until: neuron.refractory_until.clone(),
+                                adjacency: adjacency.clone(),
+                                deliveries: deliveries.clone(),
                             });
                             let outcome = self.block(body, &scope);
                             self.sim = None;
@@ -2598,6 +2785,17 @@ impl Interpreter {
                     sim.spikes
                         .borrow_mut()
                         .push((sim.time, sim.population.clone(), sim.index));
+                    // The spike travels: every outgoing synapse delivers its
+                    // weight after the delay — never in the emitting step
+                    // (ADR 0022), so arrival is at least the next step.
+                    for &(tp, tn, w, delay) in &sim.adjacency[sim.pop_index][sim.index] {
+                        let conduction = (delay / sim.step).round() as u64;
+                        let arrival = sim.step_index + conduction.max(1);
+                        let mut pending = sim.deliveries.borrow_mut();
+                        if (arrival as usize) < pending.len() {
+                            pending[arrival as usize].push((tp, tn, w));
+                        }
+                    }
                     Ok(Value::None)
                 }
                 None => Err(RuntimeError::new(
@@ -2882,6 +3080,18 @@ impl Interpreter {
         env: &Env,
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
+        if let Value::Network(net) = target
+            && name == "connect"
+        {
+            let mut evaluated = Vec::new();
+            for arg in args {
+                let value = self.expr(&arg.value, env)?;
+                evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
+            }
+            return self
+                .connect_network(&net.clone(), &evaluated, span)
+                .map(Some);
+        }
         if let Value::Network(net) = target
             && name == "simulate"
         {

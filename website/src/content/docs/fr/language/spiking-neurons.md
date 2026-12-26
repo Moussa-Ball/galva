@@ -3,7 +3,7 @@ title: Neurones à impulsions
 description: déclarations neuron, populations, réseaux et simulation à pas fixe — le calcul inspiré du cerveau avec de vraies unités.
 ---
 
-**En cours** — le milestone M9 est construit publiquement. Ce qui tourne aujourd’hui, dans l’interpréteur : les déclarations `neuron` avec de vraies unités, les populations, `network`, et `simulate` avec injection d’entrée et enregistrement des impulsions. Ce qui n’existe pas encore : `connect` et les synapses, STDP, l’entraînement par gradients de substitution, le backend compilé — l’interpréteur est l’oracle de correction contre lequel tout le reste sera mesuré.
+**En cours** — le milestone M9 est construit publiquement. Ce qui tourne aujourd’hui, dans l’interpréteur : les déclarations `neuron` avec de vraies unités, les populations, `network`, `connect` et les synapses, et `simulate` avec injection d’entrée et enregistrement des impulsions. Ce qui n’existe pas encore : STDP, l’entraînement par gradients de substitution, les populations positionnées et la connectivité dépendant de la distance, le backend compilé — l’interpréteur est l’oracle de correction contre lequel tout le reste sera mesuré.
 
 ## Un neurone est une petite machine dans le temps
 
@@ -37,6 +37,18 @@ brain = network(neurons: LIF * 2)
 rec = brain.simulate(100ms, step: 0.1ms, input: {neurons: 20mV}, record: [spikes])
 print(len(rec.spikes))
 ```
+
+## Connecter les populations
+
+`network` introduit les noms de ses populations dans la portée appelante — une seule déclaration déclarative, exactement comme `neuron LIF` introduit `LIF` — donc le câblage se lit comme il est écrit :
+
+<!-- galva: fragment -->
+```galva
+brain = network(driver: LIF * 1, target: LIF * 1)
+brain.connect(driver, target, weight: 4V, delay: 1ms)
+```
+
+Chaque paire de neurones est considérée ; `chance:` (`100%` par défaut) est la probabilité qu’une synapse existe, tirée d’un générateur déterministe seedé — même seed, même réseau, à chaque exécution. `weight:` est ce qu’une impulsion qui arrive contribue à l’`input` de la cible pour le pas de son arrivée — sémantique d’impulsion. Le filtrage synaptique, la conductance qui décroît avec le temps dans la vraie biologie, c’est *votre* modèle : écrivez-le dans la dynamique comme un membre d’état, parce que la dynamique est du Galva ordinaire et que le langage ne choisit pas votre neurobiologie à votre place. `delay:` est le temps de conduction — une impulsion n’affecte jamais son propre pas, puis arrive après le délai, arrondi en pas entiers. Connecter une population que le réseau ne détient pas est une erreur en clair.
 
 ## La simulation est une horloge à pas fixe
 

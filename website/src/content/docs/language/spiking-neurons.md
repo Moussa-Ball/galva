@@ -3,7 +3,7 @@ title: Spiking neurons
 description: neuron declarations, populations, networks and fixed-step simulation — brain-inspired computation with real units.
 ---
 
-**In progress** — milestone M9 is being built in the open. What runs today, in the interpreter: `neuron` declarations with real units, populations, `network`, and `simulate` with input injection and spike recording. What does not exist yet: `connect` and synapses, STDP, surrogate-gradient training, the compiled backend — the interpreter is the correctness oracle everything else will be measured against.
+**In progress** — milestone M9 is being built in the open. What runs today, in the interpreter: `neuron` declarations with real units, populations, `network`, `connect` and synapses, and `simulate` with input injection and spike recording. What does not exist yet: STDP, surrogate-gradient training, positioned populations and distance-dependent connectivity, the compiled backend — the interpreter is the correctness oracle everything else will be measured against.
 
 ## A neuron is a small machine in time
 
@@ -37,6 +37,18 @@ brain = network(neurons: LIF * 2)
 rec = brain.simulate(100ms, step: 0.1ms, input: {neurons: 20mV}, record: [spikes])
 print(len(rec.spikes))
 ```
+
+## Connecting populations
+
+`network` introduces its population names in the calling scope — one declarative statement, exactly as `neuron LIF` introduces `LIF` — so wiring reads the way it is written:
+
+<!-- galva: fragment -->
+```galva
+brain = network(driver: LIF * 1, target: LIF * 1)
+brain.connect(driver, target, weight: 4V, delay: 1ms)
+```
+
+Every pair of neurons is considered; `chance:` (default `100%`) is the probability a synapse exists, drawn from a seeded deterministic generator — same seed, same network, every run. `weight:` is what an arriving spike contributes to the target's `input` for the step it arrives — impulse semantics. Synaptic filtering, the conductance that decays over time in real biology, is *your* model: write it in the dynamics as a state member, because the dynamics are plain Galva and the language does not pick your neurobiology for you. `delay:` is the conduction time — a spike never affects its own step, then arrives after the delay, rounded to whole steps. Connecting a population the network does not hold is an error in plain words.
 
 ## Simulation is a fixed-step clock
 

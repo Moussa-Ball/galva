@@ -561,8 +561,24 @@ brain.simulate(1s, step: 0.1ms, record: [spikes])
 ```
 
 - A `neuron` declares state (members), dynamics (`each step dt { … }`) and events
-  (`when condition { … }`). `input` is the summed synaptic input at the current step.
+  (`when condition { … }`). `input` is the summed synaptic input at the current step:
+  each spike that arrives contributes its synapse's weight, for that step — impulse
+  semantics. Synaptic filtering (a conductance that decays over time) is the user's
+  model, written in the dynamics as a state member, because the dynamics are plain
+  Galva and the language does not pick your neurobiology for you.
 - `Name * n` creates a population of `n` neurons.
+- `network(name: population, …)` also introduces its population names as bindings in
+  the calling scope — one declarative statement, exactly as `neuron LIF` introduces
+  `LIF`. That is what makes `brain.connect(excitatory, inhibitory, …)` read as written:
+  the names are ordinary population values, matchable, passable, never magic strings.
+- `connect(source, target, chance:, weight:, delay:, seed:, learning:)` wires synapses
+  into the network both populations belong to. Every pair is considered; `chance`
+  (default `100%`) is the probability a synapse exists, drawn from a seeded
+  deterministic generator — same seed, same network, every run. `weight` is what an
+  arriving spike contributes to the target's input. `delay` is the conduction time:
+  a spike emitted in a step arrives no earlier than the next one, then after the
+  delay, rounded to whole steps. Connecting a population the network does not hold
+  is an error in plain words.
 - Populations are simulated in parallel on CPU or GPU. Spiking networks are trainable with
   surrogate gradients: `train(brain, data, surrogate: fastSigmoid)`.
 

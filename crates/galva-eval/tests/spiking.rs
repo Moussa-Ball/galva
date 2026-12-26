@@ -164,3 +164,161 @@ fn spike_and_pause_outside_a_simulation_are_honest_errors() {
         Ok(lines) => panic!("spike() outside a simulation must fail, printed {lines:?}"),
     }
 }
+
+#[test]
+fn a_spike_travels_the_synapse_and_fires_the_target() {
+    // The driver is driven hard enough to spike; the target rests below
+    // threshold with no drive of its own. One synapse, weight large enough
+    // that a single arrival crosses the threshold — the mechanism under test
+    // is delivery, not biology: input is impulse-summed per step (SPEC §12),
+    // so the kick is weight/tau·dt per spike.
+    let program = format!(
+        "{LIF}
+brain = network(driver: LIF * 1, target: LIF * 1)
+brain.connect(driver, target, weight: 4V)
+rec = brain.simulate(60ms, step: 0.1ms, input: {{driver: 20mV}}, record: [spikes])
+for s in rec.spikes {{
+  print(s.population + \" \" + str(s.time / 1ms))
+}}
+"
+    );
+    let lines = run_ok(&program);
+    // The driver spikes first, near the analytic 27.7ms; the target's spike
+    // must come after, never before — causality is the whole point.
+    let first_target = lines
+        .iter()
+        .position(|l| l.starts_with("target"))
+        .unwrap_or_else(|| panic!("the target never fired — got {lines:?}"));
+    let driver_time: f64 = lines[0].split(' ').nth(1).unwrap().parse().unwrap();
+    let target_time: f64 = lines[first_target]
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        target_time > driver_time,
+        "the target fires after its driver — {target_time} > {driver_time}"
+    );
+    assert!(
+        target_time < driver_time + 5.0,
+        "a 4V kick fires the target fast — {target_time} within 5ms of {driver_time}"
+    );
+}
+
+#[test]
+fn conduction_delay_defers_the_arrival() {
+    // Same circuit, delay: 10ms — the target's spike must move by the delay.
+    let program = format!(
+        "{LIF}
+brain = network(driver: LIF * 1, target: LIF * 1)
+brain.connect(driver, target, weight: 4V, delay: 10ms)
+rec = brain.simulate(60ms, step: 0.1ms, input: {{driver: 20mV}}, record: [spikes])
+for s in rec.spikes {{
+  print(s.population + \" \" + str(s.time / 1ms))
+}}
+"
+    );
+    let lines = run_ok(&program);
+    let first_target = lines
+        .iter()
+        .position(|l| l.starts_with("target"))
+        .unwrap_or_else(|| panic!("the target never fired — got {lines:?}"));
+    let target_time: f64 = lines[first_target]
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    // Undelayed the target fires within a step or two of 27.6ms; the delay
+    // pushes arrival to ≈ 37.6ms, and integration takes it from there.
+    assert!(
+        target_time > 36.0,
+        "the delay defers the spike — {target_time} should be past 36ms"
+    );
+}
+
+#[test]
+fn chance_zero_connects_nothing_and_the_draw_is_deterministic() {
+    let zero = format!(
+        "{LIF}
+brain = network(driver: LIF * 1, target: LIF * 1)
+brain.connect(driver, target, weight: 4V, chance: 0%)
+rec = brain.simulate(60ms, step: 0.1ms, input: {{driver: 20mV}}, record: [spikes])
+print(len(rec.spikes))
+"
+    );
+    // The driver spikes alone — nothing reaches the target.
+    let lines = run_ok(&zero);
+    let count: i64 = lines[0].parse().unwrap();
+    assert!(count <= 2, "only the driver fires — got {count}");
+
+    let half = format!(
+        "{LIF}
+brain = network(driver: LIF * 10, target: LIF * 10)
+brain.connect(driver, target, weight: 4V, chance: 50%)
+rec = brain.simulate(60ms, step: 0.1ms, input: {{driver: 20mV}}, record: [spikes])
+print(len(rec.spikes))
+"
+    );
+    assert_eq!(
+        run_ok(&half),
+        run_ok(&half),
+        "same seed, same network — the draw is deterministic"
+    );
+}
+
+#[test]
+fn foreign_populations_cannot_connect() {
+    let program = format!(
+        "{LIF}
+brain = network(driver: LIF * 1, target: LIF * 1)
+stranger = LIF * 1
+brain.connect(driver, stranger, weight: 4V)
+"
+    );
+    match run_file(&program) {
+        Err(err) => assert!(
+            err.contains("foreign"),
+            "the error says the population is foreign — got: {err}"
+        ),
+        Ok(lines) => panic!("connecting a foreign population must fail — {lines:?}"),
+    }
+}
+
+#[test]
+fn synaptic_filtering_is_userland_and_it_works() {
+    // The design's proof: an exponential synapse is not a language feature —
+    // it is three lines of user dynamics. A conductance state integrates the
+    // impulse and decays with its own time constant, so small weights now
+    // summate across close-spaced spikes — realistic propagation without the
+    // language picking anyone's neurobiology.
+    let program = "neuron LIF(tau = 20ms, tauSyn = 5ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+  synapse = 0.0
+
+  each step dt {
+    synapse += input - synapse / tauSyn * dt
+    voltage += (rest - voltage + synapse) / tau * dt
+  }
+
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+
+brain = network(driver: LIF * 1, target: LIF * 1)
+brain.connect(driver, target, weight: 3V)
+rec = brain.simulate(60ms, step: 0.1ms, input: {driver: 20mV}, record: [spikes])
+for s in rec.spikes {
+  print(s.population)
+}
+";
+    let lines = run_ok(program);
+    assert!(
+        lines.iter().any(|l| l == "target"),
+        "the filtered synapse carries activity to the target — got {lines:?}"
+    );
+}
