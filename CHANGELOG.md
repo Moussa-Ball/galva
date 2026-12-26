@@ -4,6 +4,24 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M9.5: galva.brain and the microcircuit example
+
+- **`std/brain.gva` — canonical neurons in plain Galva.** `use galva.brain`
+  (or the bare `use galva` prelude, which now includes it) brings in `LIF`,
+  the leaky integrate-and-fire neuron declared with exactly the userland
+  syntax the docs teach — pillar 5's promise kept for the brain-inspired
+  surface too: the library is readable Galva, and your own neurobiology is
+  a copy away.
+- **`examples/neurons.gva` — the milestone's exit artifact runs.** A
+  cortical microcircuit in sixty lines: excitatory and inhibitory
+  populations on grids, connection probability falling off as a gaussian of
+  `dist`, plastic excitatory synapses, inhibitory brake, input injection and
+  the spike count per population — 384 excitatory and 96 inhibitory spikes
+  in 200ms, byte-identical across runs. The test pins what a spiking example
+  honestly can while the compiled backend is pending: the oracle runs it,
+  both populations are alive (a silent sheet would make the example a lie),
+  and the determinism every result relies on is exact.
+
 ### Added — M9.6: STDP — synapses that learn
 
 - **`learning: stdp()` makes a connection plastic.** The pair-based

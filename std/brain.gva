@@ -1,0 +1,28 @@
+// galva.brain — canonical neuron models for brain-inspired computation,
+// written in Galva itself. Nothing here is magic: a neuron is state,
+// dynamics and events in plain Galva you can read, copy, and change —
+// the same promise galva.nn makes for layers. Declare your own exactly
+// this way when your neurobiology differs; the language does not pick it
+// for you.
+
+// The leaky integrate-and-fire neuron — the workhorse of spiking
+// computation since Lapicque, 1907. The voltage relaxes toward rest,
+// driven by the summed synaptic input; at threshold the neuron spikes,
+// resets, and goes refractory for 2ms.
+//
+//   tau        membrane time constant — how fast the voltage relaxes
+//   rest       the voltage the neuron returns to without input
+//   threshold  the voltage that fires a spike
+export neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}

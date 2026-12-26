@@ -1,0 +1,38 @@
+// A spiking cortical microcircuit: excitatory and inhibitory neurons on a
+// grid, connectivity that decays with distance, plastic synapses — the full
+// brain-inspired surface of M9 in one small network. The canonical neurons
+// come from the standard library; the network is plain Galva.
+use galva.brain
+
+brain = network(
+  excitatory: LIF * 64 at grid(8, 8, spacing: 100um),
+  inhibitory: LIF(tau: 10ms) * 16 at grid(4, 4, spacing: 200um),
+)
+
+// Excitation reaches the inhibitory neurons preferentially nearby —
+// the axon probability falls off as a gaussian in the distance — and
+// these synapses are plastic: causal pairings strengthen them.
+brain.connect(excitatory, inhibitory,
+  chance: 50% * exp(-(dist / 200um) ** 2),
+  weight: 500mV,
+  learning: stdp(),
+  seed: 42)
+
+// Inhibition back onto the excitatory sheet — negative weights, the
+// brake that keeps the circuit from saturating.
+brain.connect(inhibitory, excitatory, chance: 25%, weight: -200mV, seed: 7)
+
+rec = brain.simulate(200ms, step: 0.1ms, input: {excitatory: 20mV}, record: [spikes])
+
+excitatory_spikes = 0
+inhibitory_spikes = 0
+for s in rec.spikes {
+  if s.population == "excitatory" {
+    excitatory_spikes += 1
+  } else {
+    inhibitory_spikes += 1
+  }
+}
+print(str(len(rec.spikes)) + " spikes in 200ms: " + str(excitatory_spikes) + " excitatory, " + str(inhibitory_spikes) + " inhibitory")
+first = rec.spikes[0]
+print("first: " + first.population + " #" + str(first.index) + " at " + str(first.time / 1ms) + "ms")

@@ -23,6 +23,8 @@ neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
 }
 ```
 
+Les modèles canoniques vivent dans la bibliothèque standard, en Galva pur lisible — `use galva.brain` apporte `LIF`, déclaré exactement comme celui-ci dans `std/brain.gva`. Déclarer le vôtre est la raison d’être du langage : quand votre neurobiologie diffère, copiez celui de la bibliothèque et changez-le.
+
 Une déclaration `neuron` a trois parties, et elles sont exactement ce qu’elles semblent être :
 
 - **l’état** — de simples déclarations de membres (`voltage = rest`), évaluées une fois par neurone au démarrage de la simulation ;
