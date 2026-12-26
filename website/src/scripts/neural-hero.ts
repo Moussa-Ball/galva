@@ -93,7 +93,8 @@ export function startNeuralHero(
     const n = layers[l];
     const depth = l / (L - 1); // 0 input .. 1 output
     const tapeRoom = H >= 380 && W >= 400 ? 108 : 0;
-    const cx = W / 2, cy = (H - tapeRoom) / 2 + 6;
+    const hudRoom = 56; // the status strip — the network never enters it
+    const cx = W / 2, cy = hudRoom + (H - tapeRoom - hudRoom) / 2;
     // The network rotates slowly around its vertical axis — a breathing
     // swing of ±28° plus whatever the pointer asks. Neurons carry a small
     // fixed depth jitter, so the swing genuinely rearranges them in space;
@@ -105,7 +106,7 @@ export function startNeuralHero(
     const z = zjit[l][i];
     const xr = bx * cosr + z * sinr;
     const zr = -bx * sinr + z * cosr;
-    const vspan = Math.min((H - tapeRoom) * 0.9, n * 60);
+    const vspan = Math.min((H - tapeRoom - hudRoom) * 0.92, n * 60);
     const yy = n === 1 ? 0 : (vspan * (i / (n - 1) - 0.5));
     const persp = 1 + zr / 1400;
     const x = cx + xr;
@@ -454,26 +455,34 @@ export function startNeuralHero(
       }
     }
 
-    // ---- HUD: training state, honestly small -----------------------------------
+    // ---- HUD: a status strip of its own, above the network --------------------
+    // The readouts never touch the lattice: they live in a reserved strip,
+    // aligned on one row like any professional instrument bar, with a hairline
+    // separating them from the stage.
+    const hy = 15; // strip row top
     c.font = `500 10.5px 'Geist Mono Variable', ui-monospace, monospace`;
     c.textAlign = 'left'; c.textBaseline = 'alphabetic';
-    // a soft plate keeps the readout legible where the lattice passes behind
-    c.fillStyle = 'rgba(5,5,6,0.55)';
-    roundRect(c, W * 0.055 - 10, H * 0.07 - 15, W >= 420 ? 152 : 74, 24, 7);
+    c.fillStyle = 'rgba(5,5,6,0.72)';
+    roundRect(c, W * 0.055 - 10, hy, W >= 420 ? 152 : 74, 26, 7);
     c.fill();
-    c.fillStyle = `rgba(${INK},0.42)`;
-    c.fillText(fwd ? 'forward' : phase < 0.9 ? 'backward' : 'forward', W * 0.055, H * 0.07);
+    c.strokeStyle = `rgba(${INK},0.09)`;
+    c.lineWidth = 1;
+    c.stroke();
+    c.fillStyle = `rgba(${INK},0.48)`;
+    c.fillText(fwd ? 'forward' : phase < 0.9 ? 'backward' : 'forward', W * 0.055, hy + 17);
     c.fillStyle = `rgba(${VOLT},0.9)`;
-    if (W >= 420) c.fillText(`step ${String(step).padStart(4, '0')}`, W * 0.055 + 66, H * 0.07);
+    if (W >= 420) c.fillText(`step ${String(step).padStart(4, '0')}`, W * 0.055 + 66, hy + 17);
 
-    // loss: the long descent, drawn small in the corner
+    // loss: the long descent, same row, right side
     if (W >= 460 && lossHist.length > 1) {
-      const lw = 104, lh = 20, lx = W - lw - W * 0.05, ly = H * 0.085;
-      c.fillStyle = 'rgba(5,5,6,0.55)';
-      roundRect(c, lx - 36, ly - 14, lw + 48, lh + 22, 7);
+      const lw = 104, lh = 15, lx = W - lw - W * 0.05 - 8, ly = hy + 20;
+      c.fillStyle = 'rgba(5,5,6,0.72)';
+      roundRect(c, lx - 38, hy, lw + 48, 26, 7);
       c.fill();
-      c.fillStyle = `rgba(${INK},0.4)`;
-      c.fillText('loss', lx - 30, ly + 4);
+      c.strokeStyle = `rgba(${INK},0.09)`;
+      c.stroke();
+      c.fillStyle = `rgba(${INK},0.48)`;
+      c.fillText('loss', lx - 30, hy + 17);
       c.strokeStyle = `rgba(${VOLT},0.8)`;
       c.lineWidth = 1.4;
       c.beginPath();
@@ -485,6 +494,10 @@ export function startNeuralHero(
       });
       c.stroke();
     }
+
+    // the hairline that closes the strip
+    c.fillStyle = `rgba(${INK},0.07)`;
+    c.fillRect(W * 0.045, 52, W * 0.91, 1);
   }
 
   resize();
