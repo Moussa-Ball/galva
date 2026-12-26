@@ -455,42 +455,16 @@ export function startNeuralHero(
     }
 
     // ---- HUD: training state, honestly small -----------------------------------
-    // forward/backward is one control with two states — so it is drawn as what
-    // it is: a segmented pair of tabs, each exactly half the width, the live
-    // one carrying the indicator bar underneath. The step counter sits right.
     c.font = `500 10.5px 'Geist Mono Variable', ui-monospace, monospace`;
-    c.textBaseline = 'alphabetic';
-    const back = !fwd && phase < 0.9;
-    const segW = 78, tabH = 26;
-    const ctlW = segW * 2;
-    const ctlX = W * 0.055 - 10, ctlY = H * 0.07 - 17;
-    c.fillStyle = 'rgba(5,5,6,0.82)';
-    roundRect(c, ctlX, ctlY, ctlW + (W >= 420 ? 86 : 0), tabH, 7);
+    c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+    // a soft plate keeps the readout legible where the lattice passes behind
+    c.fillStyle = 'rgba(5,5,6,0.55)';
+    roundRect(c, W * 0.055 - 10, H * 0.07 - 15, W >= 420 ? 152 : 74, 24, 7);
     c.fill();
-    c.strokeStyle = `rgba(${INK},0.12)`;
-    c.lineWidth = 1;
-    c.stroke();
-    // the two halves
-    c.textAlign = 'center';
-    const tabs: [string, boolean][] = [['forward', !back], ['backward', back]];
-    tabs.forEach(([label, live], ti) => {
-      const cxT = ctlX + segW * ti + segW / 2;
-      c.fillStyle = live ? 'rgba(244,244,245,0.92)' : `rgba(${INK},0.34)`;
-      c.fillText(label, cxT, ctlY + 17);
-      if (live) {
-        c.fillStyle = `rgba(${VOLT},1)`;
-        roundRect(c, ctlX + segW * ti + 6, ctlY + tabH - 4.5, segW - 12, 2.5, 1.2);
-        c.fill();
-      }
-    });
-    // the divider between the halves
-    c.fillStyle = `rgba(${INK},0.1)`;
-    c.fillRect(ctlX + segW - 0.5, ctlY + 6, 1, tabH - 12);
-    c.textAlign = 'left';
-    if (W >= 420) {
-      c.fillStyle = `rgba(${VOLT},0.9)`;
-      c.fillText(`step ${String(step).padStart(4, '0')}`, ctlX + ctlW + 14, ctlY + 17);
-    }
+    c.fillStyle = `rgba(${INK},0.42)`;
+    c.fillText(fwd ? 'forward' : phase < 0.9 ? 'backward' : 'forward', W * 0.055, H * 0.07);
+    c.fillStyle = `rgba(${VOLT},0.9)`;
+    if (W >= 420) c.fillText(`step ${String(step).padStart(4, '0')}`, W * 0.055 + 66, H * 0.07);
 
     // loss: the long descent, drawn small in the corner
     if (W >= 460 && lossHist.length > 1) {
