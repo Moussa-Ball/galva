@@ -31,8 +31,8 @@ interface Pulse {
 export function startNeuralHero(
   canvas: HTMLCanvasElement | OffscreenCanvas,
   host: HeroHost,
-  _labels: Record<string, string>,
-  _words: string[],
+  labels: Record<string, string>,
+  words: string[],
 ) {
   const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null;
   if (!ctx) return;
@@ -92,7 +92,8 @@ export function startNeuralHero(
   function nodePos(l: number, i: number, time: number) {
     const n = layers[l];
     const depth = l / (L - 1); // 0 input .. 1 output
-    const cx = W / 2, cy = H / 2;
+    const tapeRoom = H >= 380 && W >= 400 ? 108 : 0;
+    const cx = W / 2, cy = (H - tapeRoom) / 2 + 6;
     // The network rotates slowly around its vertical axis — a breathing
     // swing of ±28° plus whatever the pointer asks. Neurons carry a small
     // fixed depth jitter, so the swing genuinely rearranges them in space;
@@ -104,7 +105,7 @@ export function startNeuralHero(
     const z = zjit[l][i];
     const xr = bx * cosr + z * sinr;
     const zr = -bx * sinr + z * cosr;
-    const vspan = Math.min(H * 0.86, n * 60);
+    const vspan = Math.min((H - tapeRoom) * 0.9, n * 60);
     const yy = n === 1 ? 0 : (vspan * (i / (n - 1) - 0.5));
     const persp = 1 + zr / 1400;
     const x = cx + xr;
@@ -119,6 +120,19 @@ export function startNeuralHero(
   let smx = -9999, smy = -9999;
   let leanS = 0;
   let step = 0;
+
+  // ---- token-by-token generation ---------------------------------------------
+  // The network breathes forward/backward in training rhythm; meanwhile the
+  // output tape below writes itself one token at a time — words, image
+  // patches, audio bars, video frames — each landing with a visible flash
+  // from the output layer. That is what generation is.
+  const MODES = ['text', 'image', 'audio', 'video'] as const;
+  type Mode = (typeof MODES)[number];
+  const TICK = 0.55;
+  const PER_MODE = 12;
+  let tickAcc = 0;
+  let tickCount = 0;
+  let emitFlash = 0;
   let loss0 = 2.6;
   const lossHist: number[] = [];
 
@@ -171,6 +185,12 @@ export function startNeuralHero(
     const ptrLean = host.pointerX < -1000 ? 0 : (host.pointerX - W / 2) / Math.max(1, W) * 0.35;
     const leanTarget = Math.sin(time * 0.22) * 0.5 + ptrLean;
     leanS += (leanTarget - leanS) * Math.min(1, dt * 3);
+
+    tickAcc += dt;
+    while (tickAcc >= TICK) { tickAcc -= TICK; tickCount++; emitFlash = 1; }
+    emitFlash = Math.max(0, emitFlash - dt * 2.6);
+    const mode = MODES[Math.floor(tickCount / PER_MODE) % MODES.length];
+    const written = (tickCount % PER_MODE) + 1; // tokens visible in this modality
 
     c.clearRect(0, 0, W, H);
 
@@ -269,6 +289,171 @@ export function startNeuralHero(
       }
     }
 
+    // ---- the output tape: token by token, in whatever modality ---------------
+    if (H >= 380 && W >= 400) {
+      const tw = Math.min(W * 0.8, 640);
+      const th = 92;
+      const tx = W / 2 - tw / 2;
+      const ty = H - th - 12;
+
+      // the emission flash: a bright thread from the output layer down to the
+      // newest token — cause and effect, visible.
+      if (emitFlash > 0.02) {
+        const [oxx, oyy] = nodePos(L - 1, Math.floor(layers[L - 1] / 2), time);
+        const exx = tx + tw * 0.5 + (written / PER_MODE - 0.5) * tw * 0.6;
+        const bx = (oxx + exx) / 2;
+        c.strokeStyle = `rgba(${VOLT},${0.55 * emitFlash})`;
+        c.lineWidth = 1.4;
+        c.beginPath();
+        c.moveTo(oxx, oyy);
+        c.bezierCurveTo(bx, oyy + 30, bx, ty - 20, exx, ty - 4);
+        c.stroke();
+        c.fillStyle = `rgba(${VOLT},${emitFlash})`;
+        c.beginPath(); c.arc(exx, ty - 4, 2.2, 0, Math.PI * 2); c.fill();
+      }
+
+      c.fillStyle = 'rgba(7,7,9,0.78)';
+      roundRect(c, tx, ty, tw, th, 12);
+      c.fill();
+      c.strokeStyle = `rgba(${INK},0.1)`;
+      c.lineWidth = 1;
+      c.stroke();
+
+      c.font = `500 9.5px 'Geist Mono Variable', ui-monospace, monospace`;
+      c.textAlign = 'left'; c.textBaseline = 'middle';
+      c.fillStyle = `rgba(${VOLT},0.95)`;
+      c.beginPath(); c.arc(tx + 12, ty + 13, 2.5, 0, Math.PI * 2); c.fill();
+      c.fillStyle = `rgba(${INK},0.6)`;
+      c.fillText(`${labels.output ?? 'output'} · ${labels[mode] ?? mode}`, tx + 20, ty + 13.5);
+      c.textAlign = 'right';
+      c.fillStyle = `rgba(${INK},0.35)`;
+      c.fillText(`${written}/${PER_MODE}`, tx + tw - 10, ty + 13.5);
+      c.textAlign = 'left';
+
+      const ix = tx + 14, iy = ty + 28, iw = tw - 28, ih = th - 40;
+
+      if (mode === 'text') {
+        c.font = `500 11.5px 'Geist Mono Variable', ui-monospace, monospace`;
+        let cx2 = ix, cy2 = iy + 13;
+        for (let q = 0; q < Math.min(written, words.length); q++) {
+          const word = words[q];
+          const ww = c.measureText(word).width + 12;
+          if (cx2 + ww > ix + iw) { cx2 = ix; cy2 += 23; }
+          if (cy2 > iy + ih + 8) break;
+          const latest = q === written - 1;
+          const a = latest ? 0.35 + 0.65 * (1 - emitFlash) : 1;
+          roundRect(c, cx2, cy2 - 10, ww, 20, 5);
+          c.fillStyle = latest ? `rgba(${VOLT},${0.14 * a})` : 'rgba(244,244,245,0.05)';
+          c.fill();
+          c.strokeStyle = latest ? `rgba(${VOLT},${0.55 * a})` : 'rgba(244,244,245,0.08)';
+          c.stroke();
+          c.fillStyle = latest ? `rgba(${VOLT},${a})` : 'rgba(244,244,245,0.78)';
+          c.fillText(word, cx2 + 6, cy2 + 0.5);
+          cx2 += ww + 4;
+        }
+      }
+
+      if (mode === 'image') {
+        // patch tokens in scan order, the way a vision transformer reads.
+        // The frame is centered at a cinematic ratio — a strip the full width
+        // of the tape would be too thin for anything round to survive in it.
+        const fw2 = Math.min(iw, ih * 4.5);
+        const fx0 = ix + (iw - fw2) / 2;
+        const cols = 8, rows = 4;
+        const total = cols * rows;
+        const perTick = Math.ceil(total / PER_MODE);
+        const shown = Math.min(total, written * perTick);
+        const pw = fw2 / cols, phh = ih / rows;
+        const aspect = fw2 / Math.max(1, ih);
+        for (let q = 0; q < total; q++) {
+          const col = q % cols, row = Math.floor(q / cols);
+          const on = q < shown;
+          const latest = q >= shown - perTick && q < shown;
+          const alpha = on ? (latest ? 0.45 + 0.55 * (1 - emitFlash) : 1) : 1;
+          // sub-sample the patch: the sun's disc is smaller than a patch, so
+          // point sampling would miss it — coverage makes the edges volt-soft
+          let volt = 0, dark = 0, skyV = 0;
+          for (let sy = 0; sy < 3; sy++) {
+            for (let sx = 0; sx < 3; sx++) {
+              const uu = (col + (sx + 0.5) / 3) / cols, vv = (row + (sy + 0.5) / 3) / rows;
+              const sc = sceneAt(uu, vv, 0.66, 0.3, aspect);
+              if (sc.c === '212,255,63') volt += sc.v >= 1 ? 1 : 0.4;
+              else if (sc.v > 0.8) dark += 1;
+              else skyV += sc.v;
+            }
+          }
+          let fill: string;
+          if (!on) fill = 'rgba(244,244,245,0.04)';
+          else if (volt >= 2) fill = `rgba(212,255,63,${Math.min(1, 0.3 + volt / 9) * alpha})`;
+          else if (dark >= 5) fill = `rgba(10,10,12,${0.92 * alpha})`;
+          else fill = `rgba(244,244,245,${(skyV / Math.max(1, 9 - volt - dark)) * alpha})`;
+          c.fillStyle = fill;
+          c.fillRect(fx0 + col * pw + 0.5, iy + row * phh + 0.5, pw - 1, phh - 1);
+        }
+        // volt frame while the last patch of this token lands
+        if (shown < total && emitFlash > 0.3) {
+          c.strokeStyle = `rgba(${VOLT},${0.35 * emitFlash})`;
+          c.strokeRect(fx0, iy, fw2, ih);
+        }
+      }
+
+      if (mode === 'audio') {
+        const bars = PER_MODE;
+        const bw = iw / bars;
+        const mid = iy + ih / 2;
+        for (let q = 0; q < bars; q++) {
+          const u = q / bars;
+          const env = Math.sin(Math.PI * u) * (0.35 + 0.65 * Math.abs(Math.sin(u * 9 + 1)));
+          const on = q < written;
+          const latest = q === written - 1;
+          const amp = (ih * 0.46) * env * (on ? 1 : 0.12);
+          roundRect(c, ix + q * bw + 2, mid - amp, bw - 4, amp * 2 + 1, 2);
+          c.fillStyle = on
+            ? latest ? `rgba(255,255,255,${0.5 + 0.5 * (1 - emitFlash)})` : `rgba(${VOLT},0.85)`
+            : 'rgba(244,244,245,0.1)';
+          c.fill();
+        }
+      }
+
+      if (mode === 'video') {
+        const frames = PER_MODE;
+        const gap = 4;
+        const fw = (iw - gap * (frames - 1)) / frames;
+        const fh = ih;
+        const gc = 5, gr = 4; // mini-grid sampling inside each frame
+        for (let q = 0; q < frames; q++) {
+          const fx = ix + q * (fw + gap);
+          const on = q < written;
+          const latest = q === written - 1;
+          const fa = on ? (latest ? 0.45 + 0.55 * (1 - emitFlash) : 1) : 1;
+          const ph = q / (frames - 1);
+          // the sun arcs over the ridge as frames advance — motion, tokenized
+          const sunU = 0.18 + 0.64 * ph;
+          const sunV = 0.52 - 0.34 * Math.sin(Math.PI * ph);
+          c.save();
+          roundRect(c, fx, iy, fw, fh, 3);
+          c.clip();
+          if (on) {
+            for (let gy = 0; gy < gr; gy++) {
+              for (let gx = 0; gx < gc; gx++) {
+                const sc = sceneAt((gx + 0.5) / gc, (gy + 0.5) / gr, sunU, sunV, fw / Math.max(1, fh));
+                c.fillStyle = `rgba(${sc.c},${sc.v * fa})`;
+                c.fillRect(fx + (gx * fw) / gc, iy + (gy * fh) / gr, fw / gc + 0.5, fh / gr + 0.5);
+              }
+            }
+          } else {
+            c.fillStyle = 'rgba(244,244,245,0.03)';
+            c.fillRect(fx, iy, fw, fh);
+          }
+          c.restore();
+          roundRect(c, fx, iy, fw, fh, 3);
+          c.strokeStyle = latest && on ? `rgba(${VOLT},${0.5 + 0.5 * (1 - emitFlash)})` : 'rgba(244,244,245,0.09)';
+          c.lineWidth = latest && on ? 1.2 : 1;
+          c.stroke();
+        }
+      }
+    }
+
     // ---- HUD: training state, honestly small -----------------------------------
     c.font = `500 10.5px 'Geist Mono Variable', ui-monospace, monospace`;
     c.textAlign = 'left'; c.textBaseline = 'alphabetic';
@@ -325,4 +510,20 @@ function mulberry(a: number) {
 function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
   c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+
+// The little world the image and video tokens paint: a low sun over a dark
+// ridge. Contrast is everything — the ridge must read darker than the sky,
+// and the sun is the one volt thing in the frame.
+function sceneAt(u: number, v: number, sunU = 0.66, sunV = 0.3, aspect = 3) {
+  const ridge = 0.58 + 0.12 * Math.sin(u * 5.2 + 0.8) + 0.05 * Math.sin(u * 13 + 2);
+  if (v > ridge) return { c: '10,10,12', v: 0.92 }; // the ridge silhouette — near black
+  // the sun is a disc in the *visual* frame — patches are wider than tall,
+  // so distance is measured with the frame's aspect ratio, or the sun squashes
+  const sunD = Math.hypot((u - sunU) * aspect * 0.68, v - sunV);
+  if (sunD < 0.2) return { c: '212,255,63', v: 1 }; // the sun itself
+  if (sunD < 0.42) return { c: '212,255,63', v: 0.5 * (1 - sunD / 0.42) + 0.12 + v * 0.25 };
+  // sky: brighter toward the horizon
+  const horizon = Math.max(0, 1 - Math.abs(v - ridge) / ridge);
+  return { c: '244,244,245', v: 0.1 + horizon * 0.34 };
 }
