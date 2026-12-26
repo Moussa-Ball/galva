@@ -12,6 +12,10 @@ import mark from '../assets/spark.svg';
 import geistUrl from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url';
 import geistMonoUrl from '@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2?url';
 import instrument from '../assets/mark-instrument.svg';
+import { Image } from 'astro:assets';
+import studioCode from '../assets/studio-code.png';
+import studioSketch from '../assets/studio-sketch.png';
+import studioModel from '../assets/studio-model.png';
 
 interface Props {
   s: LandingStrings;
@@ -488,6 +492,25 @@ const ticks = Array.from({ length: 61 }, (_, i) => i);
           <p class="kicker">{s.studio.kicker}</p>
           <h2>{s.studio.title}</h2>
           <p class="sec-body">{s.studio.body}</p>
+        </div>
+        <div class="studio-showcase">
+          <figure class="shot shot-main">
+            <div class="shot-chrome" aria-hidden="true"><span></span><span></span><span></span><em>{s.studio.shots.frame}</em></div>
+            <Image src={studioCode} alt={s.studio.shots.code} widths={[960, 1440, 1920]} sizes="(max-width: 1100px) 96vw, 1080px" format="webp" quality={82} loading="lazy" />
+            <figcaption>{s.studio.shots.code}</figcaption>
+          </figure>
+          <div class="shot-pair">
+            <figure class="shot">
+              <div class="shot-chrome" aria-hidden="true"><span></span><span></span><span></span></div>
+              <Image src={studioSketch} alt={s.studio.shots.sketch} widths={[640, 960]} sizes="(max-width: 1100px) 96vw, 520px" format="webp" quality={82} loading="lazy" />
+              <figcaption>{s.studio.shots.sketch}</figcaption>
+            </figure>
+            <figure class="shot">
+              <div class="shot-chrome" aria-hidden="true"><span></span><span></span><span></span></div>
+              <Image src={studioModel} alt={s.studio.shots.model} widths={[640, 960]} sizes="(max-width: 1100px) 96vw, 520px" format="webp" quality={82} loading="lazy" />
+              <figcaption>{s.studio.shots.model}</figcaption>
+            </figure>
+          </div>
         </div>
         <ul class="studio-grid">
           {s.studio.principles.map((p) => (

@@ -57,6 +57,7 @@ export interface LandingStrings {
     body: string;
     principles: { title: string; body: string }[];
     note: string;
+    shots: { frame: string; code: string; sketch: string; model: string };
   };
   roadmap: {
     kicker: string;
@@ -201,6 +202,12 @@ export const en: LandingStrings = {
       { title: 'The agent shows evidence', body: 'Every claim links to the step and tensor it comes from. Fixes are applied in the open — diffed, replayed, never silent.' },
     ],
     note: 'The design is complete — twelve areas, from the sketch canvas to integrated source control — and it will be built as a native application, in the open, as M8 lands.',
+    shots: {
+      frame: 'rendered from the interactive design prototype — not a running product',
+      code: 'The editor: shapes beside the code, the training timeline below — the exact step where a hand-written softmax overflows, and the fix it suggests.',
+      sketch: 'The sketch canvas: paint the data, connect the blocks — the canvas writes real Galva and runs it on the real interpreter.',
+      model: 'The axis-path diagram: every axis keeps its color from input to output — you watch heads appear and keys vanish.',
+    },
   },
   roadmap: {
     kicker: '07 — Roadmap',
@@ -362,6 +369,12 @@ export const fr: LandingStrings = {
       { title: 'L’agent montre ses preuves', body: 'Chaque affirmation renvoie au pas et au tenseur d’où elle vient. Les corrections s’appliquent au grand jour — diffées, rejouées, jamais silencieuses.' },
     ],
     note: 'La conception est complète — douze zones, du canvas de schémas au contrôle de source intégré — et sera construite comme une application native, au grand jour, à mesure que M8 avance.',
+    shots: {
+      frame: 'rendu du prototype de conception interactif — pas un produit qui tourne',
+      code: 'L’éditeur\u00a0: les formes à côté du code, la ligne de temps de l’entraînement en dessous — le pas exact où un softmax écrit à la main déborde, et la correction proposée.',
+      sketch: 'Le canvas à schémas\u00a0: peignez les données, connectez les blocs — le canvas écrit du vrai Galva et l’exécute sur le vrai interpréteur.',
+      model: 'Le diagramme de chemins d’axes\u00a0: chaque axe garde sa couleur de l’entrée à la sortie — on voit heads apparaître et keys disparaître.',
+    },
   },
   roadmap: {
     kicker: '07 — Feuille de route',

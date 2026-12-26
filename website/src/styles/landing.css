@@ -704,3 +704,14 @@ pre { margin: 0; }
 .studio-grid span { color: var(--fg-2); font-size: 14.5px; line-height: 1.65; }
 .studio-note { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .studio-badge { font: 500 11px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: #0a0a0b; background: var(--volt); border-radius: 99px; padding: 4px 12px; flex: none; }
+
+/* ---- studio showcase ---------------------------------------------------- */
+.studio-showcase { margin: 34px 0 26px; display: flex; flex-direction: column; gap: 20px; }
+.shot { margin: 0; border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; background: #0a0a0c; }
+.shot img { display: block; width: 100%; height: auto; }
+.shot-chrome { display: flex; align-items: center; gap: 7px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: rgba(244,244,245,0.025); }
+.shot-chrome span { width: 9px; height: 9px; border-radius: 99px; background: rgba(244,244,245,0.14); flex: none; }
+.shot-chrome em { font: 400 11px var(--mono); font-style: normal; color: var(--fg-3); letter-spacing: 0.02em; margin-left: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shot figcaption { padding: 14px 18px 16px; color: var(--fg-2); font-size: 13.5px; line-height: 1.6; border-top: 1px solid var(--line); }
+.shot-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+@media (max-width: 900px) { .shot-pair { grid-template-columns: 1fr; } .shot-chrome em { display: none; } }
