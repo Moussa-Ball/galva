@@ -605,6 +605,26 @@ brain.connect(excitatory, inhibitory,
   the axon length — the topology of a cortical column in three lines. Using `dist` when
   either population is unpositioned is a compile-time error.
 
+### 12.3 Input and recording
+
+A network with no drive does nothing — neurons sit at rest and no spike ever leaves.
+External input enters through `simulate`'s `input:` argument, a record mapping population
+names to the constant drive injected into every neuron of that population at every step.
+The drive adds into the dynamics' `input` binding, in whatever quantity the neuron's
+equation expects — the language carries the number, the units are the user's model.
+
+```galva
+rec = brain.simulate(1s, step: 0.1ms, input: {excitatory: 20mV}, record: [spikes])
+```
+
+`simulate` runs the clock and returns the recordings asked for. `record:` is a list of
+recorders; the `spikes` recorder — a builtin value of the language, since a recorder is
+part of the simulation runtime, not library logic — asks for every spike as
+`{time, population, index}` (the time in seconds, the population name, the neuron's index
+in its population), gathered into `rec.spikes` in firing order. Recording state members
+over time is specified with the rest of the recording surface when populations and
+connections land — the spiking example uses only `spikes`.
+
 ## 13. Agents and real time
 
 ```galva

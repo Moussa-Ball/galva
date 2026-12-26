@@ -14,7 +14,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M6 | CUDA backend | done — tiny-gpt trains on the GTX 1650, per-op parity proven within documented tolerances, within-device determinism byte-exact, CUDA 2x faster than CPU on the standing workload (3x at dim-128 scale and widening); the fused Adam primitive measured -21% wall on device; CUDA Graphs and IR-fusion sequenced openly to M11 |
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | done — injected faults each detected with layer, step and source line; watch on by default, CUDA overhead +9.5% measured (CPU +22%, consolidation published in ADR 0018) |
 | M8 | Editor tooling for Galva Studio: language server, structured debugger output | resequenced — happens with Studio construction (ADR 0020) |
-| M9 | Brain-inspired computation: neurons, networks, units in simulation | planned |
+| M9 | Brain-inspired computation: neurons, networks, units in simulation | in progress — neurons, populations, networks, `simulate` run in the interpreter (oracle verified against analytic physics); connect/STDP/surrogates remain |
 | M10 | Modalities and deployment: vision, audio, RL/agents, WASM/WebGPU, `serve` | planned |
 | M11 | Large models: GPT-OSS loads and generates, multi-GPU `spread` | planned |
 
@@ -77,9 +77,9 @@ Progress so far:
   checker, `20ms + 5mV` caught as E0112 before running, unknown suffixes as
   E0111, composition through `*` `/` `**` (a dimensionless result is a plain
   number), units flowing through calls with the arguments' real types.
-  Checking only — quantities do not run until the M9 runtime. A real hole
-  found and fixed in the doing: single-expression function bodies were never
-  checked at all.
+  Checking only at that milestone — quantities evaluate at runtime since the
+  first slice of M9 (ADR 0021). A real hole found and fixed in the doing:
+  single-expression function bodies were never checked at all.
 - Checked annotations — **done** (ADR 0009, SPEC §5.1): parameter, return and
   const annotations are verified contracts (E0113/E0114), annotated bodies
   check before anyone calls, and `none` safety plus units finally cross

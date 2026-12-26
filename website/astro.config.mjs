@@ -112,6 +112,11 @@ export default defineConfig({
               translations: { fr: 'Déboguer l’apprentissage' },
               slug: 'language/debugging-learning',
             },
+            {
+              label: 'Spiking neurons',
+              translations: { fr: 'Neurones à impulsions' },
+              slug: 'language/spiking-neurons',
+            },
           ],
         },
         {

@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M9.1/M9.2: neurons live, spike and refract, verified against physics
+
+- **Spiking neurons run in the interpreter.** A `neuron` declaration is a
+  type: state members, `each step dt` dynamics, `when` events. `LIF * 800`
+  is a population, `LIF(tau: 10ms)` the type with a parameter rebound,
+  `network(name: population, …)` the simulatable whole, and
+  `brain.simulate(duration, step:, input:, record:)` the fixed-step clock of
+  ADR 0022 — input summed, dynamics, events, recording, in this order, every
+  step, for every neuron. `spike()` emits, `pause(2ms)` refracts the neuron
+  with its input lost, and `record: [spikes]` returns the raster as plain
+  Galva values — `{time, population, index}` in firing order. External drive
+  enters through `input:`; a network with no drive does nothing, which is the
+  biology. Nothing here is magic: the correctness oracle is verified against
+  closed-form physics — the LIF voltage trace and frequency-current curve are
+  analytically known, and the suite asserts exact spike counts and times
+  against them, plus below-threshold silence and per-neuron independence.
+  `when`/`each step` outside a neuron and `spike`/`pause` outside a running
+  simulation are errors in plain words. Synapses (`connect`), STDP, surrogate
+  gradients and the compiled backend are the next slices; SPEC §12.3 now
+  specifies input injection and what `simulate` returns.
+
 ### Added — M9 begins: units execute (ADR 0021, ADR 0022)
 
 - **Quantities run.** A number with a unit is no longer rejected at runtime:

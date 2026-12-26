@@ -20,7 +20,7 @@ Galva is built in twelve milestones, each with a verifiable finish line. This pa
 | M6 | CUDA backend | **Available** |
 | M7 | Learning debugger | **Available** |
 | M8 | Editor tooling | Planned |
-| M9 | Brain-inspired computation | Planned |
+| M9 | Brain-inspired computation | **In progress** — neurons, populations, networks and fixed-step simulation run in the interpreter, verified against analytic physics; `connect`, STDP and surrogate gradients are being built |
 | M10 | Modalities and deployment | Planned |
 | M11 | Large models across GPUs | Planned |
 

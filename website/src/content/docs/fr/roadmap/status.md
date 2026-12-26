@@ -20,7 +20,7 @@ Galva est construit en douze étapes, chacune avec une ligne d’arrivée vérif
 | M6 | Backend CUDA | **Disponible** |
 | M7 | Débogueur d’apprentissage | **Disponible** |
 | M8 | Outillage éditeur | Planifié |
-| M9 | Calcul inspiré du cerveau | Planifié |
+| M9 | Calcul inspiré du cerveau | **En cours** — neurones, populations, réseaux et simulation à pas fixe tournent dans l’interpréteur, vérifiés contre la physique analytique ; `connect`, STDP et les gradients de substitution sont en construction |
 | M10 | Modalités et déploiement | Planifié |
 | M11 | Grands modèles multi-GPU | Planifié |
 

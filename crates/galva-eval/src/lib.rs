@@ -49,6 +49,15 @@ pub enum Value {
     Tensor(Rc<Tensor>),
     LayerDef(Rc<LayerDef>),
     LayerInstance(Rc<LayerInstance>),
+    /// A `neuron` declaration as a value: the type. Construction arguments
+    /// (`LIF(tau: 10ms)`) produce another NeuronDef with overrides applied —
+    /// the type itself never holds state, populations do.
+    NeuronDef(Rc<NeuronDef>),
+    /// `LIF * 800` — a count of neurons of one type. Unpositioned until the
+    /// `at` clause of SPEC §12.2 lands with connections.
+    Population(Rc<RefCell<Population>>),
+    /// `network(name: population, …)` — the simulatable whole.
+    Network(Rc<RefCell<Network>>),
     /// A `repeat` chain built in member position: blocks of callables, each
     /// block applying its lines in order — `x -> blocks` flows through all.
     Chain(Vec<Vec<Value>>),
@@ -72,6 +81,48 @@ pub struct LayerDef {
 pub struct LayerInstance {
     pub def: Rc<LayerDef>,
     pub env: Env,
+}
+
+/// A neuron declaration as a value (SPEC §12): state members, dynamics and
+/// events are the template; parameters are bound at construction and the
+/// overrides travel with the type, so `LIF(tau: 10ms) * 200` is a population
+/// of faster neurons.
+pub struct NeuronDef {
+    pub name: String,
+    pub params: Vec<Param>,
+    /// Parameter overrides applied at construction — `(name, value)` pairs,
+    /// already evaluated where the type was constructed.
+    pub overrides: Vec<(String, Value)>,
+    /// The state-member declarations (`voltage = rest`), in order.
+    pub members: Vec<Stmt>,
+    /// `each step dt { … }` blocks — the variable is the dt binding's name.
+    pub dynamics: Vec<(galva_syntax::ast::Ident, Block)>,
+    /// `when condition { … }` blocks.
+    pub events: Vec<(Expr, Block)>,
+    pub env: Env,
+}
+
+/// A population of neurons (SPEC §12): a type and a count. Per-neuron state
+/// exists only inside a running simulation — the population itself is a
+/// description, not a pile of voltages.
+pub struct Population {
+    pub def: Rc<NeuronDef>,
+    pub count: usize,
+}
+
+/// A network: named populations. Connections arrive with `connect` (SPEC §12).
+pub struct Network {
+    pub populations: Vec<(String, Rc<RefCell<Population>>)>,
+}
+
+/// The running simulation's context, live while a `when` block executes —
+/// `spike()` and `pause()` are meaningful only here.
+pub struct SimContext {
+    pub time: f64,
+    pub population: String,
+    pub index: usize,
+    pub spikes: Rc<RefCell<Vec<(f64, String, usize)>>>,
+    pub refractory_until: Rc<RefCell<f64>>,
 }
 
 pub struct Closure {
@@ -100,6 +151,9 @@ impl Value {
             Value::Builtin(_) => "function",
             Value::Tensor(_) => "tensor",
             Value::LayerDef(_) => "layer",
+            Value::NeuronDef(_) => "neuron type",
+            Value::Population(_) => "population",
+            Value::Network(_) => "network",
             Value::LayerInstance(_) => "layer",
             Value::Chain(_) => "chain",
             Value::Tokenizer(_) => "tokenizer",
@@ -164,6 +218,15 @@ impl Value {
             Value::Function(_) => "<function>".to_string(),
             Value::Builtin(name) => format!("<builtin {name}>"),
             Value::LayerDef(def) => format!("<layer {}>", def.name),
+            Value::NeuronDef(def) => format!("<neuron {}>", def.name),
+            Value::Population(pop) => {
+                let borrowed = pop.borrow();
+                format!("<{} × {}>", borrowed.def.name, borrowed.count)
+            }
+            Value::Network(net) => format!(
+                "<network of {} population(s)>",
+                net.borrow().populations.len()
+            ),
             Value::LayerInstance(_) => "<layer instance>".to_string(),
             Value::Chain(blocks) => format!("<chain of {} block(s)>", blocks.len()),
             Value::Tokenizer(tok) => format!("<tokenizer of {} pieces>", tok.pieces.len()),
@@ -304,6 +367,9 @@ pub struct Interpreter {
     /// The global scope of the last run — root instances are named after
     /// the binding the user wrote, found here by identity.
     global_scope: Option<Env>,
+    /// The simulation context while a `when` block runs — `spike()` and
+    /// `pause()` read it; outside a simulation they are honest errors.
+    sim: Option<SimContext>,
 }
 
 impl Default for Interpreter {
@@ -325,6 +391,7 @@ impl Interpreter {
             explain_mode: false,
             explain_instances: Vec::new(),
             global_scope: None,
+            sim: None,
         }
     }
 
@@ -616,6 +683,10 @@ impl Interpreter {
             "print",
             "len",
             "train",
+            "network",
+            "spike",
+            "pause",
+            "spikes",
             "str",
             "int",
             "float",
@@ -724,7 +795,33 @@ impl Interpreter {
                 declare(env, &decl.name.name, Value::LayerDef(def));
                 Ok(Flow::Normal(Value::None))
             }
-            StmtKind::Neuron(_) => Err(self.unsupported(stmt.span, "`neuron`", "milestone M9")),
+            StmtKind::Neuron(decl) => {
+                let mut members = Vec::new();
+                let mut dynamics = Vec::new();
+                let mut events = Vec::new();
+                for inner in &decl.body.stmts {
+                    match &inner.kind {
+                        StmtKind::EachStep { var, body } => {
+                            dynamics.push((var.clone(), body.clone()));
+                        }
+                        StmtKind::When { cond, body } => {
+                            events.push((cond.clone(), body.clone()));
+                        }
+                        _ => members.push(inner.clone()),
+                    }
+                }
+                let def = Rc::new(NeuronDef {
+                    name: decl.name.name.clone(),
+                    params: decl.params.clone(),
+                    overrides: Vec::new(),
+                    members,
+                    dynamics,
+                    events,
+                    env: env.clone(),
+                });
+                declare(env, &decl.name.name, Value::NeuronDef(def));
+                Ok(Flow::Normal(Value::None))
+            }
             StmtKind::Agent(_) => Err(self.unsupported(stmt.span, "`agent`", "milestone M10")),
             StmtKind::RunDef { .. } => Err(self.unsupported(
                 stmt.span,
@@ -737,10 +834,14 @@ impl Interpreter {
             StmtKind::Parallel { .. } => {
                 Err(self.unsupported(stmt.span, "`parallel`", "milestone M11"))
             }
-            StmtKind::When { .. } => Err(self.unsupported(stmt.span, "`when`", "milestone M9")),
-            StmtKind::EachStep { .. } => {
-                Err(self.unsupported(stmt.span, "`each step`", "milestone M9"))
-            }
+            StmtKind::When { .. } => Err(RuntimeError::new(
+                stmt.span,
+                "`when` belongs inside a `neuron` declaration — it is the neuron's event, not a statement",
+            )),
+            StmtKind::EachStep { .. } => Err(RuntimeError::new(
+                stmt.span,
+                "`each step` belongs inside a `neuron` declaration — it is the neuron's dynamics, not a statement",
+            )),
             StmtKind::Every { period, body, .. } => {
                 // ADR 0006: exactly `if counter % N == 0 { body }` against the
                 // nearest enclosing loop's implicit counter.
@@ -1491,7 +1592,23 @@ impl Interpreter {
                 self.numeric(l, r, span, Add, |a, b| a + b, |a, b| a + b)
             }
             Sub => self.numeric(l, r, span, Sub, |a, b| a - b, |a, b| a - b),
-            Mul => self.numeric(l, r, span, Mul, |a, b| a * b, |a, b| a * b),
+            Mul => {
+                // `LIF * 800` — a neuron type times a whole count is a
+                // population (SPEC §12), not arithmetic.
+                if let (Value::NeuronDef(def), Value::Int(n)) = (&l, &r) {
+                    if *n < 1 {
+                        return Err(RuntimeError::new(
+                            span,
+                            format!("a population needs at least one neuron — found {n}"),
+                        ));
+                    }
+                    return Ok(Value::Population(Rc::new(RefCell::new(Population {
+                        def: def.clone(),
+                        count: *n as usize,
+                    }))));
+                }
+                self.numeric(l, r, span, Mul, |a, b| a * b, |a, b| a * b)
+            }
             Div => self.divide(l, r, span),
             Mod => self.numeric(l, r, span, Mod, |a, b| a % b, |a, b| a % b),
             Pow => self.power(l, r, span),
@@ -1963,6 +2080,44 @@ impl Interpreter {
                 self.call_closure(closure.clone(), args, span)
             }
             Value::LayerDef(def) => self.instantiate_layer(def.clone(), args, span),
+            Value::NeuronDef(def) => {
+                // `LIF(tau: 10ms)` is not an instantiation — neurons exist only
+                // inside populations. It is the type with parameters rebound:
+                // every argument must name a declared parameter.
+                let mut overrides = def.overrides.clone();
+                for (name, value) in args {
+                    let Some(name) = name else {
+                        return Err(RuntimeError::new(
+                            span,
+                            format!(
+                                "`{}` takes parameters by name — write `{}`",
+                                def.name,
+                                def.params
+                                    .first()
+                                    .map(|p| format!("{}: …", p.name.name))
+                                    .unwrap_or_else(|| "…".to_string())
+                            ),
+                        ));
+                    };
+                    if !def.params.iter().any(|p| p.name.name == name) {
+                        return Err(RuntimeError::new(
+                            span,
+                            format!("`{}` has no parameter `{name}`", def.name),
+                        ));
+                    }
+                    overrides.retain(|(n, _)| *n != name);
+                    overrides.push((name, value));
+                }
+                Ok(Value::NeuronDef(Rc::new(NeuronDef {
+                    name: def.name.clone(),
+                    params: def.params.clone(),
+                    overrides,
+                    members: def.members.clone(),
+                    dynamics: def.dynamics.clone(),
+                    events: def.events.clone(),
+                    env: def.env.clone(),
+                })))
+            }
             Value::LayerInstance(instance) => self.run_layer_instance(instance.clone(), args, span),
             Value::Chain(blocks) => {
                 if args.len() != 1 || args[0].0.is_some() {
@@ -2190,6 +2345,239 @@ impl Interpreter {
         }
     }
 
+    /// `network(name: population, …)` — the simulatable whole (SPEC §12).
+    /// Every argument names a population; connections are added with
+    /// `connect` when synapses land.
+    fn network_builtin(
+        &mut self,
+        args: &[(Option<String>, Value)],
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let mut populations = Vec::new();
+        for (name, value) in args {
+            let Some(name) = name else {
+                return Err(RuntimeError::new(
+                    span,
+                    "`network` takes named populations — `network(excitatory: LIF * 800)`",
+                ));
+            };
+            let Value::Population(pop) = value else {
+                return Err(RuntimeError::new(
+                    span,
+                    format!(
+                        "`network` takes populations, found {} for `{name}` — write `LIF * n`",
+                        value.type_name()
+                    ),
+                ));
+            };
+            populations.push((name.clone(), pop.clone()));
+        }
+        if populations.is_empty() {
+            return Err(RuntimeError::new(
+                span,
+                "a network needs at least one population",
+            ));
+        }
+        Ok(Value::Network(Rc::new(RefCell::new(Network {
+            populations,
+        }))))
+    }
+
+    /// `brain.simulate(duration, step:, input:, record:)` — the fixed-step
+    /// clock of ADR 0022: input summed, dynamics, events, recording, in this
+    /// order, every step, for every neuron of every population.
+    fn simulate_network(
+        &mut self,
+        net: &Rc<RefCell<Network>>,
+        args: &[(Option<String>, Value)],
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        // Positional duration first, then the named controls.
+        let mut positional = args.iter().filter(|(n, _)| n.is_none());
+        let Some((_, duration_value)) = positional.next() else {
+            return Err(RuntimeError::new(
+                span,
+                "`simulate` takes a duration — `brain.simulate(1s, step: 0.1ms, …)`",
+            ));
+        };
+        let Some(duration) = as_float(duration_value) else {
+            return Err(RuntimeError::new(
+                span,
+                format!(
+                    "the simulation duration must be a number, found {}",
+                    duration_value.type_name()
+                ),
+            ));
+        };
+        let named = |key: &str| {
+            args.iter()
+                .find(|(n, _)| n.as_deref() == Some(key))
+                .map(|(_, v)| v.clone())
+        };
+        let step = named("step").and_then(|v| as_float(&v)).ok_or_else(|| {
+            RuntimeError::new(span, "`simulate` needs `step:` — a timestep like `0.1ms`")
+        })?;
+        if step <= 0.0 || duration <= 0.0 {
+            return Err(RuntimeError::new(
+                span,
+                "the duration and the timestep must be positive",
+            ));
+        }
+        // Injected drive per population, in whatever quantity the model expects.
+        let mut injection: Vec<(String, f64)> = Vec::new();
+        if let Some(Value::Object(entries)) = named("input") {
+            for (pop, value) in entries.borrow().iter() {
+                let Some(v) = as_float(value) else {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "the input for `{pop}` must be a number, found {}",
+                            value.type_name()
+                        ),
+                    ));
+                };
+                injection.push((pop.clone(), v));
+            }
+        }
+        // Recorders are builtin values of the language — a recorder is part
+        // of the simulation runtime, there is no library logic to reimplement.
+        let mut record_spikes = false;
+        if let Some(Value::List(entries)) = named("record") {
+            for entry in entries.borrow().iter() {
+                let is_spikes = matches!(entry, Value::Builtin(n) if *n == "spikes");
+                if is_spikes {
+                    record_spikes = true;
+                }
+            }
+        }
+
+        // Instantiation: one environment per neuron — parameters bound with
+        // the type's overrides, state members evaluated in order. This is the
+        // same construction discipline as layers, once per neuron.
+        struct NeuronState {
+            env: Env,
+            refractory_until: Rc<RefCell<f64>>,
+        }
+        let mut populations: Vec<(String, Rc<NeuronDef>, Vec<NeuronState>)> = Vec::new();
+        for (pname, pop) in &net.borrow().populations {
+            let (def, count) = {
+                let borrowed = pop.borrow();
+                (borrowed.def.clone(), borrowed.count)
+            };
+            let mut neurons = Vec::new();
+            for _ in 0..count {
+                let scope = new_env(Some(def.env.clone()));
+                let overrides: Vec<(Option<String>, Value)> = def
+                    .overrides
+                    .iter()
+                    .map(|(n, v)| (Some(n.clone()), v.clone()))
+                    .collect();
+                self.bind_params(&def.params, overrides, &scope, span)?;
+                for stmt in &def.members {
+                    let StmtKind::Assign { targets, op, value } = &stmt.kind else {
+                        return Err(RuntimeError::new(
+                            stmt.span,
+                            "neuron bodies declare state with `name = …` — other statements belong in `each step` or `when`",
+                        ));
+                    };
+                    if *op != galva_syntax::ast::AssignOp::Assign || targets.len() != 1 {
+                        return Err(RuntimeError::new(
+                            stmt.span,
+                            "neuron state members are plain declarations — `name = value`",
+                        ));
+                    }
+                    let ExprKind::Ident(member) = &targets[0].kind else {
+                        return Err(RuntimeError::new(
+                            stmt.span,
+                            "neuron state members are plain names — `name = value`",
+                        ));
+                    };
+                    let v = self.expr(value, &scope)?;
+                    declare(&scope, member, v);
+                }
+                neurons.push(NeuronState {
+                    env: scope,
+                    refractory_until: Rc::new(RefCell::new(0.0)),
+                });
+            }
+            populations.push((pname.clone(), def, neurons));
+        }
+
+        // The clock. ADR 0022's ordering per step: input, dynamics, events,
+        // recording — a spike never affects its own step.
+        let steps = (duration / step).round() as u64;
+        let spikes: Rc<RefCell<Vec<(f64, String, usize)>>> = Rc::new(RefCell::new(Vec::new()));
+        for i in 0..steps {
+            let t = i as f64 * step;
+            for (pname, def, neurons) in &populations {
+                let drive = injection
+                    .iter()
+                    .find(|(n, _)| n == pname)
+                    .map(|(_, v)| *v)
+                    .unwrap_or(0.0);
+                for (index, neuron) in neurons.iter().enumerate() {
+                    let in_refractory = t < *neuron.refractory_until.borrow();
+                    let scope = new_env(Some(neuron.env.clone()));
+                    declare(&scope, "input", Value::Float(drive));
+                    if !in_refractory {
+                        for (var, body) in &def.dynamics {
+                            declare(&scope, &var.name, Value::Float(step));
+                            self.block(body, &scope)?;
+                        }
+                    }
+                    for (cond, body) in &def.events {
+                        let verdict = self.expr(cond, &scope)?;
+                        let fires = match verdict {
+                            Value::Bool(b) => b,
+                            other => {
+                                return Err(RuntimeError::new(
+                                    span,
+                                    format!(
+                                        "a `when` condition must be true or false, found {}",
+                                        other.type_name()
+                                    ),
+                                ));
+                            }
+                        };
+                        if fires {
+                            self.sim = Some(SimContext {
+                                time: t,
+                                population: pname.clone(),
+                                index,
+                                spikes: spikes.clone(),
+                                refractory_until: neuron.refractory_until.clone(),
+                            });
+                            let outcome = self.block(body, &scope);
+                            self.sim = None;
+                            outcome?;
+                        }
+                    }
+                }
+            }
+        }
+
+        // The recordings, in plain Galva values.
+        let mut rec: Vec<(String, Value)> = Vec::new();
+        if record_spikes {
+            let entries: Vec<Value> = spikes
+                .borrow()
+                .iter()
+                .map(|(time, pop, index)| {
+                    Value::Object(Rc::new(RefCell::new(vec![
+                        ("time".to_string(), Value::Float(*time)),
+                        ("population".to_string(), Value::Text(Rc::new(pop.clone()))),
+                        ("index".to_string(), Value::Int(*index as i64)),
+                    ])))
+                })
+                .collect();
+            rec.push((
+                "spikes".to_string(),
+                Value::List(Rc::new(RefCell::new(entries))),
+            ));
+        }
+        Ok(Value::Object(Rc::new(RefCell::new(rec))))
+    }
+
     // ---- builtins ----
 
     fn builtin(
@@ -2200,6 +2588,47 @@ impl Interpreter {
     ) -> Result<Value, RuntimeError> {
         if name == "train" {
             return self.train_builtin(&args, span);
+        }
+        if name == "network" {
+            return self.network_builtin(&args, span);
+        }
+        if name == "spike" {
+            return match &self.sim {
+                Some(sim) => {
+                    sim.spikes
+                        .borrow_mut()
+                        .push((sim.time, sim.population.clone(), sim.index));
+                    Ok(Value::None)
+                }
+                None => Err(RuntimeError::new(
+                    span,
+                    "`spike()` belongs inside a `when` block of a neuron, while a simulation runs — there is no simulation here",
+                )),
+            };
+        }
+        if name == "pause" {
+            let Some((_, duration)) = args.first() else {
+                return Err(RuntimeError::new(
+                    span,
+                    "`pause` takes a duration — `pause(2ms)`",
+                ));
+            };
+            let Some(seconds) = as_float(duration) else {
+                return Err(RuntimeError::new(
+                    span,
+                    format!("`pause` takes a duration, found {}", duration.type_name()),
+                ));
+            };
+            return match &self.sim {
+                Some(sim) => {
+                    *sim.refractory_until.borrow_mut() = sim.time + seconds;
+                    Ok(Value::None)
+                }
+                None => Err(RuntimeError::new(
+                    span,
+                    "`pause()` belongs inside a `when` block of a neuron, while a simulation runs — there is no simulation here",
+                )),
+            };
         }
         if let Some(result) = self.data_builtin(name, &args, span)? {
             return Ok(result);
@@ -2453,6 +2882,18 @@ impl Interpreter {
         env: &Env,
         span: Span,
     ) -> Result<Option<Value>, RuntimeError> {
+        if let Value::Network(net) = target
+            && name == "simulate"
+        {
+            let mut evaluated = Vec::new();
+            for arg in args {
+                let value = self.expr(&arg.value, env)?;
+                evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
+            }
+            return self
+                .simulate_network(&net.clone(), &evaluated, span)
+                .map(Some);
+        }
         if let Value::Tensor(tensor) = target {
             if let Some(result) = self.tensor_syntax_method(tensor, name, args, env, span)? {
                 return Ok(Some(result));

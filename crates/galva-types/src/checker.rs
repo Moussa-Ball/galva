@@ -69,6 +69,12 @@ const BUILTINS: &[&str] = &[
     "avgPool2d",
     "readText",
     "textLines",
+    // brain-inspired computation (SPEC §12)
+    "network",
+    "connect",
+    "spike",
+    "pause",
+    "spikes",
 ];
 
 /// The checking engine: a scope stack plus accumulated diagnostics.
