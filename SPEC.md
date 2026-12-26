@@ -603,10 +603,22 @@ export layer Block(…) { … }  // visible to importers
 Everything is private to its file unless marked `export`.
 
 Resolution: `use "./file.gva"` resolves relative to the importing file. `use galva.nn`
-resolves to `std/nn.gva` (or `std/nn/mod.gva`), walking up directories from the
-importing file. A module is evaluated once, in its own global scope — builtins are
-visible, the importer's names are not — and only its `export`ed declarations become
-visible to the importer. Circular imports are an error in plain words.
+resolves to `std/nn.gva` (or `std/nn/mod.gva`) inside the standard library directory,
+which is located once per program, in this order (ADR 0019):
+
+1. `GALVA_STD`, when it names a real directory — explicit intent wins.
+2. Walking up directories from the importing file — a project's own `std/` always
+   wins over the installation's, so a checkout can develop the library against its
+   own programs.
+3. `<executable>/../share/galva/std` — the installed layout.
+4. Walking up from the executable's own directory — development builds and
+   side-by-side layouts where the library sits next to the binary.
+
+One program has one standard library: the first directory the search finds, never a
+mix of modules from several places. A module is evaluated once, in its own global
+scope — builtins are visible, the importer's names are not — and only its `export`ed
+declarations become visible to the importer. Circular imports are an error in plain
+words.
 
 Module paths begin with the standard library's name: the first component must be
 `galva` itself — `use delta.nn` is an error in plain words, never a silent alias for

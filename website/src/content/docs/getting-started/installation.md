@@ -35,6 +35,20 @@ cargo run -- fmt examples/fizzbuzz.gva
 cargo run --release -- run --device cuda examples/train-xor.gva
 ```
 
+## Where `use galva` finds the standard library
+
+A program written anywhere — your home directory, a scratch folder — resolves
+`use galva` and `use galva.nn` without any setup, because the search does not
+depend on where the program lives. One standard library per program, found in
+this order:
+
+1. `GALVA_STD`, when the variable names a real directory — explicit intent wins.
+2. Walking up from the program's own directory — a project's own `std/` always
+   wins, which is how the repository develops the library against its examples.
+3. `share/galva/std` next to the executable — the installed layout.
+4. Walking up from the executable's own directory — so the binary built in
+   `target/` finds the checkout's `std/` from anywhere.
+
 ## Devices: automatic, measured — explicit when it matters
 
 `auto` is the default and the policy is measured, not guessed: the GPU when one

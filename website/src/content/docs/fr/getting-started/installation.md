@@ -35,6 +35,22 @@ cargo run -- fmt examples/fizzbuzz.gva
 cargo run --release -- run --device cuda examples/train-xor.gva
 ```
 
+## Où `use galva` trouve la bibliothèque standard
+
+Un programme écrit n’importe où — votre dossier personnel, un répertoire
+temporaire — résout `use galva` et `use galva.nn` sans aucune configuration,
+parce que la recherche ne dépend pas de l’endroit où vit le programme. Une
+seule bibliothèque standard par programme, trouvée dans cet ordre :
+
+1. `GALVA_STD`, quand la variable nomme un répertoire réel — l’intention
+   explicite l’emporte.
+2. En remontant depuis le répertoire du programme — le `std/` d’un projet
+   l’emporte toujours, c’est ainsi que le dépôt développe la bibliothèque
+   contre ses exemples.
+3. `share/galva/std` à côté de l’exécutable — la disposition installée.
+4. En remontant depuis le répertoire de l’exécutable — le binaire construit
+   dans `target/` trouve ainsi le `std/` du clone depuis n’importe où.
+
 ## Devices : automatique, mesuré — explicite quand ça compte
 
 `auto` est le défaut et la politique est mesurée, pas devinée : le GPU quand

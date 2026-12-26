@@ -348,22 +348,14 @@ impl Interpreter {
     /// Load a module: resolve the path, evaluate the file once in its own
     /// scope, and bring the names it marks `export` into the importer.
     /// Everything else stays private to the file (SPEC §15).
-    /// The std directory, walking up from the importing file — the same
-    /// walk module resolution does, one level up.
+    /// The standard library directory — the shared search of SPEC §15,
+    /// one implementation for the checker and both engines.
     fn std_dir(&self) -> Option<std::path::PathBuf> {
-        let mut dir = self
+        let base = self
             .base_dir
             .clone()
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        loop {
-            let candidate = dir.join("std");
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-            if !dir.pop() {
-                return None;
-            }
-        }
+        galva_syntax::resolve::find_std_dir(&base)
     }
 
     fn use_module(
@@ -391,7 +383,7 @@ impl Interpreter {
             let Some(std) = self.std_dir() else {
                 return Err(RuntimeError::new(
                     span,
-                    "there is no standard library here — looked for a std/ directory walking up from the importing file",
+                    "there is no standard library here — the search of SPEC §15 found no std/ directory",
                 ));
             };
             let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&std)
@@ -439,32 +431,17 @@ impl Interpreter {
                     .map(|p| p.name.clone())
                     .collect::<Vec<_>>()
                     .join("/");
-                let mut found = None;
-                let mut dir = self
+                let base = self
                     .base_dir
                     .clone()
                     .unwrap_or_else(|| std::path::PathBuf::from("."));
-                loop {
-                    for candidate in [
-                        dir.join("std").join(format!("{tail}.gva")),
-                        dir.join("std").join(&tail).join("mod.gva"),
-                    ] {
-                        if candidate.is_file() {
-                            found = Some(candidate);
-                            break;
-                        }
-                    }
-                    if found.is_some() || !dir.pop() {
-                        break;
-                    }
-                }
-                match found {
+                match galva_syntax::resolve::resolve_std_module(&base, &tail) {
                     Some(f) => f,
                     None => {
                         return Err(RuntimeError::new(
                             span,
                             format!(
-                                "there is no module `{tail}` — looked for std/{tail}.gva walking up from the importing file"
+                                "there is no module `{tail}` — looked for std/{tail}.gva in the standard library (SPEC §15)"
                             ),
                         ));
                     }

@@ -99,7 +99,8 @@ galva/
 │   │                      # loading, context, memory, module management, kernel inventory
 │   ├── galva-codegen-cuda/# planned (M11 fusion work): IR-driven PTX generation
 │   ├── galva-debug/       # planned (M7): watch, nan trace, replay, explain
-│   └── galva-lsp/         # planned (M8): language server
+│   └── galva-lsp/         # planned: language server — first brick of Galva Studio
+│                          # construction, resequenced there by ADR 0020
 ├── std/                   # the standard library, written in Galva (.gva)
 ├── examples/              # runnable examples, each one covered by the test suite
 ├── examples-planned/      # planned-syntax examples: they parse, fail `galva run`,
@@ -108,8 +109,9 @@ galva/
 ├── benches/               # reproducible benchmarks
 ├── fuzz/                  # planned: cargo-fuzz targets — parser fuzzing exists today as the
 │   │                      # procedural never-panic fuzzer in crates/galva-syntax/tests/fuzz.rs
-├── editors/vscode/        # syntax highlighting + LSP client
 ├── docs/adr/              # Architecture Decision Records: NNNN-short-title.md
+├── editors/vscode/        # the shared TextMate grammar (the website's highlighting
+│                          # reads it) — no VS Code extension: removed by ADR 0020
 └── website/               # Astro site: landing, docs (EN + FR), blog, playground later
 ```
 

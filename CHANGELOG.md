@@ -5,6 +5,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+### Fixed
+
+- **The standard library resolves everywhere.** A program written outside the
+  Galva source tree — a user's first model in their home directory — was told
+  `E0115: there is no standard library here`: the search only walked up from
+  the program, so `use galva` only worked inside the repository clone. The
+  resolution of SPEC §15 is now explicit (ADR 0019): `GALVA_STD` first, then
+  the project's own `std/` walking up, then `share/galva/std` beside the
+  executable, then walking up from the executable itself — the binary built in
+  `target/` finds the checkout's library from anywhere. One program has one
+  standard library, found once, never a mix of modules from several places;
+  the search lives in one shared implementation the checker, the interpreter
+  and the LLVM backend all use, instead of three copies that could diverge.
+
+### Changed — M8 resequenced for Galva Studio (ADR 0020)
+
+- The VS Code extension is removed from the roadmap: Galva Studio, the
+  dedicated IDE, is the editor future. The language server and the
+  machine-readable debugger output are resequenced — they become the first
+  bricks of Studio construction rather than a milestone with no user, and M9
+  (brain-inspired computation) starts first. ADR 0018's terminal-only decision
+  is amended: the terminal stays the debugger's first and complete surface,
+  with the IDE as a client on top.
+
 ### Added — M7, the learning debugger (ADR 0018)
 
 - `print` streams as it happens. A program that errors no longer swallows

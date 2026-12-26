@@ -1884,22 +1884,14 @@ impl Checker {
         }
     }
 
-    /// The std directory, walking up from the importing file — the same
-    /// walk the engines do.
+    /// The standard library directory — the shared search of SPEC §15:
+    /// project first, then the executable's own installation.
     fn std_dir(&self) -> Option<std::path::PathBuf> {
-        let mut dir = self
+        let base = self
             .base_dir
             .clone()
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        loop {
-            let candidate = dir.join("std");
-            if candidate.is_dir() {
-                return Some(candidate);
-            }
-            if !dir.pop() {
-                return None;
-            }
-        }
+        galva_syntax::resolve::find_std_dir(&base)
     }
 
     fn check_use(&mut self, path: &UsePath, span: Span) {
@@ -1918,8 +1910,8 @@ impl Checker {
                     Diagnostic::error("there is no standard library here")
                         .with_code("E0115")
                         .with_label(Label::primary(span, "prelude not found"))
-                        .why("`use galva` needs a std/ directory — the search walked up from the importing file")
-                        .fix("run galva from a project that has the standard library, or install it"),
+                        .why("`use galva` needs the standard library — the search of SPEC §15 found no std/ directory: not beside the program, not beside the executable")
+                        .fix("install the standard library next to the galva executable, or point GALVA_STD at it"),
                 );
                 return;
             };
@@ -1960,26 +1952,11 @@ impl Checker {
                     .map(|p| p.name.clone())
                     .collect::<Vec<_>>()
                     .join("/");
-                let mut found = None;
-                let mut dir = self
+                let base = self
                     .base_dir
                     .clone()
                     .unwrap_or_else(|| std::path::PathBuf::from("."));
-                loop {
-                    for candidate in [
-                        dir.join("std").join(format!("{tail}.gva")),
-                        dir.join("std").join(&tail).join("mod.gva"),
-                    ] {
-                        if candidate.is_file() {
-                            found = Some(candidate);
-                            break;
-                        }
-                    }
-                    if found.is_some() || !dir.pop() {
-                        break;
-                    }
-                }
-                match found {
+                match galva_syntax::resolve::resolve_std_module(&base, &tail) {
                     Some(f) => f,
                     None => {
                         self.module_not_found(span, &tail, false);
@@ -2000,7 +1977,7 @@ impl Checker {
         } else {
             (
                 format!("there is no module `{name}`"),
-                "check the spelling — the search looked for std/ modules walking up from the importing file".to_string(),
+                "check the spelling — the search looked inside the standard library directory (SPEC §15)".to_string(),
             )
         };
         self.error(
