@@ -3,7 +3,7 @@ title: Neurones à impulsions
 description: déclarations neuron, populations, réseaux et simulation à pas fixe — le calcul inspiré du cerveau avec de vraies unités.
 ---
 
-**En cours** — le milestone M9 est construit publiquement. Ce qui tourne aujourd’hui, dans l’interpréteur : les déclarations `neuron` avec de vraies unités, les populations, `network`, `connect` et les synapses, et `simulate` avec injection d’entrée et enregistrement des impulsions. Ce qui n’existe pas encore : STDP, l’entraînement par gradients de substitution, les populations positionnées et la connectivité dépendant de la distance, le backend compilé — l’interpréteur est l’oracle de correction contre lequel tout le reste sera mesuré.
+**En cours** — le milestone M9 est construit publiquement. Ce qui tourne aujourd’hui, dans l’interpréteur : les déclarations `neuron` avec de vraies unités, les populations, `network`, `connect` et les synapses, le positionnement géométrique avec connectivité dépendant de la distance, et `simulate` avec injection d’entrée et enregistrement des impulsions. Ce qui n’existe pas encore : STDP, l’entraînement par gradients de substitution, le backend compilé — l’interpréteur est l’oracle de correction contre lequel tout le reste sera mesuré.
 
 ## Un neurone est une petite machine dans le temps
 
@@ -49,6 +49,54 @@ brain.connect(driver, target, weight: 4V, delay: 1ms)
 ```
 
 Chaque paire de neurones est considérée ; `chance:` (`100%` par défaut) est la probabilité qu’une synapse existe, tirée d’un générateur déterministe seedé — même seed, même réseau, à chaque exécution. `weight:` est ce qu’une impulsion qui arrive contribue à l’`input` de la cible pour le pas de son arrivée — sémantique d’impulsion. Le filtrage synaptique, la conductance qui décroît avec le temps dans la vraie biologie, c’est *votre* modèle : écrivez-le dans la dynamique comme un membre d’état, parce que la dynamique est du Galva ordinaire et que le langage ne choisit pas votre neurobiologie à votre place. `delay:` est le temps de conduction — une impulsion n’affecte jamais son propre pas, puis arrive après le délai, arrondi en pas entiers. Connecter une population que le réseau ne détient pas est une erreur en clair.
+
+## Géométrie — des neurones dans l’espace
+
+Les neurones peuvent être positionnés, et les positions sont des distances dans les unités de la biologie. Le positionnement fait partie de l’expression de population — `at` prend un placement :
+
+<!-- galva: fragment -->
+```galva
+brain = network(
+  driver: LIF * 1 at grid(1, 1, spacing: 100um),
+  targets: LIF * 2 at grid(1, 2, spacing: 100um),
+)
+```
+
+`grid(rows, cols, spacing:)` dispose la population ligne par ligne sur une grille rectangulaire. Une grille trop petite pour sa population est une erreur qui le dit. `at` produit une copie positionnée — la valeur de population dont elle est issue reste ce qu’elle était.
+
+Dans `connect`, les expressions de `chance:`, `weight:` et `delay:` peuvent utiliser `dist` — la distance entre le neurone source et le neurone cible de chaque paire candidate, évaluée paire par paire. C’est là que la géométrie devient topologie :
+
+```galva
+neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+
+brain = network(
+  driver: LIF * 1 at grid(1, 1, spacing: 100um),
+  targets: LIF * 2 at grid(1, 2, spacing: 100um),
+)
+brain.connect(driver, targets, weight: 4000mV * exp(-dist / 50um), seed: 1)
+rec = brain.simulate(60ms, step: 0.1ms, input: {driver: 20mV}, record: [spikes])
+for s in rec.spikes {
+  if s.population == "targets" {
+    print(s.index)
+  }
+}
+```
+
+Le driver est à la même position que la cible 0 et à 100 µm de la cible 1, où `exp(-dist/50um)` vaut `exp(-2)` — environ 13 % du poids de la synapse proche. Exécutez : seul l’index `0` tire, jamais l’autre. Les neurones proches se connectent densément, les lointains faiblement ; `delay: dist / (1m / 2s)` fait suivre au temps de conduction la longueur de l’axone. La topologie d’une colonne corticale en trois lignes — et `dist` n’existe que dans ces expressions : partout ailleurs c’est un nom inconnu.
+
+Deux choses honnêtes à savoir. Utiliser `dist` quand l’une des populations n’est pas positionnée est une erreur d’exécution qui nomme le `at` manquant — les positions sont des valeurs d’exécution, aucune vérification statique ne peut les connaître. Et un délai plus petit qu’un pas est indiscernable de zéro — les deux arrivent au premier pas après l’impulsion, donc choisissez `step:` assez petit pour que les délais qui comptent dans votre modèle couvrent plusieurs pas.
 
 ## La simulation est une horloge à pas fixe
 

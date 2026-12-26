@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M9.3: geometry — neurons positioned in space, connectivity by distance
+
+- **Populations can be positioned.** `LIF * 800 at grid(20, 40, spacing:
+  100um)` lays the population row-major on a rectangular grid whose positions
+  are distances in biology's units. `at` produces a positioned copy — the
+  population value it was built from stays what it was — and a grid too small
+  for its population is an error that says so.
+- **`dist` inside `connect`.** The expressions for `chance:`, `weight:` and
+  `delay:` are evaluated per candidate pair with `dist` — the distance
+  between the two neurons — in scope: `weight: 4000mV * exp(-dist / 50um)`
+  connects nearby neurons densely and distant ones sparsely, `delay: dist /
+  (1m / 2s)` makes conduction time follow the axon length. The test suite
+  verifies the physics behaviorally: with distance-attenuated weights only
+  the near target ever fires, and with distance-proportional delays the far
+  target fires exactly one step later. `dist` exists only inside those
+  expressions — anywhere else the checker rejects it as an unknown name, and
+  using it with an unpositioned population is a runtime error naming the
+  missing `at`, positions being runtime values no static check can know.
+- **Scalar math in the interpreter.** `exp`, `log`, `sqrt`, `sin`, `cos`,
+  `tanh` and `sigmoid` now evaluate on plain numbers — the geometry
+  expressions of SPEC §12.2 are scalars, and the spec's own examples must
+  run.
+
 ### Added — M9.4: connect — synapses carry the spikes
 
 - **`connect` wires networks.** `brain.connect(excitatory, inhibitory,

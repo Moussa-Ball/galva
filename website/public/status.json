@@ -2,12 +2,12 @@
  "project": "galva",
  "version": "0.0.0",
  "phase": "early-development",
- "updated": "2026-12-25",
+ "updated": "2026-12-26",
  "milestones": {
   "M0": {
    "title": "Foundations",
    "state": "done",
-   "note": "Workspace, EN/FR website, diagnostics style — Lighthouse 97–100 measured on the production build in both languages; verification is local and total (CI retired unused, account-locked — the workspace tests are the gate)"
+   "note": "Workspace, EN/FR website, diagnostics style \u2014 Lighthouse 97\u2013100 measured on the production build in both languages; verification is local and total (CI retired unused, account-locked \u2014 the workspace tests are the gate)"
   },
   "M1": {
    "title": "Syntax",
@@ -17,7 +17,7 @@
   "M2": {
    "title": "Checking",
    "state": "done",
-   "note": "galva check verifies names, types, shapes, none safety, units and annotations before running — zero false positives. The wrong-program catalogue pins every diagnostic code end to end, each documented EN/FR, enforced by a test."
+   "note": "galva check verifies names, types, shapes, none safety, units and annotations before running \u2014 zero false positives. The wrong-program catalogue pins every diagnostic code end to end, each documented EN/FR, enforced by a test."
   },
   "M3": {
    "title": "Reference interpreter",
@@ -27,22 +27,22 @@
   "M4": {
    "title": "Standard library",
    "state": "done",
-   "note": "The full scope exists, tested and documented: Linear/Embedding layers, norms, attention, RoPE, convolutions, optimizers, losses, data sources for text and images, the trainable BPE tokenizer, and the train construct itself — XOR learned through nested library layers, a convolution trained end to end, a GPT training on real corpus. Runs in both engines."
+   "note": "The full scope exists, tested and documented: Linear/Embedding layers, norms, attention, RoPE, convolutions, optimizers, losses, data sources for text and images, the trainable BPE tokenizer, and the train construct itself \u2014 XOR learned through nested library layers, a convolution trained end to end, a GPT training on real corpus. Runs in both engines."
   },
   "M5": {
    "title": "Native CPU compiler",
    "state": "done",
-   "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter. The compiled subset covers layers end-to-end, closures capturing by reference across every boundary, objects nested and as layer members, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), the train construct itself, concat, rope, the int/float conversions — images/batched/shuffled, 105/105 parity tests byte-exact, deep native errors carry source locations, and the full pipeline (parse, check, compile) is fuzz-hardened against panics. The fusion campaign is done, measured to completion (ADR 0016): 2.1× kernel fusion on both sides, row-parallel contraction above the measured wash point, backward graph overhead measured at zero — the compiler-level tensor IR is sequenced to M11."
+   "note": "tiny-gpt and learn-mnist compile and train natively, byte-identical to the interpreter. The compiled subset covers layers end-to-end, closures capturing by reference across every boundary, objects nested and as layer members, member closure dispatch, indexed list assignment, convolutions differentiable natively, the trainable tokenizer and text(), the train construct itself, concat, rope, the int/float conversions \u2014 images/batched/shuffled, 105/105 parity tests byte-exact, deep native errors carry source locations, and the full pipeline (parse, check, compile) is fuzz-hardened against panics. The fusion campaign is done, measured to completion (ADR 0016): 2.1\u00d7 kernel fusion on both sides, row-parallel contraction above the measured wash point, backward graph overhead measured at zero \u2014 the compiler-level tensor IR is sequenced to M11."
   },
   "M6": {
    "title": "CUDA backend",
    "state": "done",
-   "note": "tiny-gpt trains end-to-end on the GTX 1650 — per-op parity proven within documented tolerances, within-device determinism byte-exact across days and engines. CUDA beats the CPU oracle 2x on the standing benchmark (benches/device-times.sh) and 3x at dim-128 scale, widening with the model (benches/scaling.sh). The fused Adam primitive — byte-identical to the composition it replaces, proven in the test suite — cut device wall time a further 21% (benches/adam-fusion.sh). `auto` is the measured device policy: the GPU when one works, and the device-policy matrix is pinned byte-exact in the test suite. A device requested by name is honored or fails with the reason, and running out of GPU memory is an error, never a crash. Convolutions still compute on the CPU in a GPU run (CUDA kernels: M10). CUDA Graphs and IR-driven fusion are sequenced to M11."
+   "note": "tiny-gpt trains end-to-end on the GTX 1650 \u2014 per-op parity proven within documented tolerances, within-device determinism byte-exact across days and engines. CUDA beats the CPU oracle 2x on the standing benchmark (benches/device-times.sh) and 3x at dim-128 scale, widening with the model (benches/scaling.sh). The fused Adam primitive \u2014 byte-identical to the composition it replaces, proven in the test suite \u2014 cut device wall time a further 21% (benches/adam-fusion.sh). `auto` is the measured device policy: the GPU when one works, and the device-policy matrix is pinned byte-exact in the test suite. A device requested by name is honored or fails with the reason, and running out of GPU memory is an error, never a crash. Convolutions still compute on the CPU in a GPU run (CUDA kernels: M10). CUDA Graphs and IR-driven fusion are sequenced to M11."
   },
   "M7": {
    "title": "Learning debugger",
    "state": "done",
-   "note": "The exit criterion passes: injected faults — NaN, exploding gradients, dead units, router collapse — are each detected and reported with the layer, step and source line. watch is on by default in the interpreter: first non-finite localized in forward and backward, CPU and GPU (scan fused into the kernels, one synchronization per step — CUDA overhead cut from +163% to +9.5%, CPU +22% — measured, benches/watch-cost.sh, remaining consolidation published in ADR 0018); exploding-gradient, dead-relu and router-collapse sentinels with parameter names and disclosed thresholds, healthy training silent; `galva explain` prints the model anatomy; `galva debug` replays deterministically and dumps the inputs' autopsy at the fault. `print` streams live. Terminal instrument, no web views — Moussa's call."
+   "note": "The exit criterion passes: injected faults \u2014 NaN, exploding gradients, dead units, router collapse \u2014 are each detected and reported with the layer, step and source line. watch is on by default in the interpreter: first non-finite localized in forward and backward, CPU and GPU (scan fused into the kernels, one synchronization per step \u2014 CUDA overhead cut from +163% to +9.5%, CPU +22% \u2014 measured, benches/watch-cost.sh, remaining consolidation published in ADR 0018); exploding-gradient, dead-relu and router-collapse sentinels with parameter names and disclosed thresholds, healthy training silent; `galva explain` prints the model anatomy; `galva debug` replays deterministically and dumps the inputs' autopsy at the fault. `print` streams live. Terminal instrument, no web views \u2014 Moussa's call."
   },
   "M8": {
    "title": "Editor tooling",
@@ -50,7 +50,8 @@
   },
   "M9": {
    "title": "Brain-inspired computation",
-   "state": "planned"
+   "state": "in-progress",
+   "note": "In the interpreter, verified against analytic physics: neuron declarations with real units, populations, networks, connect with deterministic seeded connectivity, geometric positioning (at grid) with dist-dependent chance/weight/delay, and simulate with input injection and spike recording. STDP, surrogate-gradient training and the compiled backend remain."
   },
   "M10": {
    "title": "Modalities and deployment",

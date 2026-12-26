@@ -108,6 +108,9 @@ pub struct NeuronDef {
 pub struct Population {
     pub def: Rc<NeuronDef>,
     pub count: usize,
+    /// Positions in meters, one per neuron, when the population is placed
+    /// with `at` (SPEC §12.2). `connect`'s `dist` reads these.
+    pub positions: Option<Vec<(f64, f64)>>,
 }
 
 /// A network: named populations plus the synapses `connect` wires between
@@ -723,6 +726,7 @@ impl Interpreter {
             "spike",
             "pause",
             "spikes",
+            "grid",
             "str",
             "int",
             "float",
@@ -1421,6 +1425,93 @@ impl Interpreter {
                 body: ClosureBody::Expr((**body).clone()),
                 env: env.clone(),
             }))),
+            ExprKind::At { object, spec } => {
+                let target = self.expr(object, env)?;
+                let Value::Population(pop) = target else {
+                    return Err(RuntimeError::new(
+                        expr.span,
+                        format!(
+                            "`at` positions a population, found {} — write `LIF * n at grid(…)`",
+                            target.type_name()
+                        ),
+                    ));
+                };
+                let layout = self.expr(spec, env)?;
+                let (rows, cols, spacing) = match &layout {
+                    Value::Object(entries) => {
+                        let borrowed = entries.borrow();
+                        let get = |key: &str| {
+                            borrowed
+                                .iter()
+                                .find(|(k, _)| k == key)
+                                .map(|(_, v)| v.clone())
+                        };
+                        let is_grid =
+                            matches!(get("kind"), Some(Value::Text(t)) if t.as_str() == "grid");
+                        if !is_grid {
+                            return Err(RuntimeError::new(
+                                spec.span,
+                                "`at` takes a layout — `grid(rows, cols, spacing:)`",
+                            ));
+                        }
+                        let rows = match get("rows") {
+                            Some(Value::Int(n)) => n as usize,
+                            _ => {
+                                return Err(RuntimeError::new(
+                                    spec.span,
+                                    "the grid layout is missing its rows",
+                                ));
+                            }
+                        };
+                        let cols = match get("cols") {
+                            Some(Value::Int(n)) => n as usize,
+                            _ => {
+                                return Err(RuntimeError::new(
+                                    spec.span,
+                                    "the grid layout is missing its columns",
+                                ));
+                            }
+                        };
+                        let spacing = match get("spacing") {
+                            Some(Value::Float(s)) => s,
+                            _ => {
+                                return Err(RuntimeError::new(
+                                    spec.span,
+                                    "the grid layout is missing its spacing",
+                                ));
+                            }
+                        };
+                        (rows, cols, spacing)
+                    }
+                    _ => {
+                        return Err(RuntimeError::new(
+                            spec.span,
+                            "`at` takes a layout — `grid(rows, cols, spacing:)`",
+                        ));
+                    }
+                };
+                let count = pop.borrow().count;
+                if rows * cols < count {
+                    return Err(RuntimeError::new(
+                        spec.span,
+                        format!(
+                            "a {rows}×{cols} grid holds {} positions, but the population has {count} neurons",
+                            rows * cols
+                        ),
+                    ));
+                }
+                // Row-major layout: neuron i sits at row i/cols, column i%cols.
+                let positions: Vec<(f64, f64)> = (0..count)
+                    .map(|i| ((i / cols) as f64 * spacing, (i % cols) as f64 * spacing))
+                    .collect();
+                // `at` produces a fresh population — positioning a value must
+                // never reposition another use of the same one.
+                Ok(Value::Population(Rc::new(RefCell::new(Population {
+                    def: pop.borrow().def.clone(),
+                    count,
+                    positions: Some(positions),
+                }))))
+            }
             ExprKind::Repeat { count, var, body } => {
                 // In member position `repeat` is the chain constructor: each
                 // iteration evaluates its lines — bare expressions producing
@@ -1641,6 +1732,7 @@ impl Interpreter {
                     return Ok(Value::Population(Rc::new(RefCell::new(Population {
                         def: def.clone(),
                         count: *n as usize,
+                        positions: None,
                     }))));
                 }
                 self.numeric(l, r, span, Mul, |a, b| a * b, |a, b| a * b)
@@ -2435,13 +2527,17 @@ impl Interpreter {
     /// `brain.connect(source, target, chance:, weight:, delay:, seed:)` —
     /// wires synapses between two populations the network holds (SPEC §12).
     /// The draw is seeded and deterministic: same seed, same network.
+    /// `chance`, `weight` and `delay` are evaluated per candidate pair with
+    /// `dist` — the distance between the two neurons — in scope, so nearby
+    /// neurons can connect densely and distant ones sparsely.
     fn connect_network(
         &mut self,
         net: &Rc<RefCell<Network>>,
-        args: &[(Option<String>, Value)],
+        args: &[Arg],
+        env: &Env,
         span: Span,
     ) -> Result<Value, RuntimeError> {
-        let mut positional = args.iter().filter(|(n, _)| n.is_none());
+        let mut positional = args.iter().filter(|a| a.name.is_none());
         let population_index = |value: &Value, which: &str| -> Result<usize, RuntimeError> {
             let Value::Population(pop) = value else {
                 return Err(RuntimeError::new(
@@ -2463,45 +2559,97 @@ impl Interpreter {
                     )
                 })
         };
-        let Some((_, src_value)) = positional.next() else {
+        let Some(src_arg) = positional.next() else {
             return Err(RuntimeError::new(
                 span,
                 "connect takes a source and a target population",
             ));
         };
-        let Some((_, tgt_value)) = positional.next() else {
+        let Some(tgt_arg) = positional.next() else {
             return Err(RuntimeError::new(
                 span,
                 "connect takes a source and a target population",
             ));
         };
-        let source = population_index(src_value, "source")?;
-        let target = population_index(tgt_value, "target")?;
+        let source = population_index(&self.expr(&src_arg.value, env)?, "source")?;
+        let target = population_index(&self.expr(&tgt_arg.value, env)?, "target")?;
         let named = |key: &str| {
             args.iter()
-                .find(|(n, _)| n.as_deref() == Some(key))
-                .map(|(_, v)| v.clone())
+                .find(|a| a.name.as_ref().is_some_and(|n| n.name == key))
         };
-        let weight = named("weight").and_then(|v| as_float(&v)).ok_or_else(|| {
-            RuntimeError::new(span, "connect needs `weight:` — what a spike contributes")
-        })?;
-        let chance = named("chance").and_then(|v| as_float(&v)).unwrap_or(1.0);
-        let delay = named("delay").and_then(|v| as_float(&v)).unwrap_or(0.0);
-        if let Some(learning) = named("learning") {
-            let _ = learning;
+        if named("learning").is_some() {
             return Err(RuntimeError::new(
                 span,
                 "`learning:` arrives with STDP — the next slice of M9, in progress",
             ));
         }
-        let seed = named("seed").and_then(|v| as_float(&v)).unwrap_or(1.0) as u64;
-        let (src_count, tgt_count) = {
+        let weight_expr = named("weight").ok_or_else(|| {
+            RuntimeError::new(span, "connect needs `weight:` — what a spike contributes")
+        })?;
+        let chance_expr = named("chance");
+        let delay_expr = named("delay");
+        let seed = match named("seed") {
+            Some(arg) => {
+                let v = self.expr(&arg.value, env)?;
+                as_float(&v).unwrap_or(1.0) as u64
+            }
+            None => 1,
+        };
+        // Does any expression mention `dist`? If none does, positions are
+        // irrelevant and every expression evaluates once — the flat fast path.
+        let uses_dist = |expr: &Expr| {
+            fn scan(expr: &Expr) -> bool {
+                match &expr.kind {
+                    ExprKind::Ident(name) => name == "dist",
+                    ExprKind::Binary { left, right, .. } => scan(left) || scan(right),
+                    ExprKind::Unary { operand, .. } => scan(operand),
+                    ExprKind::Call { callee, args, .. } => {
+                        scan(callee) || args.iter().any(|a| scan(&a.value))
+                    }
+                    ExprKind::Member { object, .. } => scan(object),
+                    ExprKind::Index { object, indices } => scan(object) || indices.iter().any(scan),
+                    ExprKind::At { object, spec } => scan(object) || scan(spec),
+                    _ => false,
+                }
+            }
+            scan(expr)
+        };
+        let any_dist = uses_dist(&weight_expr.value)
+            || chance_expr.is_some_and(|a| uses_dist(&a.value))
+            || delay_expr.is_some_and(|a| uses_dist(&a.value));
+        let (src_count, tgt_count, src_positions, tgt_positions) = {
             let borrowed = net.borrow();
             (
                 borrowed.populations[source].1.borrow().count,
                 borrowed.populations[target].1.borrow().count,
+                borrowed.populations[source].1.borrow().positions.clone(),
+                borrowed.populations[target].1.borrow().positions.clone(),
             )
         };
+        if any_dist && (src_positions.is_none() || tgt_positions.is_none()) {
+            return Err(RuntimeError::new(
+                span,
+                "`dist` needs both populations positioned — write `LIF * n at grid(…)` when you build the network",
+            ));
+        }
+        // One evaluation scope, reused per pair: expressions cannot mutate it,
+        // so only `dist` is rewritten between evaluations.
+        let eval_scope = new_env(Some(env.clone()));
+        declare(&eval_scope, "dist", Value::Float(0.0));
+        let evaluate =
+            |expr: &Expr, dist: f64, interpreter: &mut Self| -> Result<f64, RuntimeError> {
+                assign(&eval_scope, "dist", Value::Float(dist));
+                let v = interpreter.expr(expr, &eval_scope)?;
+                as_float(&v).ok_or_else(|| {
+                    RuntimeError::new(
+                        expr.span,
+                        format!(
+                            "connect's expressions must evaluate to numbers, found {}",
+                            v.type_name()
+                        ),
+                    )
+                })
+            };
         let mixed_seed = seed
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(net.borrow().connect_count);
@@ -2509,7 +2657,24 @@ impl Interpreter {
         let mut synapses = Vec::new();
         for src_neuron in 0..src_count {
             for tgt_neuron in 0..tgt_count {
+                let dist = match (&src_positions, &tgt_positions) {
+                    (Some(sp), Some(tp)) => {
+                        let (x1, y1) = sp[src_neuron];
+                        let (x2, y2) = tp[tgt_neuron];
+                        ((x1 - x2).powi(2) + (y1 - y2).powi(2)).sqrt()
+                    }
+                    _ => 0.0,
+                };
+                let chance = match chance_expr {
+                    Some(arg) => evaluate(&arg.value, dist, self)?,
+                    None => 1.0,
+                };
                 if (rng.uniform() as f64) < chance {
+                    let weight = evaluate(&weight_expr.value, dist, self)?;
+                    let delay = match delay_expr {
+                        Some(arg) => evaluate(&arg.value, dist, self)?,
+                        None => 0.0,
+                    };
                     synapses.push(Synapse {
                         src_neuron,
                         tgt_neuron,
@@ -2519,7 +2684,6 @@ impl Interpreter {
                 }
             }
         }
-        let count = synapses.len();
         {
             let mut borrowed = net.borrow_mut();
             borrowed.connections.push(Connection {
@@ -2529,7 +2693,6 @@ impl Interpreter {
             });
             borrowed.connect_count += 1;
         }
-        let _ = count;
         Ok(Value::None)
     }
 
@@ -2779,6 +2942,56 @@ impl Interpreter {
         if name == "network" {
             return self.network_builtin(&args, span);
         }
+        if name == "grid" {
+            // `grid(rows, cols, spacing:)` — a layout spec the `at` clause
+            // interprets (SPEC §12.2). Positions are distances, so spacing is
+            // a length quantity — carried as plain meters at runtime.
+            let positional: Vec<&Value> = args
+                .iter()
+                .filter(|(n, _)| n.is_none())
+                .map(|(_, v)| v)
+                .collect();
+            if positional.len() != 2 {
+                return Err(RuntimeError::new(
+                    span,
+                    "`grid` takes rows and columns — `grid(20, 40, spacing: 100um)`",
+                ));
+            }
+            let rows = match positional[0] {
+                Value::Int(n) if *n > 0 => *n as usize,
+                _ => {
+                    return Err(RuntimeError::new(
+                        span,
+                        "grid's rows must be a positive whole number",
+                    ));
+                }
+            };
+            let cols = match positional[1] {
+                Value::Int(n) if *n > 0 => *n as usize,
+                _ => {
+                    return Err(RuntimeError::new(
+                        span,
+                        "grid's columns must be a positive whole number",
+                    ));
+                }
+            };
+            let spacing = args
+                .iter()
+                .find(|(n, _)| n.as_deref() == Some("spacing"))
+                .and_then(|(_, v)| as_float(v))
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        span,
+                        "`grid` needs `spacing:` — the distance between neighbors",
+                    )
+                })?;
+            return Ok(Value::Object(Rc::new(RefCell::new(vec![
+                ("kind".to_string(), Value::Text(Rc::new("grid".to_string()))),
+                ("rows".to_string(), Value::Int(rows as i64)),
+                ("cols".to_string(), Value::Int(cols as i64)),
+                ("spacing".to_string(), Value::Float(spacing)),
+            ]))));
+        }
         if name == "spike" {
             return match &self.sim {
                 Some(sim) => {
@@ -2980,6 +3193,21 @@ impl Interpreter {
                     .map_err(|e| RuntimeError::new(span, e))?;
                 Ok(Value::Tokenizer(Rc::new(tok)))
             }
+            "exp" | "log" | "tanh" | "sigmoid" | "sin" | "cos"
+                if matches!(values.first(), Some(Value::Float(_) | Value::Int(_))) =>
+            {
+                arity(1)?;
+                let x = as_float(&values[0]).expect("int or float checked above");
+                let out = match name {
+                    "exp" => x.exp(),
+                    "log" => x.ln(),
+                    "tanh" => x.tanh(),
+                    "sigmoid" => 1.0 / (1.0 + (-x).exp()),
+                    "sin" => x.sin(),
+                    _ => x.cos(),
+                };
+                Ok(Value::Float(out))
+            }
             "relu" | "exp" | "log" | "tanh" | "sigmoid" | "sin" | "cos"
                 if matches!(values.first(), Some(Value::Tensor(_))) =>
             {
@@ -3083,13 +3311,8 @@ impl Interpreter {
         if let Value::Network(net) = target
             && name == "connect"
         {
-            let mut evaluated = Vec::new();
-            for arg in args {
-                let value = self.expr(&arg.value, env)?;
-                evaluated.push((arg.name.as_ref().map(|n| n.name.clone()), value));
-            }
             return self
-                .connect_network(&net.clone(), &evaluated, span)
+                .connect_network(&net.clone(), args, env, span)
                 .map(Some);
         }
         if let Value::Network(net) = target

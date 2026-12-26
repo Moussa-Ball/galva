@@ -618,8 +618,16 @@ brain.connect(excitatory, inhibitory,
 ```
 
   Nearby neurons connect densely, distant ones sparsely, and conduction delay follows
-  the axon length — the topology of a cortical column in three lines. Using `dist` when
-  either population is unpositioned is a compile-time error.
+  the axon length — the topology of a cortical column in three lines. Positions are
+  runtime values, so the static checker cannot know whether a population is positioned;
+  using `dist` when either population is unpositioned is a runtime error that names the
+  missing `at` — the same honesty the interpreter keeps everywhere else. `dist` exists
+  only inside `connect`'s pair expressions; anywhere else it is an unknown name (E0101).
+
+  One quantization truth, because clock-driven simulation makes it unavoidable: a delay
+  smaller than one step cannot be told apart from zero — both arrive at the first step
+  after the spike. Choose `step:` so that the conduction delays the model cares about
+  span several steps.
 
 ### 12.3 Input and recording
 

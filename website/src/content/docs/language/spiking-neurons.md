@@ -3,7 +3,7 @@ title: Spiking neurons
 description: neuron declarations, populations, networks and fixed-step simulation — brain-inspired computation with real units.
 ---
 
-**In progress** — milestone M9 is being built in the open. What runs today, in the interpreter: `neuron` declarations with real units, populations, `network`, `connect` and synapses, and `simulate` with input injection and spike recording. What does not exist yet: STDP, surrogate-gradient training, positioned populations and distance-dependent connectivity, the compiled backend — the interpreter is the correctness oracle everything else will be measured against.
+**In progress** — milestone M9 is being built in the open. What runs today, in the interpreter: `neuron` declarations with real units, populations, `network`, `connect` and synapses, geometric positioning with distance-dependent connectivity, and `simulate` with input injection and spike recording. What does not exist yet: STDP, surrogate-gradient training, the compiled backend — the interpreter is the correctness oracle everything else will be measured against.
 
 ## A neuron is a small machine in time
 
@@ -49,6 +49,54 @@ brain.connect(driver, target, weight: 4V, delay: 1ms)
 ```
 
 Every pair of neurons is considered; `chance:` (default `100%`) is the probability a synapse exists, drawn from a seeded deterministic generator — same seed, same network, every run. `weight:` is what an arriving spike contributes to the target's `input` for the step it arrives — impulse semantics. Synaptic filtering, the conductance that decays over time in real biology, is *your* model: write it in the dynamics as a state member, because the dynamics are plain Galva and the language does not pick your neurobiology for you. `delay:` is the conduction time — a spike never affects its own step, then arrives after the delay, rounded to whole steps. Connecting a population the network does not hold is an error in plain words.
+
+## Geometry — neurons in space
+
+Neurons can be positioned, and positions are distances in the units biology uses. Positioning is part of the population expression — `at` takes a layout:
+
+<!-- galva: fragment -->
+```galva
+brain = network(
+  driver: LIF * 1 at grid(1, 1, spacing: 100um),
+  targets: LIF * 2 at grid(1, 2, spacing: 100um),
+)
+```
+
+`grid(rows, cols, spacing:)` lays the population row-major on a rectangular grid. A grid too small for its population is an error that says so. `at` produces a positioned copy — the population value it was built from stays what it was.
+
+Inside `connect`, the expressions for `chance:`, `weight:` and `delay:` may use `dist` — the distance between the source and target neuron of each candidate pair, evaluated per pair. This is where geometry becomes topology:
+
+```galva
+neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+
+brain = network(
+  driver: LIF * 1 at grid(1, 1, spacing: 100um),
+  targets: LIF * 2 at grid(1, 2, spacing: 100um),
+)
+brain.connect(driver, targets, weight: 4000mV * exp(-dist / 50um), seed: 1)
+rec = brain.simulate(60ms, step: 0.1ms, input: {driver: 20mV}, record: [spikes])
+for s in rec.spikes {
+  if s.population == "targets" {
+    print(s.index)
+  }
+}
+```
+
+The driver sits at the same position as target 0 and 100µm from target 1, where `exp(-dist/50um)` is `exp(-2)` — about 13% of the near synapse's weight. Run it: only index `0` ever fires. Nearby neurons connect densely, distant ones sparsely; `delay: dist / (1m / 2s)` makes conduction time follow the axon length. The cortical-column topology in three lines, and `dist` exists only inside these expressions — anywhere else it is an unknown name.
+
+Two honest things to know. Using `dist` when either population is unpositioned is a runtime error naming the missing `at` — positions are runtime values, so no compile-time check can know. And a delay smaller than one step cannot be told apart from zero — both arrive at the first step after the spike, so choose `step:` small enough that the delays your model cares about span several steps.
 
 ## Simulation is a fixed-step clock
 

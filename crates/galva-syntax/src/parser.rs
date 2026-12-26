@@ -840,6 +840,24 @@ impl Parser<'_> {
                 span,
             );
         }
+        // `population at grid(…)` — positioning binds loosest, after the whole
+        // binary expression (SPEC §12.2). The spec is a postfix-level call.
+        while min_prec == 1
+            && self.cur() == TokenKind::Ident
+            && self.tokens[self.pos].text(self.source) == "at"
+            && self.nth(1) == TokenKind::Ident
+        {
+            self.advance();
+            let spec = self.postfix();
+            let span = left.span.merge(spec.span);
+            left = Expr::new(
+                ExprKind::At {
+                    object: Box::new(left),
+                    spec: Box::new(spec),
+                },
+                span,
+            );
+        }
         left
     }
 

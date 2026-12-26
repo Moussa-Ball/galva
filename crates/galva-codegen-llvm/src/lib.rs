@@ -6214,6 +6214,10 @@ impl<'ctx> Compiler<'ctx> {
                 }
             }
             EK::Unary { operand, .. } => Self::free_idents(operand, bound, out),
+            EK::At { object, spec } => {
+                Self::free_idents(object, bound, out);
+                Self::free_idents(spec, bound, out);
+            }
             EK::Binary { left, right, .. } => {
                 Self::free_idents(left, bound, out);
                 Self::free_idents(right, bound, out);

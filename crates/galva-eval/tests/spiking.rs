@@ -322,3 +322,150 @@ for s in rec.spikes {
         "the filtered synapse carries activity to the target — got {lines:?}"
     );
 }
+
+const GEO_NET: &str = "
+brain = network(
+  driver: LIF * 1 at grid(1, 1, spacing: 100um),
+  targets: LIF * 2 at grid(1, 2, spacing: 100um),
+)
+";
+
+#[test]
+fn distance_weighted_connectivity_separates_near_from_far() {
+    // The driver sits at the same position as target 0 (dist = 0, full
+    // weight) and 100um from target 1, where exp(-dist/50um) = exp(-2) —
+    // the far synapse carries about 13% of the near one's weight. The near
+    // target fires on every driver spike; the far one never does.
+    let program = format!(
+        "{LIF}
+{GEO_NET}
+brain.connect(driver, targets, weight: 4000mV * exp(-dist / 50um), seed: 1)
+rec = brain.simulate(60ms, step: 0.1ms, input: {{driver: 20mV}}, record: [spikes])
+for s in rec.spikes {{
+  if s.population == \"targets\" {{
+    print(s.index)
+  }}
+}}
+"
+    );
+    match run_file(&program) {
+        Ok(lines) => {
+            assert!(
+                !lines.is_empty(),
+                "the near target must fire — no target spike at all"
+            );
+            assert!(
+                lines.iter().all(|l| l == "0"),
+                "only the near target (index 0) may fire, got {lines:?}"
+            );
+        }
+        Err(err) => panic!("program failed: {err}"),
+    }
+}
+
+#[test]
+fn conduction_delay_follows_the_axon_length() {
+    // delay: dist / (1m/2s) — at 0.5m/s, 100um of axon costs two 0.1ms
+    // steps where the near target costs none. (A delay of exactly one step
+    // would be indistinguishable from zero: both arrive at the first step
+    // after the spike — the quantization is the physics of clock-driven
+    // simulation, not a bug.) Both targets fire, so the only difference is
+    // when: the far target one step later.
+    let program = format!(
+        "{LIF}
+{GEO_NET}
+brain.connect(driver, targets, weight: 4000mV, delay: dist / (1m / 2s), seed: 1)
+rec = brain.simulate(32ms, step: 0.1ms, input: {{driver: 20mV}}, record: [spikes])
+for s in rec.spikes {{
+  if s.population == \"targets\" {{
+    print(s.index)
+    print(s.time / 1ms)
+  }}
+}}
+"
+    );
+    match run_file(&program) {
+        Ok(lines) => {
+            // Expect exactly two target spikes: index 0 then index 1,
+            // one step apart.
+            assert_eq!(
+                lines.len(),
+                4,
+                "each target fires exactly once before 32ms — got {lines:?}"
+            );
+            assert_eq!(lines[0], "0", "the near target fires first");
+            assert_eq!(lines[2], "1", "the far target fires second");
+            let near: f64 = lines[1].parse().expect("a time");
+            let far: f64 = lines[3].parse().expect("a time");
+            assert!(
+                ((far - near) - 0.1).abs() < 0.02,
+                "100um at 1m/s is one 0.1ms step — near {near}ms, far {far}ms"
+            );
+        }
+        Err(err) => panic!("program failed: {err}"),
+    }
+}
+
+#[test]
+fn dist_with_an_unpositioned_population_is_an_error() {
+    let program = format!(
+        "{LIF}
+brain = network(
+  driver: LIF * 1 at grid(1, 1, spacing: 100um),
+  targets: LIF * 2,
+)
+brain.connect(driver, targets, weight: 1mV * exp(-dist / 50um), seed: 1)
+"
+    );
+    match run_file(&program) {
+        Ok(_) => panic!("dist with an unpositioned population must fail"),
+        Err(err) => assert!(
+            err.contains("positioned"),
+            "the error must say what is missing — got: {err}"
+        ),
+    }
+}
+
+#[test]
+fn a_grid_too_small_for_its_population_is_an_error() {
+    let program = format!(
+        "{LIF}
+brain = network(neurons: LIF * 5 at grid(2, 2, spacing: 100um))
+"
+    );
+    match run_file(&program) {
+        Ok(_) => panic!("five neurons on four positions must fail"),
+        Err(err) => assert!(
+            err.contains("positions"),
+            "the error must name the problem — got: {err}"
+        ),
+    }
+}
+
+#[test]
+fn at_positions_a_population_without_moving_the_original() {
+    // `at` produces a positioned copy — the unpositioned population value
+    // it was built from must stay usable as itself.
+    let program = format!(
+        "{LIF}
+unplaced = LIF * 1
+brain = network(
+  driver: LIF * 1 at grid(1, 1, spacing: 100um),
+  targets: unplaced,
+)
+brain.connect(driver, targets, weight: 4000mV, seed: 1)
+rec = brain.simulate(32ms, step: 0.1ms, input: {{driver: 20mV}}, record: [spikes])
+n = 0
+for s in rec.spikes {{
+  if s.population == \"targets\" {{
+    n += 1
+  }}
+}}
+print(n)
+"
+    );
+    match run_file(&program) {
+        Ok(lines) => assert_eq!(lines[0], "1", "flat connectivity ignores positions"),
+        Err(err) => panic!("program failed: {err}"),
+    }
+}

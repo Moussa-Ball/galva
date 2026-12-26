@@ -72,6 +72,7 @@ const BUILTINS: &[&str] = &[
     // brain-inspired computation (SPEC §12)
     "network",
     "connect",
+    "grid",
     "spike",
     "pause",
     "spikes",
@@ -967,6 +968,11 @@ impl Checker {
 
     fn infer(&mut self, expr: &Expr) -> Ty {
         match &expr.kind {
+            ExprKind::At { object, spec } => {
+                self.infer(object);
+                self.infer(spec);
+                Ty::Unknown
+            }
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) | ExprKind::Percent(_) => Ty::Float,
             ExprKind::Text(_) => Ty::Text,
@@ -1510,6 +1516,21 @@ impl Checker {
             return Ty::Unknown;
         }
 
+        // Inside `connect`'s pair expressions, `dist` — the distance between
+        // the two candidate neurons — is in scope (SPEC §12.2). It lives in a
+        // pushed scope so it never leaks past the call.
+        let connects = fname == "connect" && receiver.is_some();
+        if connects {
+            self.scopes.push(Scope::default());
+            self.define(
+                "dist",
+                Binding {
+                    ty: Ty::Unknown,
+                    const_int: None,
+                    origin: None,
+                },
+            );
+        }
         let axis_positions = matches!(fname.as_str(), "rename" | "split" | "merge");
         let mut positional = Vec::new();
         let mut pos_idx = 0usize;
@@ -1539,6 +1560,9 @@ impl Checker {
             if *n != "over" && *n != "padding" {
                 self.infer(v);
             }
+        }
+        if connects {
+            self.scopes.pop();
         }
 
         if let Some(f) = self.functions.get(&fname).cloned() {

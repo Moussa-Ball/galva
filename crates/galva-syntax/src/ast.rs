@@ -267,6 +267,12 @@ pub enum ExprKind {
         params: Vec<Param>,
         body: Box<Expr>,
     },
+    /// `population at grid(…)` — positioning, part of the population
+    /// expression (SPEC §12.2). The spec is an ordinary call expression.
+    At {
+        object: Box<Expr>,
+        spec: Box<Expr>,
+    },
     /// `repeat n as i { … }` — loop as a statement, chain constructor in members.
     Repeat {
         count: Box<Expr>,
@@ -428,6 +434,7 @@ impl ExprKind {
             ExprKind::List(_) => "a list",
             ExprKind::Object(_) => "an object",
             ExprKind::Range { .. } => "a range",
+            ExprKind::At { .. } => "a positioned population",
             ExprKind::Unary { .. } => "a unary operation",
             ExprKind::Binary { .. } => "a binary operation",
             ExprKind::Call { .. } => "a call",
