@@ -137,7 +137,7 @@ Dependency policy:
 
 - Add a dependency only when writing it ourselves is clearly worse. Prefer well-maintained,
   widely used crates. Record significant ones (LLVM binding, diagnostics, CUDA loading) in an ADR.
-- Use the package manager (`cargo add`, `npm install`) and pin versions. Prefer releases
+- Use the package manager (`cargo add`, `yarn add` in `website/`) and pin versions. Prefer releases
   published at least 7 days ago. No `*`, no `latest`, no unbounded ranges.
 - Run `cargo deny check` and `cargo audit` before adding or upgrading. Never weaken their
   configuration, or any security setting, to make a build pass — report the problem instead.
@@ -318,7 +318,7 @@ cargo build -p galva-runtime-native --release  # what release builds and real ru
 cargo run -p galva-cli -- check examples/ std/
 
 # Website
-cd website && npm ci && npm run build && npm run check
+cd website && yarn install --immutable && yarn build && yarn check
 ```
 
 Update this section when a new command becomes part of the standard checks.
@@ -327,7 +327,7 @@ Update this section when a new command becomes part of the standard checks.
 
 - Linux, NVIDIA GeForce GTX 1650 (4 GB, compute capability 7.5 / sm_75), driver 595.x,
   CUDA toolkit 12.0. GPU tests and examples must fit in 4 GB at their test size.
-- Node 22, npm 10.
+- Node 22, Yarn 3.6.4 for the website (the `packageManager` field in `website/package.json` pins it).
 - Rust: toolchain pinned in `rust-toolchain.toml`; a `stable` default also exists for tooling.
 - LLVM 18 is installed (Ubuntu noble `llvm-18-dev` packages) and documented in the README;
   `inkwell` links the system library.
