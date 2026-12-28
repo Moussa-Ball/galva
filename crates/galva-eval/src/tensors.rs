@@ -367,6 +367,25 @@ impl Interpreter {
                     t_ops::conv(x, w, &over, s, &pads).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
+            "spectrogram" => {
+                // spectrogram(x, window: N, hop: H) — SPEC §6.5.1, ADR 0024.
+                let Some((_, Value::Tensor(x))) = args.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`spectrogram` needs a tensor — `spectrogram(x, window: 256)`",
+                    ));
+                };
+                let Some(window) = named_int(args, "window") else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`spectrogram` needs `window:` — a power of two, like `window: 256`",
+                    ));
+                };
+                let hop = named_int(args, "hop").unwrap_or(window / 2);
+                let out = galva_tensor::ops::spectrogram(x, window as usize, hop.max(1) as usize)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
             "causalMask" => {
                 let size = match args.first() {
                     Some((_, Value::Int(i))) => *i as usize,
@@ -840,6 +859,18 @@ impl Interpreter {
                 };
                 let t =
                     galva_tensor::data::images(path).map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(t)))
+            }
+            "audio" => {
+                // audio(path) — WAV into [time, channels] (or batched), SPEC §6.5.1.
+                let Some((_, Value::Text(path))) = args.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`audio` needs a file path, directory or glob",
+                    ));
+                };
+                let t =
+                    galva_tensor::data::audio(path).map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(t)))
             }
             "accuracy" => {

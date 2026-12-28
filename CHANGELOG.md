@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M10.1: modality axes — audio and spectrograms
+
+- **`audio(path)`** reads WAV files (PCM 8/16/24/32-bit, IEEE-float, mono or
+  stereo) into `[time, channels]` — or `[batch, time, channels]` for a
+  directory or glob, with mixed-length clips a plain-words error. Compressed
+  formats are errors naming what the file actually is.
+- **`spectrogram(x, window:, hop:)`** — a Hann-tapered sliding window over
+  `time` (the same sliding semantics as convolution) yielding `window/2`
+  magnitude bins on a new `freq` axis. Radix-2 FFT implemented once in the
+  shared tensor engine: interpreter and compiled binaries emit identical
+  bytes — verified by a parity test on a real WAV fixture.
+- The modality contract stays what it has always been: axis *names* —
+  `time`, `freq`, `height`, `width`, `channels`, `batch`, `tokens` — so
+  cross-modality nonsense fails statically with no special-casing (ADR 0024,
+  SPEC §6.5.1). Verified against the physics: a 440 Hz sine peaks at its
+  analytically correct bin.
+
 ### Added — M9.7: surrogate-gradient training of spiking networks
 
 - **`train(brain, examples, output:, duration:, step:, lr:, epochs:,

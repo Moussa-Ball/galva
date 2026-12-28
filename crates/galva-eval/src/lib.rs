@@ -789,6 +789,8 @@ impl Interpreter {
             "causalMask",
             "conv1d",
             "conv2d",
+            "audio",
+            "spectrogram",
             "charTokens",
             "trainTokenizer",
             "text",
@@ -1971,6 +1973,7 @@ impl Interpreter {
                     | "causalMask"
                     | "conv1d"
                     | "conv2d"
+                    | "spectrogram"
             )
         {
             let mut evaluated = Vec::new();

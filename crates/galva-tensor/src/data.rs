@@ -173,6 +173,122 @@ pub fn images(path: &str) -> SharedResult<Rc<Tensor>> {
     Tensor::from_data(axes, data)
 }
 
+/// Load a WAV file — or a directory/glob of them — as the audio contract of
+/// SPEC §6.5.1: one file yields `[time, channels]`, a directory or glob yields
+/// `[batch, time, channels]`. PCM 8/16/24/32-bit and IEEE-float 32/64 are
+/// decoded by hand; anything compressed is a plain-words error naming the
+/// format the file actually carries.
+pub fn audio(path: &str) -> SharedResult<Rc<Tensor>> {
+    let is_dir = std::path::Path::new(path).is_dir();
+    let has_glob = path.contains('*');
+    let paths = expand_glob(path)?;
+    let mut decoded = Vec::with_capacity(paths.len());
+    for one in &paths {
+        decoded.push(decode_wav(one)?);
+    }
+    if paths.len() == 1 && !is_dir && !has_glob {
+        let (t, c, data) = decoded.pop().unwrap();
+        let axes = vec![Axis::new("time", t), Axis::new("channels", c)];
+        return Tensor::from_data(axes, data);
+    }
+    let (t, c) = (decoded[0].0, decoded[0].1);
+    if let Some((other_t, other_c, _)) = decoded.iter().find(|(a, b, _)| *a != t || *b != c) {
+        return error(format!(
+            "audio clips in one batch must share a shape — one is {t}×{c}, another {other_t}×{other_c}"
+        ));
+    }
+    let batch = decoded.len();
+    let mut data = Vec::with_capacity(batch * t * c);
+    for (_, _, samples) in decoded {
+        data.extend_from_slice(&samples);
+    }
+    let axes = vec![
+        Axis::new("batch", batch),
+        Axis::new("time", t),
+        Axis::new("channels", c),
+    ];
+    Tensor::from_data(axes, data)
+}
+
+/// One decoded WAV: (time, channels, interleaved samples normalized to f32).
+fn decode_wav(path: &str) -> SharedResult<(usize, usize, Vec<f32>)> {
+    let bytes = std::fs::read(path).map_err(|_| TensorError(format!("cannot read `{path}`")))?;
+    let bad = || TensorError(format!("`{path}` is not a well-formed WAV file"));
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(bad());
+    }
+    let u16 = |b: &[u8], i: usize| u16::from_le_bytes(b[i..i + 2].try_into().unwrap());
+    let u32 = |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+    let mut fmt: Option<(u16, u16, u32, u16)> = None; // format, channels, rate, bits
+    let mut data: Option<&[u8]> = None;
+    let mut pos = 12;
+    while pos + 8 <= bytes.len() {
+        let size = u32(&bytes, pos + 4) as usize;
+        let Some(body) = bytes.get(pos + 8..pos + 8 + size) else {
+            break;
+        };
+        match &bytes[pos..pos + 4] {
+            b"fmt " => {
+                fmt = Some((
+                    u16(&bytes, pos + 8),
+                    u16(&bytes, pos + 10),
+                    u32(&bytes, pos + 12),
+                    u16(&bytes, pos + 22),
+                ))
+            }
+            b"data" => data = Some(body),
+            _ => {}
+        }
+        pos += 8 + size + (size % 2);
+        if fmt.is_some() && data.is_some() {
+            break;
+        }
+    }
+    let Some((format, channels, _rate, bits)) = fmt else {
+        return Err(bad());
+    };
+    let Some(data) = data else {
+        return Err(bad());
+    };
+    let bytes_per = bits as usize / 8;
+    if channels == 0 || bytes_per == 0 {
+        return Err(bad());
+    }
+    let n = data.len() / bytes_per;
+    let time = n / channels as usize;
+    let n = time * channels as usize;
+    let decode = |i: usize| -> SharedResult<f32> {
+        let b = &data[i * bytes_per..(i + 1) * bytes_per];
+        Ok(match (format, bits) {
+            (1, 8) => (b[0] as f32 - 128.0) / 128.0,
+            (1, 16) => i16::from_le_bytes(b[..2].try_into().unwrap()) as f32 / 32768.0,
+            (1, 24) => {
+                let v = (b[0] as i32) | ((b[1] as i32) << 8) | ((b[2] as i32) << 16);
+                (v << 8 >> 8) as f32 / 8_388_608.0
+            }
+            (1, 32) => i32::from_le_bytes(b[..4].try_into().unwrap()) as f32 / 2_147_483_648.0,
+            (3, 32) => f32::from_le_bytes(b[..4].try_into().unwrap()),
+            (3, 64) => f64::from_le_bytes(b[..8].try_into().unwrap()) as f32,
+            _ => {
+                return if format == 1 {
+                    error(format!(
+                        "`{path}` is {bits}-bit PCM — audio decodes 8/16/24/32-bit PCM and float WAV today"
+                    ))
+                } else {
+                    error(format!(
+                        "`{path}` carries audio format {format} — audio decodes PCM and float WAV today, not compressed files"
+                    ))
+                };
+            }
+        })
+    };
+    let mut samples = Vec::with_capacity(n);
+    for i in 0..n {
+        samples.push(decode(i)?);
+    }
+    Ok((time, channels as usize, samples))
+}
+
 /// One decoded image: (height, width, channels) and pixels normalized to 0..1.
 type DecodedImage = ((usize, usize, usize), Vec<f32>);
 

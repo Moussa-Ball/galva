@@ -24,6 +24,22 @@ imgs = images("mnist/train/")      // [batch, height, width, channels]
 
 `images(path)` lit un répertoire (ou un glob) d’images, triées, et les empile le long d’un axe `batch` initial. Les valeurs sont normalisées entre 0 et 1. La première version décode PGM et PPM nativement — PNG et JPEG arrivent avec la tranche codec, et en demander un aujourd’hui le dit en clair plutôt que d’échouer mystérieusement. Toutes les images d’un lot doivent partager la même forme.
 
+## Audio : des échantillons aux spectres
+
+`audio(path)` lit un fichier WAV — PCM 8/16/24/32 bits ou flottant IEEE, mono ou stéréo — et produit `[time, channels]`, avec `channels` de taille 1 en mono pour un contrat uniforme. Un dossier ou un glob produit `[batch, time, channels]` ; des clips de longueurs différentes sont une erreur d’exécution en clair, jamais une troncature silencieuse. Les fichiers compressés sont des erreurs nommant le format qu’ils portent réellement.
+
+<!-- galva: fragment -->
+```galva
+snd   = audio("drum.wav")               // [time, channels]
+clips = audio("dataset/*.wav")          // [batch, time, channels]
+spec  = spectrogram(snd, window: 256, hop: 128)
+// spec a les axes [time, channels, freq] — time glisse, freq apparaît
+```
+
+`spectrogram(x, window: N, hop: H)` fait glisser une fenêtre à taper Hann le long de `time` — la même sémantique de glissement qu’une convolution — et produit les magnitudes de `N/2` bacs de fréquence sur un nouvel axe `freq`. `window` doit être une puissance de deux (la FFT radix-2 l’exige) ; `hop` vaut `window/2` par défaut. La phase est abandonnée, explicitement. La même FFT tourne dans l’interpréteur et dans les binaires compilés — un seul algorithme dans le moteur partagé, identique à l’octet près par construction.
+
+Les mélanges de modalités absurdes n’ont besoin d’aucune règle spéciale : une sortie d’`audio` donnée à un kernel `height`/`width` est la même erreur de compilation que tout axe manquant — les noms sont le contrat.
+
 ## Batching et mélange
 
 <!-- galva: fragment -->

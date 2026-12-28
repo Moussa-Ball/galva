@@ -265,6 +265,36 @@ imgs   = images("mnist/train/")           // [batch, height, width, channels]
   error in plain words naming the path and the reason — never `none`, never an
   empty tensor pretending to be data.
 
+### 6.5.1 Modality axes: audio and spectra
+
+The axis names data sources produce are the contract (§6.5). `audio` adds the
+second modality under the same rule — names, not positions, never a parallel
+type system (ADR 0024):
+
+```galva
+snd   = audio("drum.wav")              // [time, channels]
+clips = audio("dataset/*.wav")         // [batch, time, channels]
+spec  = spectrogram(snd, window: 256, hop: 128)
+// spec has axes [frames, freq] wait — see below: [time, freq]
+```
+
+- `audio(path)` reads a WAV file — PCM 16-bit or IEEE-float, mono or stereo —
+  and yields `[time, channels]`, with `channels` sized 1 for mono so the
+  contract is uniform. A directory or glob yields
+  `[batch, time, channels]`; differing sample counts are a runtime error in
+  plain words — never silent truncation. Compressed or unknown encodings are
+  errors naming what the file actually is.
+- `spectrogram(x, window: N, hop: H)` slides a window of `N` samples along
+  the `time` axis — the same sliding semantics as a convolution — and yields
+  the magnitudes of `N/2` frequency bins on a new `freq` axis. The travelled
+  axis keeps the name `time` at its reduced length
+  `floor((time − N) / H) + 1`; every other axis passes through as batch.
+  `window` must be a power of two and is required; `hop` defaults to
+  `window/2`. Magnitudes only — phase is dropped, explicitly.
+- Because the contract is the axis names, cross-modality nonsense needs no
+  special-casing: audio fed to a `height`/`width` kernel is the same compile
+  error as any missing axis.
+
 ### 6.6 Tokenizers: a model you train, like any other
 
 A tokenizer is not a fixed table handed down from outside — it is a small model

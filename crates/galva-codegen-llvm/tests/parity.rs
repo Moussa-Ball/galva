@@ -1201,6 +1201,43 @@ fn images_pgm_and_ppm_compile() {
 }
 
 #[test]
+fn audio_and_spectrogram_compile() {
+    // SPEC §6.5.1 byte-exact: the same WAV decoded, the same STFT magnitudes
+    // printed — oracle and native binary must emit identical bytes.
+    let dir = std::env::temp_dir().join(format!("galva-parity-audio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = 2048usize;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36u32 + 2 * n as u32).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(2u32 * n as u32).to_le_bytes());
+    for i in 0..n {
+        let s = (12000.0 * (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 8000.0).sin()) as i16;
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(dir.join("sine.wav"), &bytes).unwrap();
+    let source = format!(
+        "snd = audio(\"{}/sine.wav\")\nprint(snd.shape)\nspec = spectrogram(snd, window: 256, hop: 128)\nprint(spec.shape)\nprint(argmax(mean(spec, over: time), over: freq))\n",
+        dir.display()
+    );
+    assert_output(
+        "audiospectrogram",
+        &source,
+        "time 2048 × channels 1\ntime 15 × channels 1 × freq 128\n14.0000\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn list_interpolation_compiles() {
     assert_output(
         "listinterp",

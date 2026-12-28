@@ -327,6 +327,83 @@ print(a - b)
 }
 
 #[test]
+fn audio_and_spectrogram_work() {
+    // SPEC §6.5.1 end to end: a WAV sine at a known frequency, its magnitude
+    // spectrum peaking at the analytically right bin — verified against the
+    // physics, not against itself.
+    let dir = std::env::temp_dir().join("galva-audio-test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // WAV writer: RIFF + fmt + data, PCM 16-bit mono, 8000 Hz.
+    let write_wav = |path: &std::path::Path, freq: f64, n: usize| {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36u32 + 2 * n as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&8000u32.to_le_bytes()); // rate
+        bytes.extend_from_slice(&16000u32.to_le_bytes()); // byte rate
+        bytes.extend_from_slice(&2u16.to_le_bytes()); // block align
+        bytes.extend_from_slice(&16u16.to_le_bytes()); // bits
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(2u32 * n as u32).to_le_bytes());
+        for i in 0..n {
+            let s =
+                (12000.0 * (2.0 * std::f64::consts::PI * freq * i as f64 / 8000.0).sin()) as i16;
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    };
+    write_wav(&dir.join("sine.wav"), 440.0, 8192);
+    write_wav(&dir.join("tone.wav"), 440.0, 8192);
+    let path = dir.to_string_lossy().to_string();
+    // 440 Hz over a 256-sample window at 8000 Hz lands in bin 440*256/8000 ≈ 14.
+    let program = format!(
+        r#"
+snd = audio("{path}/sine.wav")
+print(snd.shape)
+spec = spectrogram(snd, window: 256, hop: 128)
+print(spec.shape)
+print(argmax(mean(spec, over: time), over: freq))
+clips = audio("{path}/*.wav")
+print(clips.shape)
+"#
+    );
+    prints(
+        &program,
+        &[
+            "time 8192 × channels 1",
+            "time 63 × channels 1 × freq 128",
+            "14.0000",
+            "batch 2 × time 8192 × channels 1",
+        ],
+    );
+    // Errors are plain words: wrong window, no time axis, missing window.
+    fails(
+        &format!(
+            "x = audio(\"{}/sine.wav\")\nspectrogram(x, window: 100)\n",
+            path
+        ),
+        "power of two",
+    );
+    fails(
+        "x = tensor([1, 2, 3], axes: [n: 3])
+spectrogram(x, window: 2)
+",
+        "needs a `time` axis",
+    );
+    fails(
+        "x = tensor([1, 2, 3], axes: [time: 3])
+spectrogram(x)
+",
+        "needs `window:`",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn data_source_errors_are_plain_words() {
     // ADR 0011: missing files and empty globs are errors naming the path —
     // never none, never an empty tensor.

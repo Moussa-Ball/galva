@@ -943,6 +943,22 @@ export!(galva_rt_images(path_handle: *const StrHandle) -> *mut Handle = {
     }
 });
 
+export!(galva_rt_audio(path_handle: *const StrHandle) -> *mut Handle = {
+    let path = rt_str!(path_handle).clone();
+    match galva_tensor::data::audio(path.as_str()) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+export!(galva_rt_spectrogram(x: *const Handle, window: c_longlong, hop: c_longlong) -> *mut Handle = {
+    let x = rt_tensor!(x);
+    match galva_tensor::ops::spectrogram(x, window.max(0) as usize, hop.max(0) as usize) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 export!(galva_rt_narrow(x: *const Handle, over: *const c_char, start: c_longlong, len: c_longlong) -> *mut Handle = {
     let x = rt_tensor!(x);
     if start < 0 || len < 0 {

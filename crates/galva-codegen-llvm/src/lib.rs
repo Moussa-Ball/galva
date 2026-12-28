@@ -936,6 +936,13 @@ impl<'ctx> Compiler<'ctx> {
         );
         self.module
             .add_function("galva_rt_images", ptr.fn_type(&[ptr.into()], false), None);
+        self.module
+            .add_function("galva_rt_audio", ptr.fn_type(&[ptr.into()], false), None);
+        self.module.add_function(
+            "galva_rt_spectrogram",
+            ptr.fn_type(&[ptr.into(), i64t.into(), i64t.into()], false),
+            None,
+        );
         self.module.add_function(
             "galva_rt_tensor_from_list",
             ptr.fn_type(
@@ -2732,6 +2739,22 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     if name == "images" && !user_defined {
                         return self.images_call(args);
+                    }
+                    if name == "audio" && !user_defined {
+                        if args.len() != 1 {
+                            return err("`audio` needs a file path, directory or glob");
+                        }
+                        let v = self.expr(&args[0].value)?;
+                        let Val::Text(path) = v else {
+                            self.drop_value(v)?;
+                            return err("`audio` needs a file path, directory or glob");
+                        };
+                        let result = self.rt_call_tensor("galva_rt_audio", &[path.into()]);
+                        self.emit_drop_str(path)?;
+                        return result.map(Val::Tensor);
+                    }
+                    if name == "spectrogram" && !user_defined {
+                        return self.spectrogram_call(args);
                     }
                     if name == "accuracy" {
                         return self.accuracy_call(args);
@@ -8420,6 +8443,58 @@ impl<'ctx> Compiler<'ctx> {
         let result = self.rt_call_tensor("galva_rt_images", &[path.into()]);
         self.emit_drop_str(path)?;
         result.map(Val::Tensor)
+    }
+
+    /// `spectrogram(x, window:, hop:)` — the shared STFT magnitudes, one
+    /// algorithm with the interpreter because both call galva-tensor::ops.
+    fn spectrogram_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.is_empty() {
+            return err("`spectrogram` needs a tensor — `spectrogram(x, window: 256)`");
+        }
+        let v = self.expr(&args[0].value)?;
+        let Val::Tensor(x) = v else {
+            self.drop_value(v)?;
+            return err("`spectrogram` needs a tensor — `spectrogram(x, window: 256)`");
+        };
+        let mut int_arg =
+            |name: &str| -> Result<Option<inkwell::values::IntValue<'ctx>>, CompileError> {
+                let Some(arg) = args
+                    .iter()
+                    .find(|a| a.name.as_ref().is_some_and(|n| n.name == name))
+                else {
+                    return Ok(None);
+                };
+                match self.expr(&arg.value)? {
+                    Val::Int(i) => Ok(Some(i)),
+                    other => {
+                        self.drop_value(other)?;
+                        err(format!("`spectrogram`'s `{name}` is a whole number"))
+                    }
+                }
+            };
+        let Some(window) = int_arg("window")? else {
+            self.drop_value(Val::Tensor(x))?;
+            return err("`spectrogram` needs `window:` — a power of two, like `window: 256`");
+        };
+        let hop = match int_arg("hop")? {
+            Some(h) => h,
+            None => self
+                .builder
+                .build_int_unsigned_div(
+                    window,
+                    window.get_type().const_int(2, false),
+                    "hop_default",
+                )
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+        };
+        let out = self.rt_call_tensor(
+            "galva_rt_spectrogram",
+            &[x.into(), window.into(), hop.into()],
+        )?;
+        Ok(Val::Tensor(out))
     }
 
     /// `idxImages(path)`/`idxLabels(path)` — the IDX data builtins, the

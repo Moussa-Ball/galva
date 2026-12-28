@@ -24,6 +24,22 @@ imgs = images("mnist/train/")      // [batch, height, width, channels]
 
 `images(path)` reads a directory (or glob) of images, sorted, and stacks them along a leading `batch` axis. Values are normalized to the 0–1 range. The first version decodes PGM and PPM natively — PNG and JPEG land with the codec slice, and asking for one today says so in plain words rather than failing mysteriously. All images in one batch must share a shape.
 
+## Audio: samples in, spectra out
+
+`audio(path)` reads a WAV file — PCM 8/16/24/32-bit or IEEE-float, mono or stereo — and yields `[time, channels]`, with `channels` sized 1 for mono so the contract is uniform. A directory or glob yields `[batch, time, channels]`; clips of different lengths are a runtime error in plain words, never a silent truncation. Compressed files are errors naming the format they actually carry.
+
+<!-- galva: fragment -->
+```galva
+snd   = audio("drum.wav")               // [time, channels]
+clips = audio("dataset/*.wav")          // [batch, time, channels]
+spec  = spectrogram(snd, window: 256, hop: 128)
+// spec has axes [time, channels, freq] — time slides, freq appears
+```
+
+`spectrogram(x, window: N, hop: H)` slides a Hann-tapered window along `time` — the same sliding semantics as a convolution — and yields the magnitudes of `N/2` frequency bins on a new `freq` axis. `window` must be a power of two (the radix-2 FFT needs it); `hop` defaults to `window/2`. Phase is dropped, explicitly. The same FFT runs in the interpreter and in compiled binaries — one algorithm in the shared engine, byte-exact by construction.
+
+Cross-modality nonsense needs no special rule: `audio` output fed to a `height`/`width` kernel is the same compile error as any missing axis — the names are the contract.
+
 ## Batching and shuffling
 
 <!-- galva: fragment -->

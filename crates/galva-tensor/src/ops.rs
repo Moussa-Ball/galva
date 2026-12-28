@@ -1356,6 +1356,125 @@ pub fn concat(x: &Rc<Tensor>, y: &Rc<Tensor>, over: &str) -> Result<Rc<Tensor>> 
     )
 }
 
+/// `spectrogram(x, window, hop)` — the sliding-window magnitude spectrum of
+/// SPEC §6.5.1. `window` samples travel along `time` in steps of `hop`; each
+/// window is Hann-tapered, transformed by a radix-2 FFT, and reduced to the
+/// magnitudes of its first `window/2` bins on a new `freq` axis. Deterministic
+/// — no randomness anywhere in the pipeline.
+pub fn spectrogram(x: &Rc<Tensor>, window: usize, hop: usize) -> Result<Rc<Tensor>> {
+    let Some(t_idx) = x.axis_index("time") else {
+        return err("spectrogram needs a `time` axis — the samples must be named");
+    };
+    if window == 0 || !window.is_power_of_two() {
+        return err("spectrogram's `window` must be a power of two — the FFT needs it");
+    }
+    if hop == 0 {
+        return err("spectrogram's `hop` must be positive");
+    }
+    let t_size = x.axes[t_idx].size;
+    if t_size < window {
+        return err(format!(
+            "spectrogram's `window` ({window}) is longer than `time` ({t_size})"
+        ));
+    }
+    let frames = (t_size - window) / hop + 1;
+    let freq = window / 2;
+
+    // Layout: iterate over every combination of the non-time axes (the batch
+    // part) and every frame; for each, `freq` contiguous magnitudes.
+    let strides = x.strides();
+    let t_stride = strides[t_idx];
+    // host_copy, not cpu() — the op must see the values wherever they live.
+    let data = x.host_copy()?;
+    // Reorder: [non-time axes in input order] — walk all index tuples.
+    let outer: Vec<usize> = (0..x.rank()).filter(|&a| a != t_idx).collect();
+    let outer_sizes: Vec<usize> = outer.iter().map(|&a| x.axes[a].size).collect();
+    let outer_total: usize = outer_sizes.iter().product();
+
+    let hann: Vec<f64> = (0..window)
+        .map(|n| {
+            0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / (window - 1).max(1) as f64).cos()
+        })
+        .collect();
+    let mut re = vec![0.0f64; window];
+    let mut im = vec![0.0f64; window];
+
+    let mut out = Vec::with_capacity(outer_total * frames * freq);
+    let mut coords = vec![0usize; outer.len()];
+    for _ in 0..outer_total {
+        let mut base = 0usize;
+        for (d, &c) in coords.iter().enumerate() {
+            base += c * strides[outer[d]];
+        }
+        for f in 0..frames {
+            for n in 0..window {
+                re[n] = data[base + (f * hop + n) * t_stride] as f64 * hann[n];
+                im[n] = 0.0;
+            }
+            fft_in_place(&mut re, &mut im);
+            for k in 0..freq {
+                out.push(re[k].hypot(im[k]) as f32);
+            }
+        }
+        // next tuple, rightmost axis fastest
+        for d in (0..outer.len()).rev() {
+            coords[d] += 1;
+            if coords[d] < outer_sizes[d] {
+                break;
+            }
+            coords[d] = 0;
+        }
+    }
+
+    let mut axes: Vec<Axis> = x
+        .axes
+        .iter()
+        .map(|a| {
+            if a.name == "time" {
+                Axis::new("time", frames)
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    axes.push(Axis::new("freq", freq));
+    Tensor::from_data(axes, out)
+}
+
+/// Iterative radix-2 Cooley–Tukey, in place. `re`/`im` hold a power-of-two
+/// complex signal; on return they hold its DFT (unnormalized, e^{-i} kernel).
+fn fft_in_place(re: &mut [f64], im: &mut [f64]) {
+    let n = re.len();
+    // bit-reversal permutation
+    let bits = n.trailing_zeros();
+    for i in 0..n {
+        let j = i.reverse_bits() >> (usize::BITS - bits);
+        if j > i {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let ang = -2.0 * std::f64::consts::PI / len as f64;
+        let (wr, wi) = (ang.cos(), ang.sin());
+        let half = len / 2;
+        for start in (0..n).step_by(len) {
+            let (mut cr, mut ci) = (1.0f64, 0.0f64);
+            for k in 0..half {
+                let (a, b) = (start + k, start + k + half);
+                let (tr, ti) = (re[b] * cr - im[b] * ci, re[b] * ci + im[b] * cr);
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+                (cr, ci) = (cr * wr - ci * wi, cr * wi + ci * wr);
+            }
+        }
+        len *= 2;
+    }
+}
+
 #[cfg(test)]
 mod matmul_parity_tests {
     //! The parallel and sequential forms of the matmul core must produce
