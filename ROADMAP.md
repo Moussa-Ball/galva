@@ -15,7 +15,7 @@ criteria pass in the local verification suite. Website and documentation work ru
 | M7 | Learning debugger: `explain`, `watch`, NaN trace, `replay` | done — injected faults each detected with layer, step and source line; watch on by default, CUDA overhead +9.5% measured (CPU +22%, consolidation published in ADR 0018) |
 | M8 | Editor tooling for Galva Studio: language server, structured debugger output | resequenced — happens with Studio construction (ADR 0020) |
 | M9 | Brain-inspired computation: neurons, networks, units in simulation | done in the interpreter — neurons, populations, networks, `connect`, geometric `dist`-connectivity, STDP and `simulate` run; `std/brain.gva` carries canonical neurons in plain Galva; `examples/neurons.gva` runs the microcircuit; surrogate-gradient BPTT trains any declared neuron through its own differentiated dynamics (gradient verified against finite differences, XOR learned end-to-end); the compiled backend still refuses spiking programs honestly |
-| M10 | Modalities and deployment: vision, audio, RL/agents, WASM/WebGPU, `serve` | planned |
+| M10 | Modalities and deployment: vision, audio, RL/agents, WASM/WebGPU, `serve` | in progress — `audio()` decodes WAV into `[time, channels]`, `spectrogram` slides a Hann window into `freq` (shared radix-2 FFT, byte-exact native parity), and `simulate`'s `input:` accepts time-varying tensor drives — every modality can now drive spikes; `train` on time-varying inputs is the named next slice |
 | M11 | Large models: GPT-OSS loads and generates, multi-GPU `spread` | planned |
 
 ## M0 — Foundations ✅
