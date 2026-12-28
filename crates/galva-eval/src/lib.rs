@@ -749,6 +749,9 @@ impl Interpreter {
             "spikes",
             "grid",
             "stdp",
+            "fastSigmoid",
+            "arctan",
+            "triangular",
             "str",
             "int",
             "float",
@@ -2041,6 +2044,12 @@ impl Interpreter {
             // train(model, data, epochs:, optimizer:, loss:) — ADR 0012.
             // The manual loop written once: slice a batch, forward, backward,
             // the optimizer returns fresh detached leaves, members rebind.
+            // A network's train dispatches to surrogate-gradient BPTT —
+            // the spiking path of SPEC §12.5, a different contract.
+            if let Some((_, Value::Network(net))) = args.first() {
+                let rest: Vec<(Option<String>, Value)> = args.iter().skip(1).cloned().collect();
+                return self.train_spiking(net, &rest, span);
+            }
             let Some((_, Value::LayerInstance(model))) = args.first() else {
                 return Err(RuntimeError::new(
                     span,
@@ -2687,6 +2696,10 @@ impl Interpreter {
         // so only `dist` is rewritten between evaluations.
         let eval_scope = new_env(Some(env.clone()));
         declare(&eval_scope, "dist", Value::Float(0.0));
+        // `rand` — a per-pair uniform draw in [0,1), deterministic under
+        // `seed:`. The literature's answer to symmetry: constant weights
+        // cancel the upstream gradient exactly (Σ_k dlogit_k = 0 always).
+        declare(&eval_scope, "rand", Value::Float(0.0));
         let evaluate =
             |expr: &Expr, dist: f64, interpreter: &mut Self| -> Result<f64, RuntimeError> {
                 assign(&eval_scope, "dist", Value::Float(dist));
@@ -2720,6 +2733,7 @@ impl Interpreter {
                     Some(arg) => evaluate(&arg.value, dist, self)?,
                     None => 1.0,
                 };
+                assign(&eval_scope, "rand", Value::Float(rng.uniform() as f64));
                 if (rng.uniform() as f64) < chance {
                     let weight = evaluate(&weight_expr.value, dist, self)?;
                     let delay = match delay_expr {
@@ -3030,6 +3044,24 @@ impl Interpreter {
                 ("a_plus".to_string(), Value::Float(get("a_plus", 0.01)?)),
                 ("a_minus".to_string(), Value::Float(get("a_minus", 0.0105)?)),
                 ("max".to_string(), Value::Float(get("max", 2.0)?)),
+            ]))));
+        }
+        if matches!(name, "fastSigmoid" | "arctan" | "triangular") {
+            // `fastSigmoid(beta:, gamma:)` — the surrogate rule of SPEC
+            // §12.5 as a value; bare `fastSigmoid` (uncalled) takes the
+            // defaults at the train call site.
+            let get = |key: &str, default: f64| -> Result<f64, RuntimeError> {
+                match args.iter().find(|(n, _)| n.as_deref() == Some(key)) {
+                    Some((_, v)) => as_float(v).ok_or_else(|| {
+                        RuntimeError::new(span, format!("{name}'s `{key}` is a number"))
+                    }),
+                    None => Ok(default),
+                }
+            };
+            return Ok(Value::Object(Rc::new(RefCell::new(vec![
+                ("kind".to_string(), Value::Text(Rc::new(name.to_string()))),
+                ("beta".to_string(), Value::Float(get("beta", 10.0)?)),
+                ("gamma".to_string(), Value::Float(get("gamma", 1.0)?)),
             ]))));
         }
         if name == "grid" {
@@ -3964,5 +3996,1232 @@ rec = brain.simulate(32ms, step: 0.1ms, input: {pre: 19.5mV, post: 20mV}, record
         );
         // And the depression never crosses zero — a synapse never inverts.
         assert!(synapse.weight >= 0.0);
+    }
+}
+
+// ===== Surrogate-gradient training of spiking networks (SPEC §12.5) =====
+//
+// Backpropagation through time where the recurrence is *the user's own
+// dynamics*: the per-step Jacobian of whatever `each step`/`when` blocks
+// were written is computed exactly, in forward-mode dual numbers — the
+// interpreter imposes no neuron model. The forward pass simulates true
+// spikes; the backward pass substitutes the surrogate derivative for the
+// Heaviside, the literature's standard (Zenke & Vogels 2021).
+
+/// A dual number: value plus derivatives w.r.t. a fixed seed vector —
+/// state members in declaration order, then `input`.
+#[derive(Clone)]
+struct Dual {
+    v: f64,
+    d: Vec<f64>,
+}
+
+impl Dual {
+    fn constant(v: f64, n: usize) -> Self {
+        Dual { v, d: vec![0.0; n] }
+    }
+    fn seed(v: f64, i: usize, n: usize) -> Self {
+        let mut d = vec![0.0; n];
+        d[i] = 1.0;
+        Dual { v, d }
+    }
+    fn add(&self, o: &Dual) -> Dual {
+        Dual {
+            v: self.v + o.v,
+            d: self.d.iter().zip(&o.d).map(|(a, b)| a + b).collect(),
+        }
+    }
+    fn sub(&self, o: &Dual) -> Dual {
+        Dual {
+            v: self.v - o.v,
+            d: self.d.iter().zip(&o.d).map(|(a, b)| a - b).collect(),
+        }
+    }
+    fn mul(&self, o: &Dual) -> Dual {
+        Dual {
+            v: self.v * o.v,
+            d: self
+                .d
+                .iter()
+                .zip(&o.d)
+                .map(|(a, b)| a * o.v + self.v * b)
+                .collect(),
+        }
+    }
+    fn div(&self, o: &Dual) -> Dual {
+        Dual {
+            v: self.v / o.v,
+            d: self
+                .d
+                .iter()
+                .zip(&o.d)
+                .map(|(a, b)| (a * o.v - self.v * b) / (o.v * o.v))
+                .collect(),
+        }
+    }
+    fn neg(&self) -> Dual {
+        Dual {
+            v: -self.v,
+            d: self.d.iter().map(|a| -a).collect(),
+        }
+    }
+    fn pow(&self, o: &Dual) -> Dual {
+        // d(u^w) = u^w · (w'·ln u + w·u'/u) — valid where u > 0; for the
+        // integer-exponent forms dynamics actually use, fall back to the
+        // power rule when the exponent is constant.
+        let v = self.v.powf(o.v);
+        if o.d.iter().all(|x| *x == 0.0) {
+            let k = self.v.powf(o.v - 1.0) * o.v;
+            Dual {
+                v,
+                d: self.d.iter().map(|a| a * k).collect(),
+            }
+        } else if self.v > 0.0 {
+            Dual {
+                v,
+                d: self
+                    .d
+                    .iter()
+                    .zip(&o.d)
+                    .map(|(a, b)| v * (b * self.v.ln() + o.v * a / self.v))
+                    .collect(),
+            }
+        } else {
+            // u ≤ 0 with a varying exponent is not differentiable — treat
+            // the exponent as constant; dynamics code uses integer powers.
+            let k = if o.v.fract() == 0.0 {
+                o.v * self.v.powf(o.v - 1.0)
+            } else {
+                0.0
+            };
+            Dual {
+                v,
+                d: self.d.iter().map(|a| a * k).collect(),
+            }
+        }
+    }
+    fn map1(&self, f: impl Fn(f64) -> f64, df: impl Fn(f64) -> f64) -> Dual {
+        let k = df(self.v);
+        Dual {
+            v: f(self.v),
+            d: self.d.iter().map(|a| a * k).collect(),
+        }
+    }
+}
+
+impl Interpreter {
+    /// Evaluate an expression in dual numbers inside a neuron step. `map`
+    /// holds the seeded names; other identifiers resolve to constants from
+    /// the neuron's environment. Anything outside the differentiable
+    /// arithmetic subset is an honest error.
+    fn eval_dual_expr(
+        &self,
+        expr: &Expr,
+        map: &std::collections::HashMap<String, Dual>,
+        const_env: &Env,
+        n: usize,
+    ) -> Result<Dual, RuntimeError> {
+        let unsupported = |what: &str| {
+            RuntimeError::new(
+                expr.span,
+                format!(
+                    "{what} is outside the differentiable subset usable in neuron dynamics while training"
+                ),
+            )
+        };
+        match &expr.kind {
+            ExprKind::Int(raw) | ExprKind::Float(raw) => {
+                let v = raw.replace('_', "").parse::<f64>().map_err(|_| {
+                    RuntimeError::new(expr.span, format!("`{raw}` is not a valid number"))
+                })?;
+                Ok(Dual::constant(v, n))
+            }
+            ExprKind::Percent(raw) => {
+                let v = raw.replace('_', "").parse::<f64>().map_err(|_| {
+                    RuntimeError::new(expr.span, format!("`{raw}` is not a valid percent"))
+                })?;
+                Ok(Dual::constant(v / 100.0, n))
+            }
+            ExprKind::Unit { amount, unit, .. } => {
+                // Units erase at runtime (ADR 0021) — a quantity is a plain
+                // SI-base number, differentiable like any other.
+                let v = amount.replace('_', "").parse::<f64>().map_err(|_| {
+                    RuntimeError::new(expr.span, format!("`{amount}` is not a valid number"))
+                })?;
+                match galva_syntax::units::parse_unit(unit) {
+                    Some((_, scale)) => Ok(Dual::constant(v * scale, n)),
+                    None => Err(RuntimeError::new(
+                        expr.span,
+                        format!("`{unit}` is not a known unit"),
+                    )),
+                }
+            }
+            ExprKind::Ident(name) => {
+                if let Some(d) = map.get(name) {
+                    return Ok(d.clone());
+                }
+                match lookup(const_env, name).and_then(|v| as_float(&v)) {
+                    Some(f) => Ok(Dual::constant(f, n)),
+                    None => Err(RuntimeError::new(
+                        expr.span,
+                        format!("`{name}` is not a number the dynamics can differentiate through"),
+                    )),
+                }
+            }
+            ExprKind::Unary { op, operand } => {
+                let d = self.eval_dual_expr(operand, map, const_env, n)?;
+                match op {
+                    galva_syntax::ast::UnOp::Neg => Ok(d.neg()),
+                    galva_syntax::ast::UnOp::Not => {
+                        Ok(Dual::constant(if d.v == 0.0 { 1.0 } else { 0.0 }, n))
+                    }
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                use galva_syntax::ast::BinOp::*;
+                if matches!(op, And | Or) {
+                    let l = self.eval_dual_expr(left, map, const_env, n)?;
+                    let r = self.eval_dual_expr(right, map, const_env, n)?;
+                    let v = match op {
+                        And => (l.v != 0.0 && r.v != 0.0) as i32 as f64,
+                        _ => (l.v != 0.0 || r.v != 0.0) as i32 as f64,
+                    };
+                    return Ok(Dual::constant(v, n));
+                }
+                let l = self.eval_dual_expr(left, map, const_env, n)?;
+                let r = self.eval_dual_expr(right, map, const_env, n)?;
+                Ok(match op {
+                    Add => l.add(&r),
+                    Sub => l.sub(&r),
+                    Mul => l.mul(&r),
+                    Div => l.div(&r),
+                    Pow => l.pow(&r),
+                    Mod => {
+                        // (a mod b)' = a' — b's derivative is undefined at
+                        // discontinuities; dynamics code uses it rarely.
+                        l.map1(|x| x % r.v, |_| 1.0)
+                    }
+                    Lt => Dual::constant((l.v < r.v) as i32 as f64, n),
+                    LtEq => Dual::constant((l.v <= r.v) as i32 as f64, n),
+                    Gt => Dual::constant((l.v > r.v) as i32 as f64, n),
+                    GtEq => Dual::constant((l.v >= r.v) as i32 as f64, n),
+                    Eq => Dual::constant((l.v == r.v) as i32 as f64, n),
+                    NotEq => Dual::constant((l.v != r.v) as i32 as f64, n),
+                    _ => return Err(unsupported("this operator")),
+                })
+            }
+            ExprKind::Call { callee, args, .. } => {
+                let ExprKind::Ident(name) = &callee.kind else {
+                    return Err(unsupported("a non-builtin call"));
+                };
+                let vals: Vec<Dual> = args
+                    .iter()
+                    .map(|a| self.eval_dual_expr(&a.value, map, const_env, n))
+                    .collect::<Result<_, _>>()?;
+                let x = &vals[0];
+                Ok(match name.as_str() {
+                    "exp" => x.map1(f64::exp, f64::exp),
+                    "log" => x.map1(f64::ln, |x| 1.0 / x),
+                    "sqrt" => x.map1(f64::sqrt, |x| 0.5 / x.sqrt()),
+                    "abs" => x.map1(f64::abs, |x| x.signum()),
+                    "tanh" => x.map1(f64::tanh, |x| 1.0 - x.tanh().powi(2)),
+                    "sigmoid" => x.map1(
+                        |x| 1.0 / (1.0 + (-x).exp()),
+                        |x| {
+                            let s = 1.0 / (1.0 + (-x).exp());
+                            s * (1.0 - s)
+                        },
+                    ),
+                    "sin" => x.map1(f64::sin, f64::cos),
+                    "cos" => x.map1(f64::cos, |x| -x.sin()),
+                    "min" | "max" if vals.len() == 2 => {
+                        let take_first = if name.as_str() == "min" {
+                            vals[0].v <= vals[1].v
+                        } else {
+                            vals[0].v >= vals[1].v
+                        };
+                        if take_first {
+                            vals[0].clone()
+                        } else {
+                            vals[1].clone()
+                        }
+                    }
+                    _ => return Err(unsupported(&format!("the call `{name}`"))),
+                })
+            }
+            _ => Err(unsupported("this expression form")),
+        }
+    }
+
+    /// Run a statement block in dual numbers. Only the straight-line forms
+    /// dynamics actually use are in the subset; loops and exotic control
+    /// flow fail honestly rather than silently miscomputing a Jacobian.
+    fn eval_dual_stmts(
+        &mut self,
+        stmts: &[galva_syntax::ast::Stmt],
+        map: &mut std::collections::HashMap<String, Dual>,
+        const_env: &Env,
+        n: usize,
+    ) -> Result<(), RuntimeError> {
+        use galva_syntax::ast::AssignOp;
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Assign { targets, op, value } => {
+                    if targets.len() != 1 {
+                        return Err(RuntimeError::new(
+                            stmt.span,
+                            "destructuring is outside the differentiable subset while training",
+                        ));
+                    }
+                    let ExprKind::Ident(name) = &targets[0].kind else {
+                        return Err(RuntimeError::new(
+                            stmt.span,
+                            "dynamics assign plain names while training",
+                        ));
+                    };
+                    let rhs = self.eval_dual_expr(value, map, const_env, n)?;
+                    let out = match op {
+                        AssignOp::Assign => rhs,
+                        AssignOp::Add => map
+                            .get(name)
+                            .ok_or_else(|| {
+                                RuntimeError::new(stmt.span, format!("`{name}` has no value yet"))
+                            })?
+                            .add(&rhs),
+                        AssignOp::Sub => map
+                            .get(name)
+                            .ok_or_else(|| {
+                                RuntimeError::new(stmt.span, format!("`{name}` has no value yet"))
+                            })?
+                            .sub(&rhs),
+                        AssignOp::Mul => map
+                            .get(name)
+                            .ok_or_else(|| {
+                                RuntimeError::new(stmt.span, format!("`{name}` has no value yet"))
+                            })?
+                            .mul(&rhs),
+                        AssignOp::Div => map
+                            .get(name)
+                            .ok_or_else(|| {
+                                RuntimeError::new(stmt.span, format!("`{name}` has no value yet"))
+                            })?
+                            .div(&rhs),
+                    };
+                    map.insert(name.clone(), out);
+                }
+                StmtKind::Const { name, value, .. } => {
+                    let d = self.eval_dual_expr(value, map, const_env, n)?;
+                    map.insert(name.name.clone(), d);
+                }
+                StmtKind::If {
+                    branches,
+                    else_body,
+                } => {
+                    let mut ran = false;
+                    for (cond, body) in branches {
+                        let c = self.eval_dual_expr(cond, map, const_env, n)?;
+                        if c.v != 0.0 {
+                            self.eval_dual_stmts(&body.stmts, map, const_env, n)?;
+                            ran = true;
+                            break;
+                        }
+                    }
+                    if !ran && let Some(body) = else_body {
+                        self.eval_dual_stmts(&body.stmts, map, const_env, n)?;
+                    }
+                }
+                StmtKind::Expr(e) => {
+                    // Calls like `spike()` and `pause(2ms)` change the event
+                    // side-channel, not the differentiable state — evaluating
+                    // them would be meaningless; skip them, the caller reads
+                    // their effects from the block's own semantics.
+                    let harmless = matches!(
+                        &e.kind,
+                        ExprKind::Call { callee, .. }
+                            if matches!(&callee.kind, ExprKind::Ident(n)
+                                if n == "spike" || n == "pause")
+                    );
+                    if !harmless {
+                        self.eval_dual_expr(e, map, const_env, n)?;
+                    }
+                }
+                other => {
+                    return Err(RuntimeError::new(
+                        stmt.span,
+                        format!(
+                            "{other:?} is outside the differentiable subset usable in neuron dynamics while training"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Interpreter {
+    /// `train(brain, examples, output:, duration:, step:, lr:, epochs:,
+    /// readout:, surrogate:)` — surrogate-gradient BPTT, SPEC §12.5.
+    fn train_spiking(
+        &mut self,
+        net: &Rc<RefCell<Network>>,
+        args: &[(Option<String>, Value)],
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        let named = |key: &str| args.iter().find(|(n, _)| n.as_deref() == Some(key));
+        let num = |key: &str, default: Option<f64>| -> Result<f64, RuntimeError> {
+            match named(key) {
+                Some((_, v)) => as_float(v)
+                    .ok_or_else(|| RuntimeError::new(span, format!("train's `{key}` is a number"))),
+                None => {
+                    default.ok_or_else(|| RuntimeError::new(span, format!("train needs `{key}:`")))
+                }
+            }
+        };
+        let mut positional = args.iter().filter(|(n, _)| n.is_none());
+        let Some((_, examples_v)) = positional.next() else {
+            return Err(RuntimeError::new(
+                span,
+                "train on a network takes the examples list — `train(brain, examples, output: \"…\", duration: …)`",
+            ));
+        };
+        let output_name = match named("output") {
+            Some((_, Value::Text(t))) => t.to_string(),
+            _ => {
+                return Err(RuntimeError::new(
+                    span,
+                    "train needs `output:` — the name of the readout population, as text",
+                ));
+            }
+        };
+        let duration = num("duration", None)?;
+        let step = num("step", None)?;
+        if duration <= 0.0 || step <= 0.0 {
+            return Err(RuntimeError::new(
+                span,
+                "train's duration and step must be positive",
+            ));
+        }
+        let lr = num("lr", Some(0.001))?;
+        let epochs = num("epochs", Some(1.0))?.max(1.0) as usize;
+        let target_rate = num("target_rate", Some(0.0))?;
+        let rate_penalty = num("rate_penalty", Some(0.0))?;
+        let readout_max = match named("readout") {
+            Some((_, Value::Builtin("sum"))) => false,
+            Some((_, Value::Text(t))) if t.as_str() == "sum" => false,
+            _ => true,
+        };
+        // `fastSigmoid` bare, or a rule object from fastSigmoid(beta:,
+        // gamma:) / arctan(…) / triangular(…).
+        let (surrogate, s_beta, s_gamma) = match named("surrogate") {
+            Some((_, Value::Builtin(name))) => (*name, 10.0, 1.0),
+            Some((_, Value::Object(entries))) => {
+                let borrowed = entries.borrow();
+                let kind = borrowed
+                    .iter()
+                    .find(|(k, _)| k == "kind")
+                    .and_then(|(_, v)| {
+                        if let Value::Text(t) = v {
+                            Some(t.to_string())
+                        } else {
+                            None
+                        }
+                    });
+                let get = |key: &str, default: f64| {
+                    borrowed
+                        .iter()
+                        .find(|(k, _)| k == key)
+                        .and_then(|(_, v)| as_float(v))
+                        .unwrap_or(default)
+                };
+                let kind: &'static str = match kind.as_deref() {
+                    Some("arctan") => "arctan",
+                    Some("triangular") => "triangular",
+                    _ => "fastSigmoid",
+                };
+                (kind, get("beta", 10.0), get("gamma", 1.0))
+            }
+            _ => ("fastSigmoid", 10.0, 1.0),
+        };
+        let sig_prime = move |x: f64| -> f64 {
+            match surrogate {
+                "arctan" => {
+                    s_gamma * s_beta / (1.0 + (std::f64::consts::PI * s_beta * x / 2.0).powi(2))
+                }
+                "triangular" => {
+                    if x.abs() < 1.0 / s_beta {
+                        s_gamma * (1.0 - s_beta * x.abs())
+                    } else {
+                        0.0
+                    }
+                }
+                _ => s_gamma / (1.0 + s_beta * x.abs()).powi(2),
+            }
+        };
+        let Value::List(items) = examples_v else {
+            return Err(RuntimeError::new(span, "train's examples must be a list"));
+        };
+        let mut examples: Vec<(Vec<(String, f64)>, usize)> = Vec::new();
+        for item in items.borrow().iter() {
+            let Value::Object(fields) = item else {
+                return Err(RuntimeError::new(
+                    span,
+                    "each example is a record `{input: {…}, class: n}`",
+                ));
+            };
+            let borrowed = fields.borrow();
+            let class = borrowed
+                .iter()
+                .find(|(k, _)| k == "class")
+                .and_then(|(_, v)| as_float(v))
+                .ok_or_else(|| RuntimeError::new(span, "each example needs `class:`"))?
+                as usize;
+            let input = match borrowed.iter().find(|(k, _)| k == "input") {
+                Some((_, Value::Object(drives))) => drives
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| {
+                        as_float(v)
+                            .map(|f| (k.clone(), f))
+                            .ok_or_else(|| RuntimeError::new(span, "example drives are numbers"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => {
+                    return Err(RuntimeError::new(
+                        span,
+                        "each example needs `input:` — a record of population drives",
+                    ));
+                }
+            };
+            examples.push((input, class));
+        }
+        if examples.is_empty() {
+            return Err(RuntimeError::new(span, "train needs at least one example"));
+        }
+
+        let (pop_names, output_index) = {
+            let borrowed = net.borrow();
+            let names: Vec<String> = borrowed
+                .populations
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect();
+            let idx = names
+                .iter()
+                .position(|n| n == &output_name)
+                .ok_or_else(|| {
+                    RuntimeError::new(
+                        span,
+                        format!(
+                            "output population `{output_name}` is not in this network — it has: {}",
+                            names.join(", ")
+                        ),
+                    )
+                })?;
+            (names, idx)
+        };
+        let steps = (duration / step).round() as usize;
+        let mut final_loss = 0.0;
+        for _epoch in 0..epochs {
+            for (drives, class) in &examples {
+                let (loss, grads) = self.train_example(
+                    net,
+                    &pop_names,
+                    output_index,
+                    drives,
+                    *class,
+                    steps,
+                    step,
+                    readout_max,
+                    &sig_prime,
+                    target_rate,
+                    rate_penalty,
+                    span,
+                )?;
+                final_loss = loss;
+                let mut borrowed = net.borrow_mut();
+                for (ci, syn_grads) in grads.iter().enumerate() {
+                    for (si, g) in syn_grads.iter().enumerate() {
+                        borrowed.connections[ci].synapses[si].weight -= lr * g;
+                    }
+                }
+            }
+        }
+        Ok(Value::Object(Rc::new(RefCell::new(vec![(
+            "loss".to_string(),
+            Value::Float(final_loss),
+        )]))))
+    }
+}
+
+/// One event block's trace for one step.
+struct EventTrace {
+    emits_spike: bool,
+    /// The surrogate argument and its direction at the event's input state.
+    x_v: f64,
+    x_g: Vec<f64>,
+    /// The event's Jacobian (input-state → output-state); identity when the
+    /// condition did not fire.
+    j_evt: Vec<Vec<f64>>,
+}
+
+/// One neuron's trace for one step — everything the backward sweep needs.
+struct StepTrace {
+    /// ∂(mid state)/∂(in state) — the dynamics Jacobian.
+    j_dyn: Vec<Vec<f64>>,
+    /// ∂(mid state)/∂input.
+    c: Vec<f64>,
+    events: Vec<EventTrace>,
+    /// The neuron's state at the step's end (post-events).
+    state: Vec<f64>,
+}
+
+struct TrainNeuron {
+    env: Env,
+    refractory_until: f64,
+}
+
+impl Interpreter {
+    /// One example's instrumented forward plus the adjoint sweep — returns
+    /// (cross-entropy loss, per-connection weight gradients).
+    #[allow(clippy::too_many_arguments)]
+    fn train_example(
+        &mut self,
+        net: &Rc<RefCell<Network>>,
+        pop_names: &[String],
+        output_index: usize,
+        drives: &[(String, f64)],
+        class: usize,
+        steps: usize,
+        step: f64,
+        readout_max: bool,
+        sig_prime: &dyn Fn(f64) -> f64,
+        target_rate: f64,
+        rate_penalty: f64,
+        span: Span,
+    ) -> Result<(f64, Vec<Vec<f64>>), RuntimeError> {
+        // ---- instantiate, same semantics as simulate ----
+        let mut populations: Vec<(Rc<NeuronDef>, Vec<String>, Vec<TrainNeuron>)> = Vec::new();
+        for pname in pop_names {
+            let (def, count, members) = {
+                let borrowed = net.borrow();
+                let pop = borrowed
+                    .populations
+                    .iter()
+                    .find(|(n, _)| n == pname)
+                    .ok_or_else(|| RuntimeError::new(span, format!("no population `{pname}`")))?
+                    .1
+                    .clone();
+                let pb = pop.borrow();
+                let names: Vec<String> = pb
+                    .def
+                    .members
+                    .iter()
+                    .filter_map(|s| match &s.kind {
+                        StmtKind::Assign { targets, .. } => match &targets[0].kind {
+                            ExprKind::Ident(n) => Some(n.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect();
+                (pb.def.clone(), pb.count, names)
+            };
+            let mut neurons = Vec::new();
+            for _ in 0..count {
+                let scope = new_env(Some(def.env.clone()));
+                self.bind_params(
+                    &def.params,
+                    def.overrides
+                        .iter()
+                        .map(|(n, v)| (Some(n.clone()), v.clone()))
+                        .collect(),
+                    &scope,
+                    span,
+                )?;
+                for stmt in &def.members {
+                    let StmtKind::Assign { targets, value, .. } = &stmt.kind else {
+                        continue;
+                    };
+                    let ExprKind::Ident(member) = &targets[0].kind else {
+                        continue;
+                    };
+                    let v = self.expr(value, &scope)?;
+                    declare(&scope, member, v);
+                }
+                neurons.push(TrainNeuron {
+                    env: scope,
+                    refractory_until: 0.0,
+                });
+            }
+            populations.push((def, members, neurons));
+        }
+        let n_pops = populations.len();
+        // [src pop][src neuron] → (tgt pop, tgt neuron, conn idx, syn idx)
+        #[allow(clippy::type_complexity)]
+        let adjacency: Vec<Vec<Vec<(usize, usize, usize, usize)>>> = {
+            let mut built: Vec<_> = populations
+                .iter()
+                .map(|(_, _, neurons)| vec![Vec::new(); neurons.len()])
+                .collect();
+            let borrowed = net.borrow();
+            for (ci, conn) in borrowed.connections.iter().enumerate() {
+                for (si, syn) in conn.synapses.iter().enumerate() {
+                    built[conn.source][syn.src_neuron].push((conn.target, syn.tgt_neuron, ci, si));
+                }
+            }
+            built
+        };
+        let weights: Vec<Vec<f64>> = net
+            .borrow()
+            .connections
+            .iter()
+            .map(|c| c.synapses.iter().map(|s| s.weight).collect())
+            .collect();
+        let delay_steps: Vec<Vec<u64>> = net
+            .borrow()
+            .connections
+            .iter()
+            .map(|c| {
+                c.synapses
+                    .iter()
+                    .map(|s| (s.delay / step).round().max(1.0) as u64)
+                    .collect()
+            })
+            .collect();
+        // Static scan of each event block: does it call spike()? does it
+        // call pause(), and with what argument expression?
+        fn expr_has_call(e: &Expr, name: &str) -> bool {
+            match &e.kind {
+                ExprKind::Call { callee, args, .. } => {
+                    matches!(&callee.kind, ExprKind::Ident(n) if n == name)
+                        || args.iter().any(|a| expr_has_call(&a.value, name))
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    expr_has_call(left, name) || expr_has_call(right, name)
+                }
+                ExprKind::Unary { operand, .. } => expr_has_call(operand, name),
+                ExprKind::Member { object, .. } => expr_has_call(object, name),
+                ExprKind::Index { object, indices } => {
+                    expr_has_call(object, name) || indices.iter().any(|i| expr_has_call(i, name))
+                }
+                ExprKind::At { object, spec } => {
+                    expr_has_call(object, name) || expr_has_call(spec, name)
+                }
+                _ => false,
+            }
+        }
+        fn stmts_have_call(stmts: &[galva_syntax::ast::Stmt], name: &str) -> bool {
+            stmts.iter().any(|s| match &s.kind {
+                StmtKind::Expr(e) => expr_has_call(e, name),
+                StmtKind::Assign { value, .. } | StmtKind::Const { value, .. } => {
+                    expr_has_call(value, name)
+                }
+                StmtKind::If {
+                    branches,
+                    else_body,
+                } => {
+                    branches
+                        .iter()
+                        .any(|(c, b)| expr_has_call(c, name) || stmts_have_call(&b.stmts, name))
+                        || else_body
+                            .as_ref()
+                            .is_some_and(|b| stmts_have_call(&b.stmts, name))
+                }
+                StmtKind::While { cond, body }
+                | StmtKind::Every {
+                    period: cond, body, ..
+                } => expr_has_call(cond, name) || stmts_have_call(b_statements(body), name),
+                _ => false,
+            })
+        }
+        fn b_statements(b: &galva_syntax::ast::Block) -> &[galva_syntax::ast::Stmt] {
+            &b.stmts
+        }
+        fn find_pause_arg(stmts: &[galva_syntax::ast::Stmt]) -> Option<Expr> {
+            for s in stmts {
+                if let StmtKind::Expr(e) = &s.kind
+                    && let ExprKind::Call { callee, args, .. } = &e.kind
+                    && matches!(&callee.kind, ExprKind::Ident(n) if n == "pause")
+                    && let Some(arg) = args.first()
+                {
+                    return Some(arg.value.clone());
+                }
+            }
+            None
+        }
+        let event_meta: Vec<Vec<(bool, Option<Expr>)>> = populations
+            .iter()
+            .map(|(def, _, _)| {
+                def.events
+                    .iter()
+                    .map(|(_, body)| {
+                        (
+                            stmts_have_call(&body.stmts, "spike"),
+                            find_pause_arg(&body.stmts),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+
+        // ---- instrumented forward ----
+        let mut deliveries: Vec<Vec<(usize, usize, f64)>> =
+            (0..=steps).map(|_| Vec::new()).collect();
+        let mut trace: Vec<Vec<Vec<StepTrace>>> = Vec::with_capacity(steps);
+        let mut spiked: Vec<Vec<Vec<bool>>> = vec![
+            populations
+                .iter()
+                .map(|(_, _, n)| vec![false; n.len()])
+                .collect();
+            steps
+        ];
+        for i in 0..steps {
+            let t = i as f64 * step;
+            let mut inputs: Vec<Vec<f64>> = populations
+                .iter()
+                .enumerate()
+                .map(|(pidx, (_, _, neurons))| {
+                    let drive = drives
+                        .iter()
+                        .find(|(n, _)| n == &pop_names[pidx])
+                        .map(|(_, v)| *v)
+                        .unwrap_or(0.0);
+                    vec![drive; neurons.len()]
+                })
+                .collect();
+            for &(tp, tn, w) in &deliveries[i] {
+                inputs[tp][tn] += w;
+            }
+            let mut step_traces: Vec<Vec<StepTrace>> = Vec::with_capacity(n_pops);
+            for (pidx, (def, members, neurons)) in populations.iter_mut().enumerate() {
+                let nstates = members.len();
+                let nseeds = nstates + 1;
+                let mut pop_traces = Vec::with_capacity(neurons.len());
+                for (nidx, neuron) in neurons.iter_mut().enumerate() {
+                    let state_in: Vec<f64> = members
+                        .iter()
+                        .map(|m| {
+                            lookup(&neuron.env, m)
+                                .and_then(|v| as_float(&v))
+                                .unwrap_or(0.0)
+                        })
+                        .collect();
+                    let in_refractory = t < neuron.refractory_until;
+                    // --- dynamics: seeded with state + input ---
+                    let mut dyn_map: std::collections::HashMap<String, Dual> =
+                        std::collections::HashMap::new();
+                    for (si, mname) in members.iter().enumerate() {
+                        dyn_map.insert(mname.clone(), Dual::seed(state_in[si], si, nseeds));
+                    }
+                    dyn_map.insert(
+                        "input".to_string(),
+                        Dual::seed(inputs[pidx][nidx], nstates, nseeds),
+                    );
+                    if !in_refractory {
+                        for (var, body) in &def.dynamics {
+                            dyn_map.insert(var.name.clone(), Dual::constant(step, nseeds));
+                            self.eval_dual_stmts(&body.stmts, &mut dyn_map, &neuron.env, nseeds)?;
+                        }
+                    }
+                    let mut j_dyn = vec![vec![0.0; nseeds]; nstates];
+                    let mut c = vec![0.0; nstates];
+                    for (r, mname) in members.iter().enumerate() {
+                        if let Some(d) = dyn_map.get(mname) {
+                            j_dyn[r] = d.d.clone();
+                            c[r] = d.d[nstates];
+                        }
+                    }
+                    // --- events: fresh seeds on the mid state, chained ---
+                    let mut cur_state: Vec<f64> = members
+                        .iter()
+                        .map(|m| dyn_map.get(m).map(|d| d.v).unwrap_or(0.0))
+                        .collect();
+                    let mut events = Vec::with_capacity(def.events.len());
+                    for (eidx, (cond, body)) in def.events.iter().enumerate() {
+                        let mut ev_map: std::collections::HashMap<String, Dual> =
+                            std::collections::HashMap::new();
+                        for (si, mname) in members.iter().enumerate() {
+                            ev_map.insert(mname.clone(), Dual::seed(cur_state[si], si, nseeds));
+                        }
+                        ev_map.insert(
+                            "input".to_string(),
+                            Dual::seed(inputs[pidx][nidx], nstates, nseeds),
+                        );
+                        let x_dual = match &cond.kind {
+                            ExprKind::Binary { op, left, right }
+                                if matches!(
+                                    op,
+                                    galva_syntax::ast::BinOp::Lt
+                                        | galva_syntax::ast::BinOp::LtEq
+                                        | galva_syntax::ast::BinOp::Gt
+                                        | galva_syntax::ast::BinOp::GtEq
+                                        | galva_syntax::ast::BinOp::Eq
+                                        | galva_syntax::ast::BinOp::NotEq
+                                ) =>
+                            {
+                                let l = self.eval_dual_expr(left, &ev_map, &neuron.env, nseeds)?;
+                                let r = self.eval_dual_expr(right, &ev_map, &neuron.env, nseeds)?;
+                                (l.sub(&r), *op)
+                            }
+                            _ => (
+                                self.eval_dual_expr(cond, &ev_map, &neuron.env, nseeds)?,
+                                galva_syntax::ast::BinOp::NotEq,
+                            ),
+                        };
+                        let (x_dual, fired) = {
+                            let (d, op) = x_dual;
+                            let f = match op {
+                                galva_syntax::ast::BinOp::Lt => d.v < 0.0,
+                                galva_syntax::ast::BinOp::LtEq => d.v <= 0.0,
+                                galva_syntax::ast::BinOp::Gt => d.v > 0.0,
+                                galva_syntax::ast::BinOp::GtEq => d.v >= 0.0,
+                                galva_syntax::ast::BinOp::Eq => d.v == 0.0,
+                                _ => d.v != 0.0,
+                            };
+                            (d, f)
+                        };
+                        let mut j_evt: Vec<Vec<f64>> = (0..nstates)
+                            .map(|r| {
+                                (0..nseeds)
+                                    .map(|cc| if cc == r { 1.0 } else { 0.0 })
+                                    .collect()
+                            })
+                            .collect();
+                        if fired {
+                            self.eval_dual_stmts(&body.stmts, &mut ev_map, &neuron.env, nseeds)?;
+                            for (r, mname) in members.iter().enumerate() {
+                                if let Some(d) = ev_map.get(mname) {
+                                    j_evt[r] = d.d.clone();
+                                }
+                            }
+                            if let Some(arg) = &event_meta[pidx][eidx].1 {
+                                let p = self.eval_dual_expr(arg, &ev_map, &neuron.env, nseeds)?;
+                                neuron.refractory_until = t + p.v;
+                            }
+                            if event_meta[pidx][eidx].0 {
+                                spiked[i][pidx][nidx] = true;
+                                for &(tp, tn, ci, si) in &adjacency[pidx][nidx] {
+                                    let d = delay_steps[ci][si] as usize;
+                                    let w = weights[ci][si];
+                                    if i + d <= steps {
+                                        deliveries[i + d].push((tp, tn, w));
+                                    }
+                                }
+                            }
+                        }
+                        cur_state = members
+                            .iter()
+                            .map(|m| ev_map.get(m).map(|d| d.v).unwrap_or(0.0))
+                            .collect();
+                        events.push(EventTrace {
+                            emits_spike: event_meta[pidx][eidx].0 && fired,
+                            x_v: x_dual.v,
+                            x_g: x_dual.d[..nstates].to_vec(),
+                            j_evt,
+                        });
+                    }
+                    for (mname, v) in members.iter().zip(&cur_state) {
+                        assign(&neuron.env, mname, Value::Float(*v));
+                    }
+                    pop_traces.push(StepTrace {
+                        j_dyn,
+                        c,
+                        events,
+                        state: cur_state,
+                    });
+                }
+                step_traces.push(pop_traces);
+            }
+            trace.push(step_traces);
+        }
+
+        // ---- logits, softmax, loss, injected adjoints ----
+        let out_pop = &trace[0][output_index];
+        let n_out = out_pop.len();
+        let vidx = 0; // the first declared state member is the readout variable
+        let logits: Vec<f64> = (0..n_out)
+            .map(|j| {
+                if readout_max {
+                    trace
+                        .iter()
+                        .map(|s| s[output_index][j].state[vidx])
+                        .fold(f64::NEG_INFINITY, f64::max)
+                } else {
+                    trace.iter().map(|s| s[output_index][j].state[vidx]).sum()
+                }
+            })
+            .collect();
+        let maxlogit = logits.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = logits.iter().map(|l| (l - maxlogit).exp()).collect();
+        let z: f64 = exps.iter().sum();
+        let class_idx = class.min(n_out.saturating_sub(1));
+        let loss = -(exps[class_idx] / z).ln();
+        let dlogit: Vec<f64> = (0..n_out)
+            .map(|k| exps[k] / z - if k == class_idx { 1.0 } else { 0.0 })
+            .collect();
+
+        // ---- backward sweep ----
+        let mut delta: Vec<Vec<Vec<Vec<f64>>>> = trace
+            .iter()
+            .map(|st| {
+                st.iter()
+                    .map(|p| p.iter().map(|n| vec![0.0; n.state.len()]).collect())
+                    .collect()
+            })
+            .collect();
+        let mut g_spike: Vec<Vec<Vec<f64>>> = trace
+            .iter()
+            .map(|st| st.iter().map(|p| vec![0.0; p.len()]).collect())
+            .collect();
+        for (t, dt_slice) in delta.iter_mut().enumerate().take(steps) {
+            for j in 0..n_out {
+                let inject = if readout_max {
+                    // logit_j = max over t of v_j(t) — gradient flows to the
+                    // argmax step only.
+                    let mut best = 0usize;
+                    let mut best_v = f64::NEG_INFINITY;
+                    for (tt, s) in trace.iter().enumerate() {
+                        let v = s[output_index][j].state[vidx];
+                        if v > best_v {
+                            best_v = v;
+                            best = tt;
+                        }
+                    }
+                    if t == best { dlogit[j] } else { 0.0 }
+                } else {
+                    dlogit[j]
+                };
+                dt_slice[output_index][j][vidx] += inject;
+            }
+        }
+        // Firing-rate regularisation (SPEC §12.5): every spiking population
+        // that receives synapses and is not the output is pulled toward the
+        // target count — injected at every step's surrogate, since each
+        // spike variable contributes one to the count.
+        if rate_penalty != 0.0 {
+            let borrowed = net.borrow();
+            let regulated: std::collections::HashSet<usize> =
+                borrowed.connections.iter().map(|c| c.target).collect();
+            drop(borrowed);
+            for p in 0..n_pops {
+                if p == output_index || !regulated.contains(&p) {
+                    continue;
+                }
+                for n in 0..trace[0][p].len() {
+                    let count: f64 = (0..steps).filter(|&t| spiked[t][p][n]).count() as f64;
+                    let pull = rate_penalty * (count - target_rate);
+                    for gs in g_spike.iter_mut().take(steps) {
+                        gs[p][n] += pull;
+                    }
+                }
+            }
+        }
+        let mut grads: Vec<Vec<f64>> = net
+            .borrow()
+            .connections
+            .iter()
+            .map(|c| vec![0.0; c.synapses.len()])
+            .collect();
+        for t in (0..steps).rev() {
+            // Per-neuron mid-state adjoint μ, then input gradients.
+            let mut g_input: Vec<Vec<f64>> =
+                (0..n_pops).map(|p| vec![0.0; trace[t][p].len()]).collect();
+            for p in 0..n_pops {
+                for n in 0..trace[t][p].len() {
+                    let nstates = trace[t][p][n].state.len();
+                    // δ at this step's output state, pulled back through the
+                    // event chain in reverse order.
+                    let mut mu = delta[t][p][n].clone();
+                    for ev in trace[t][p][n].events.iter().rev() {
+                        let mut next = vec![0.0; nstates];
+                        for r in 0..nstates {
+                            for q in 0..nstates {
+                                next[q] += ev.j_evt[r][q] * mu[r];
+                            }
+                        }
+                        mu = next;
+                        if ev.emits_spike || g_spike[t][p][n] != 0.0 {
+                            let s = sig_prime(ev.x_v) * g_spike[t][p][n];
+                            for q in 0..nstates {
+                                mu[q] += s * ev.x_g[q];
+                            }
+                        }
+                    }
+                    // Input gradient and the contribution one step back
+                    // through the dynamics Jacobian.
+                    let mut gin = 0.0;
+                    for r in 0..nstates {
+                        gin += mu[r] * trace[t][p][n].c[r];
+                    }
+                    g_input[p][n] = gin;
+                    if t > 0 {
+                        for q in 0..nstates {
+                            let mut acc = 0.0;
+                            for r in 0..nstates {
+                                acc += trace[t][p][n].j_dyn[r][q] * mu[r];
+                            }
+                            delta[t - 1][p][n][q] += acc;
+                        }
+                    }
+                }
+            }
+            // Synapse gradients and upstream surrogate injection.
+            let borrowed = net.borrow();
+            for (ci, conn) in borrowed.connections.iter().enumerate() {
+                for (si, syn) in conn.synapses.iter().enumerate() {
+                    let d = delay_steps[ci][si] as usize;
+                    if d > t {
+                        continue;
+                    }
+                    let emit = t - d;
+                    let g_in = g_input[conn.target][syn.tgt_neuron];
+                    grads[ci][si] += g_in
+                        * if spiked[emit][conn.source][syn.src_neuron] {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                    g_spike[emit][conn.source][syn.src_neuron] += weights[ci][si] * g_in;
+                }
+            }
+        }
+        Ok((loss, grads))
+    }
+}
+
+#[cfg(test)]
+mod train_tests {
+    //! The gradient itself is checked the repository's way — finite
+    //! differences on the smooth part (a synapse into a non-spiking
+    //! readout, where the loss is genuinely differentiable in the weight
+    //! while upstream spikes are fixed), then learning asserted on the
+    //! weights themselves.
+    use super::*;
+
+    fn build(source: &str) -> (Interpreter, Rc<RefCell<Network>>) {
+        let parsed = galva_syntax::parser::parse_str(source);
+        assert!(!parsed.diagnostics.has_errors(), "the program parses");
+        let path = std::path::Path::new("/tmp/train-test.gva");
+        let mut interp = Interpreter::new();
+        if let Err(e) = interp.run_file(&parsed.program, path) {
+            panic!("the run succeeds: {}", e.message);
+        }
+        let scope = interp.global_scope.as_ref().expect("a global scope");
+        let brain = lookup(scope, "brain").expect("brain exists");
+        let Value::Network(net) = brain else {
+            panic!("brain is a network");
+        };
+        (interp, net)
+    }
+
+    const NET: &str = r#"
+neuron LIF(tau = 20ms, rest = -65mV, threshold = -50mV) {
+  voltage = rest
+  each step dt {
+    voltage += (rest - voltage + input) / tau * dt
+  }
+  when voltage >= threshold {
+    spike()
+    voltage = rest
+    pause(2ms)
+  }
+}
+neuron Readout() {
+  v = 0
+  each step dt {
+    v += input * dt
+  }
+}
+brain = network(stim: LIF * 1, answer: Readout * 2)
+brain.connect(stim, answer, weight: 50mV, seed: 1)
+"#;
+
+    #[test]
+    fn bptt_gradient_matches_finite_differences() {
+        let (mut interp, net) = build(NET);
+        let names = ["stim".to_string(), "answer".to_string()];
+        let drives = vec![("stim".to_string(), 0.02)];
+        let sig = |x: f64| 1.0 / (1.0 + 10.0 * x.abs()).powi(2);
+        let span = galva_diagnostics::Span::new(0, 0);
+        let args = (
+            &net,
+            &names[..],
+            1usize, // output_index
+            &drives,
+            0usize, // class
+            400usize,
+            0.0001f64,
+            true,
+        );
+        let (loss0, grads) = interp
+            .train_example(
+                args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7, &sig, 0.0, 0.0,
+                span,
+            )
+            .unwrap_or_else(|e| panic!("train_example runs: {}", e.message));
+        assert!(loss0.is_finite(), "loss is finite: {loss0}");
+        // Central difference on the first synapse's weight — 1e-6 is far
+        // below any spike-flipping scale.
+        let h = 1e-6;
+        net.borrow_mut().connections[0].synapses[0].weight += h;
+        let (lp, _) = interp
+            .train_example(
+                args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7, &sig, 0.0, 0.0,
+                span,
+            )
+            .unwrap_or_else(|e| panic!("perturbed forward: {}", e.message));
+        net.borrow_mut().connections[0].synapses[0].weight -= 2.0 * h;
+        let (lm, _) = interp
+            .train_example(
+                args.0, args.1, args.2, args.3, args.4, args.5, args.6, args.7, &sig, 0.0, 0.0,
+                span,
+            )
+            .unwrap_or_else(|e| panic!("perturbed forward: {}", e.message));
+        net.borrow_mut().connections[0].synapses[0].weight += h;
+        let numeric = (lp - lm) / (2.0 * h);
+        let analytic = grads[0][0];
+        assert!(
+            (numeric - analytic).abs() < 1e-6 * (1.0 + numeric.abs()),
+            "BPTT says {analytic}, finite differences say {numeric}"
+        );
+    }
+
+    #[test]
+    fn training_pulls_the_right_synapse_up() {
+        // After learning, the stim synapse into the *correct* readout
+        // dominates the one into the wrong readout — learning asserted on
+        // the weights, not on a number moving.
+        let source = format!(
+            "{NET}
+examples = [{{input: {{stim: 20mV}}, class: 0}}]
+r = train(brain, examples, output: \"answer\", duration: 60ms, step: 0.1ms, epochs: 8, lr: 0.5)
+"
+        );
+        let (interp, net) = build(&source);
+        let borrowed = net.borrow();
+        let (w_correct, w_wrong) = (
+            borrowed.connections[0].synapses[0].weight,
+            borrowed.connections[0].synapses[1].weight,
+        );
+        assert!(
+            w_correct > w_wrong,
+            "the trained synapse {w_correct} must dominate {w_wrong}"
+        );
+        let scope = interp.global_scope.as_ref().unwrap();
+        let r = lookup(scope, "r").expect("train's return bound");
+        let Value::Object(entries) = r else {
+            panic!("train returns an object");
+        };
+        let loss = entries
+            .borrow()
+            .iter()
+            .find(|(k, _)| k == "loss")
+            .and_then(|(_, v)| as_float(v))
+            .expect("loss present");
+        assert!(
+            loss < std::f64::consts::LN_2,
+            "learned loss {loss} below chance ln2"
+        );
     }
 }

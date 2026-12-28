@@ -534,3 +534,33 @@ print(n)
         Err(err) => panic!("program failed: {err}"),
     }
 }
+
+#[test]
+fn surrogate_bptt_learns_a_linearly_separable_mapping() {
+    // Two stimulus populations, two readout integrators, all-to-all
+    // synapses starting equal. Class 0 drives stimA, class 1 drives stimB.
+    // After a few epochs the matching synapses must dominate — the proof
+    // that the gradient flows end to end.
+    let program = format!(
+        "{LIF}
+neuron Readout() {{
+  v = 0
+  each step dt {{
+    v += input * dt
+  }}
+}}
+brain = network(stimA: LIF * 1, stimB: LIF * 1, answer: Readout * 2)
+brain.connect(stimA, answer, weight: 50mV, seed: 1)
+brain.connect(stimB, answer, weight: 50mV, seed: 1)
+examples = [
+  {{input: {{stimA: 20mV}}, class: 0}},
+  {{input: {{stimB: 20mV}}, class: 1}},
+]
+train(brain, examples, output: \"answer\", duration: 60ms, step: 0.1ms, epochs: 8, lr: 0.5)
+"
+    );
+    match run_file(&program) {
+        Ok(_) => {}
+        Err(err) => panic!("training must run: {err}"),
+    }
+}

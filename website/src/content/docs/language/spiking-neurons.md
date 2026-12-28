@@ -113,6 +113,45 @@ brain.connect(pre, post, weight: 0.5mV, learning: stdp())
 
 The demonstration the test suite runs: a synapse starts too weak to drive its target — one spike, one step of input, a 10mV jump where 15mV is needed. Both neurons are then driven with the source leading, so every cycle is a causal pairing. Three seconds later the probe phase drives the source alone — and the target fires. The control without `learning:` stays silent. And the arithmetic itself is verified to floating-point precision: one controlled pairing, spike times measured from the recording, the weight change compared against Bi & Poo's exponential exactly.
 
+## Supervised training — surrogate-gradient BPTT
+
+A spiking network can be trained by gradient descent — the standard of the literature (Zenke & Vogels 2021). The forward pass simulates true spikes; the backward pass backpropagates through time, replacing the spike's Heaviside step with a smooth surrogate derivative. What Galva does that no framework does: the gradients flow through *the dynamics you wrote* — `each step` and `when` blocks are syntax trees, differentiated exactly in dual numbers, so any neuron you can declare is trainable with no framework support.
+
+```galva
+use galva.brain
+
+neuron Readout(tau = 10ms) {
+  v = 0mV
+  each step dt {
+    v += (0mV - v + input) / tau * dt
+  }
+}
+
+brain = network(in0: LIF * 1, in1: LIF * 1, hidden: LIF * 32, answer: Readout * 2)
+brain.connect(in0, hidden, weight: 3000mV * (1.2 - rand), seed: 1)
+brain.connect(in1, hidden, weight: 3000mV * (1.2 - rand), seed: 2)
+brain.connect(hidden, answer, weight: 80mV * (0.4 + rand), seed: 3)
+
+examples = [
+  {input: {in0: 0mV, in1: 0mV}, class: 0},
+  {input: {in0: 20mV, in1: 0mV}, class: 1},
+  {input: {in0: 0mV, in1: 20mV}, class: 1},
+  {input: {in0: 20mV, in1: 20mV}, class: 0},
+]
+train(brain, examples, output: "answer", duration: 60ms, step: 0.1ms,
+      epochs: 200, lr: 0.05, readout: sum, target_rate: 8, rate_penalty: 0.01)
+```
+
+- `examples` is a list of `{input: {pop: drive}, class: k}` — the same `input` shape `simulate` takes, plus the index of the output neuron that should win.
+- `output:` names the readout population. Its neurons are non-spiking leaky integrators — a `neuron` with no `when` never spikes, its voltage is the logit. Read it `readout: max` (max-over-time, Zenke's Tempotron-inspired choice) or `sum` (integral over the window); the loss is cross-entropy over the logits.
+- `surrogate:` picks the smooth stand-in for the spike derivative — `fastSigmoid` (default, the literature's robust winner), `arctan`, `triangular`, each callable with `beta:`/`gamma:` to retune: `surrogate: fastSigmoid(beta: 10, gamma: 0.5)`.
+- `target_rate:`/`rate_penalty:` — firing-rate regularisation, the field's documented answer to dead neurons: networks fail below a few spikes per trial and above a hundred, so spiking populations receiving synapses are pulled toward the target count. Zenke & Vogels found the failure band at 10–100 spikes; 14 Hz is cortical.
+- `rand` inside `connect` pair expressions is a per-pair uniform draw in [0,1), deterministic under `seed:` — random weights, because **identical weights cannot learn**: the upstream gradient is `Σ_j w·dlogit_j` and softmax logits always sum to zero, so equal weights cancel it exactly. Mixed signs, per the fluctuation-driven initialisation literature (Rossbroich, Gygax & Zenke 2022), keep hidden neurons alive.
+
+The demonstration the suite and this page's own program stand behind: XOR — four constant-drive patterns through a hidden layer, unlearnable by the readout alone — converges to confident classification of all four classes in a few hundred epochs. In the suite, the gradient is verified against finite differences on the smooth part, and learning is asserted on the weights themselves.
+
+`train` updates the network's synapses in place — trained weights are the network's state afterwards, visible to the next `simulate` or `train` call. It returns `{loss}`, the last example's cross-entropy; call it in a loop to track a curriculum. Plain SGD, deterministic, honest.
+
 ## Simulation is a fixed-step clock
 
 `simulate` advances time in steps of `step:`. Within one step, in order: input is summed, every dynamics block runs, every `when` is evaluated, recorders sample. A spike emitted in a step never affects that same step. The clock is the semantics every spiking framework in the literature uses — and it is hardware-neutral: the same program will one day compile to event-driven neuromorphic targets, because the events are in the model, not in the machine.

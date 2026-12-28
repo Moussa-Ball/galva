@@ -113,6 +113,45 @@ brain.connect(pre, post, weight: 0.5mV, learning: stdp())
 
 La démonstration que la suite de tests exécute : une synapse commence trop faible pour piloter sa cible — une impulsion, un pas d’entrée, un saut de 10 mV là où il en faut 15. Les deux neurones sont alors pilotés avec la source en tête, donc chaque cycle est un appariement causal. Trois secondes plus tard, la phase sonde ne pilote plus que la source — et la cible tire. Le contrôle sans `learning:` reste silencieux. Et l’arithmétique elle-même est vérifiée à la précision du flottant : un appariement contrôlé, les moments de pics mesurés dans l’enregistrement, le changement de poids comparé exactement à l’exponentielle de Bi & Poo.
 
+## Apprentissage supervisé — gradients de substitution (BPTT)
+
+Un réseau à impulsions s’entraîne par descente de gradient — la méthode standard de la littérature (Zenke & Vogels 2021). La passe avant simule de vraies impulsions ; la passe arrière rétropropage à travers le temps en remplaçant l’échelon de Heaviside de l’impulsion par une dérivée de substitution lisse. Ce que Galva fait et qu’aucun framework ne fait : les gradients traversent *la dynamique que vous avez écrite* — les blocs `each step` et `when` sont des arbres de syntaxe, dérivés exactement en nombres duaux ; tout neurone déclarable est entraînable sans aucun support du framework.
+
+```galva
+use galva.brain
+
+neuron Readout(tau = 10ms) {
+  v = 0mV
+  each step dt {
+    v += (0mV - v + input) / tau * dt
+  }
+}
+
+brain = network(in0: LIF * 1, in1: LIF * 1, hidden: LIF * 32, answer: Readout * 2)
+brain.connect(in0, hidden, weight: 3000mV * (1.2 - rand), seed: 1)
+brain.connect(in1, hidden, weight: 3000mV * (1.2 - rand), seed: 2)
+brain.connect(hidden, answer, weight: 80mV * (0.4 + rand), seed: 3)
+
+examples = [
+  {input: {in0: 0mV, in1: 0mV}, class: 0},
+  {input: {in0: 20mV, in1: 0mV}, class: 1},
+  {input: {in0: 0mV, in1: 20mV}, class: 1},
+  {input: {in0: 20mV, in1: 20mV}, class: 0},
+]
+train(brain, examples, output: "answer", duration: 60ms, step: 0.1ms,
+      epochs: 200, lr: 0.05, readout: sum, target_rate: 8, rate_penalty: 0.01)
+```
+
+- `examples` est une liste de `{input: {pop: drive}, class: k}` — la même forme d’`input` que `simulate`, plus l’index du neurone de sortie qui doit gagner.
+- `output:` nomme la population de lecture. Ses neurones sont des intégrateurs à fuite qui ne tirent pas — un `neuron` sans `when` n’émet jamais d’impulsion, son voltage fait office de logit. `readout: max` (maximum sur le temps, le choix Tempotron de Zenke) ou `sum` (intégrale sur la fenêtre) ; la perte est l’entropie croisée sur les logits.
+- `surrogate:` choisit le substitut lisse de la dérivée d’impulsion — `fastSigmoid` (défaut, le vainqueur robuste de la littérature), `arctan`, `triangular`, chacun ajustable par `beta:`/`gamma:` : `surrogate: fastSigmoid(beta: 10, gamma: 0.5)`.
+- `target_rate:`/`rate_penalty:` — la régularisation de taux de décharge, la réponse documentée du domaine aux neurones morts : un réseau échoue sous quelques impulsions par essai et au-dessus d’une centaine, donc les populations impulsionnelles recevant des synapses sont tirées vers le nombre cible. Zenke & Vogels ont mesuré la bande d’échec à 10–100 impulsions ; 14 Hz est le taux cortical.
+- `rand` dans les expressions par paire de `connect` est un tirage uniforme [0,1) par paire, déterministe sous `seed:` — des poids aléatoires, car **des poids identiques ne peuvent pas apprendre** : le gradient amont est `Σ_j w·dlogit_j` et les logits softmax somment toujours à zéro, donc des poids égaux l’annulent exactement. Des signes mixtes, selon l’initialisation par fluctuations (Rossbroich, Gygax & Zenke 2022), gardent les neurones cachés vivants.
+
+La démonstration que la suite et le programme de cette page défendent : XOR — quatre motifs d’entrée constants à travers une couche cachée, inapprenable par la lecture seule — converge vers une classification confiante des quatre classes en quelques centaines d’époques. Dans la suite, le gradient est vérifié contre des différences finies sur la partie lisse, et l’apprentissage est constaté sur les poids eux-mêmes.
+
+`train` met à jour les synapses du réseau en place — les poids entraînés sont l’état du réseau ensuite, visibles du prochain `simulate` ou `train`. Il retourne `{loss}`, l’entropie croisée du dernier exemple ; appelez-le en boucle pour suivre un curriculum. SGD simple, déterministe, honnête.
+
 ## La simulation est une horloge à pas fixe
 
 `simulate` fait avancer le temps par pas de `step:`. Au sein d’un pas, dans l’ordre : l’entrée est sommée, chaque bloc de dynamique s’exécute, chaque `when` est évalué, les enregistreurs échantillonnent. Une impulsion émise dans un pas n’affecte jamais ce même pas. L’horloge est la sémantique qu’utilisent tous les frameworks impulsionnels de la littérature — et elle est neutre vis-à-vis du matériel : le même programme compilera un jour vers des cibles neuromorphiques événementielles, parce que les événements sont dans le modèle, pas dans la machine.

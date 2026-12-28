@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M9.7: surrogate-gradient training of spiking networks
+
+- **`train(brain, examples, output:, duration:, step:, lr:, epochs:,
+  readout:, surrogate:, target_rate:, rate_penalty:)` — surrogate-gradient
+  BPTT, SPEC §12.5.** The forward pass simulates true spikes; the backward
+  pass backpropagates through time with the Heaviside replaced by a smooth
+  surrogate — the literature standard. What no framework can do: the
+  gradients flow through *the user's own `each step`/`when` equations*,
+  differentiated exactly in forward-mode dual numbers — any neuron a user
+  can declare is trainable, structurally, with no autograd ops in C++.
+- **Readout the literature's way.** The output population is non-spiking
+  leaky integrators (a `neuron` without `when`); logits read from the first
+  declared state member, `readout: max` (Zenke's max-over-time) or `sum`;
+  cross-entropy loss, plain deterministic SGD.
+- **`surrogate:`** — `fastSigmoid` (default), `arctan`, `triangular`, each
+  with `beta:`/`gamma:` overrides.
+- **`target_rate:`/`rate_penalty:` — firing-rate regularisation**, the
+  field's documented answer to the dead-neuron failure mode (Zenke &
+  Vogels; Nowotny's EventProp work): spiking populations receiving
+  synapses are pulled toward a target spike count per example.
+- **`rand` in `connect` pair expressions** — a per-pair uniform draw,
+  deterministic under `seed:`. Required for learning at all: identical
+  weights cancel the upstream gradient exactly (softmax logits sum to
+  zero), so symmetry must break — the fluctuation-driven initialisation
+  literature's prescription is expressible as `weight: W * (a - rand)`.
+- **Verified the repository's way**: the smooth part of the gradient
+  against central finite differences to 1e-6; learning asserted on the
+  weights themselves and on loss below chance; XOR — unlearnable without
+  the hidden layer — converges to confident classification of all four
+  classes.
+
 ### Added — M9.5: galva.brain and the microcircuit example
 
 - **`std/brain.gva` — canonical neurons in plain Galva.** `use galva.brain`

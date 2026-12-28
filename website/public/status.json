@@ -2,7 +2,7 @@
  "project": "galva",
  "version": "0.0.0",
  "phase": "early-development",
- "updated": "2026-12-26",
+ "updated": "2026-12-28",
  "milestones": {
   "M0": {
    "title": "Foundations",
@@ -50,8 +50,8 @@
   },
   "M9": {
    "title": "Brain-inspired computation",
-   "state": "in-progress",
-   "note": "In the interpreter, verified against analytic physics: neuron declarations with real units, populations, networks, connect with deterministic seeded connectivity, geometric positioning (at grid) with dist-dependent chance/weight/delay, and simulate with input injection and spike recording. STDP, surrogate-gradient training and the compiled backend remain."
+   "state": "done",
+   "note": "Complete in the interpreter, verified against analytic physics and finite-difference gradchecks: neuron declarations with real units, populations, networks, connect with deterministic seeded connectivity and per-pair rand, geometric positioning with dist-dependent chance/weight/delay, simulate with input injection and spike recording, STDP (Bi & Poo's exact exponential), and surrogate-gradient BPTT training where the gradients flow through the user's own differentiated dynamics — XOR learned end-to-end. The compiled backend still refuses spiking programs honestly."
   },
   "M10": {
    "title": "Modalities and deployment",

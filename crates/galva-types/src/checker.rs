@@ -1523,14 +1523,16 @@ impl Checker {
         let connects = fname == "connect" && receiver.is_some();
         if connects {
             self.scopes.push(Scope::default());
-            self.define(
-                "dist",
-                Binding {
-                    ty: Ty::Unknown,
-                    const_int: None,
-                    origin: None,
-                },
-            );
+            for name in ["dist", "rand"] {
+                self.define(
+                    name,
+                    Binding {
+                        ty: Ty::Unknown,
+                        const_int: None,
+                        origin: None,
+                    },
+                );
+            }
         }
         let axis_positions = matches!(fname.as_str(), "rename" | "split" | "merge");
         let mut positional = Vec::new();

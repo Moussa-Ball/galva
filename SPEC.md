@@ -636,7 +636,10 @@ brain = network(
   distances, so `dist` below carries the length dimension. Without `at`, a population is
   unpositioned.
 - Inside `connect`, the expressions for `chance:`, `weight:` and `delay:` may use `dist` —
-  the distance between the source and target neuron of each candidate synapse:
+  the distance between the source and target neuron of each candidate synapse — and
+  `rand`, a uniform draw in [0,1) per candidate pair, deterministic under `seed:`. `rand`
+  is the honest way to break symmetry: identical initial weights cancel the upstream
+  gradient exactly, and gradient training needs heterogeneity to learn at all.
 
 ```galva
 brain.connect(excitatory, inhibitory,
@@ -676,6 +679,56 @@ part of the simulation runtime, not library logic — asks for every spike as
 in its population), gathered into `rec.spikes` in firing order. Recording state members
 over time is specified with the rest of the recording surface when populations and
 connections land — the spiking example uses only `spikes`.
+
+### 12.5 Supervised training — surrogate-gradient BPTT
+
+```galva
+train(brain, examples, output: "readout", readout: max, surrogate: fastSigmoid,
+      step: 0.1ms, lr: 1e-3, epochs: 10)
+```
+
+A spiking network learns by backpropagation through time, the standard of the literature
+(Zenke & Vogels 2021). The spike is a Heaviside step — derivative zero almost everywhere —
+so the backward pass replaces it with a smooth surrogate derivative while the forward pass
+simulates true spikes. What makes Galva's version structural rather than hard-coded: the
+dynamics the gradients flow through are *the user's own `each step` and `when` blocks*,
+differentiated at setup by evaluating them in dual numbers — every state member seeded in
+turn yields the exact per-step Jacobian of whatever equation was written. Any neuron a
+user can declare is trainable; the framework imposes no model.
+
+- `examples` is a list of `{input: {pop: drive}, class: k}` — the same `input` shape
+  `simulate` takes, constant drive per population per example, plus the index of the
+  output neuron that should win. Encoding richer than a constant drive is the user's
+  model, expressed in the dynamics, never a builtin.
+- `output:` names the readout population. Its neurons are non-spiking integrators in
+  the literature's sense — a `neuron` with no `when` block never spikes, its voltage
+  simply accumulates; that is the expressible thing already.
+- `readout:` picks how a logit is read from an output neuron's voltage trace:
+  `max` — max-over-time (Zenke & Vogels's Tempotron-inspired choice), `sum` — the
+  integral over the window. The readout variable is the neuron's first declared
+  state member. The loss is cross-entropy over the output neurons' logits.
+- `target_rate:` and `rate_penalty:` — firing-rate regularisation, the
+  literature's answer to the dead-neuron problem (Zenke & Vogels 2021;
+  Nowotny's EventProp work). Networks fail below a few spikes per trial and
+  above a hundred, so every spiking population that receives synapses and
+  is not the output is pulled toward `target_rate` spikes per example with
+  strength `rate_penalty`: `L_reg = ½k·(n_l - ν)²` per neuron, injected into
+  the backward sweep at every step's surrogate — the surrogate makes the
+  spike count differentiable. Both optional; off by default.
+- `surrogate:` names the smooth stand-in for the spike derivative. `fastSigmoid`
+  (default) is the literature's winner: `σ'(x) = γ / (1 + β·|x|)²` with
+  `x = voltage - threshold`, `β = 10`, `γ = 1`; also `arctan` (`γ·β / (1 + (π·β·x/2)²)`)
+  and `triangular` (`γ·max(0, 1 - β·|x|)`), each callable with `beta:`/`gamma:` to
+  override. Every weight in every connection trains; the update is plain SGD,
+  `w -= lr · ∂L/∂w`, applied per example per epoch — no momentum, no schedule, honest.
+- Updates apply after each example's backward pass and persist in the network — like
+  STDP, trained weights are the network's state afterward. Determinism holds: no draws
+  anywhere in the backward pass.
+- The honest cost, disclosed because the documents rule demands it: BPTT stores every
+  step's state and Jacobian — O(steps × neurons × states²) — the interpreter is the
+  correctness oracle, and the compiled backend inherits the same semantics measured
+  against it. e-prop and EventProp-style exact adjoints are later backends; the
+  user-visible semantics do not change with them.
 
 ## 13. Agents and real time
 
