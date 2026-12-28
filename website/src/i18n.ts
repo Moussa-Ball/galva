@@ -49,6 +49,14 @@ export interface LandingStrings {
     points: { title: string; body: string }[];
     note: string;
   };
+  brain: {
+    kicker: string;
+    title: string;
+    body: string;
+    points: { title: string; body: string }[];
+    note: string;
+    legend: { excitatory: string; inhibitory: string; time: string };
+  };
   domains: { kicker: string; title: string; body: string; items: { title: string; state: State }[] };
   studio: {
     kicker: string;
@@ -107,7 +115,7 @@ export const en: LandingStrings = {
     { value: '310×', label: 'faster recursion, native binary vs interpreter' },
     { value: '95.88%', label: 'MNIST test accuracy, model written in Galva' },
     { value: '0 B', label: 'difference between native and interpreter output' },
-    { value: '414', label: 'automated tests, run green before every push' },
+    { value: '443', label: 'automated tests, run green before every push' },
   ],
   proofNote:
     'fib(32) on the development machine: 4.67 s interpreted, 0.015 s native — a scalar microbenchmark. Tensor workloads are benchmarked too: CUDA trains 2× faster than the CPU oracle on the standing benchmark. Methods in benches/.',
@@ -131,11 +139,12 @@ export const en: LandingStrings = {
       'One program, two engines — interpreted, or compiled ahead-of-time to a native binary byte-exact with the oracle. Verified on Linux; macOS and Windows are not claimed until they are tested.',
       'Real training on the GPU — a small GPT trains end-to-end on CUDA, within documented numerical tolerances of the CPU oracle, 2× faster on the standing benchmark (benches/device-times.sh).',
       'A learning debugger that exists — the first NaN is localized with the step, the layer and the source line, on CPU and GPU alike.',
+      'A spiking cortex you can train — neurons in real units, geometry-aware connectivity, STDP, and surrogate-gradient training through your own equations (M9, in the interpreter).',
     ],
     nextT: 'Under construction',
     next: [
       'Galva Studio — the dedicated deep-learning IDE, in design today (below). The language server that powers it is milestone M8.',
-      'Brain-inspired computation — spiking neurons and plasticity; their units are already checked at compile time (M9).',
+      'Modalities and deployment — vision, audio and video axes, RL environments, a WASM/WebGPU target and serving (M10, underway).',
       'Bigger scale — CUDA convolutions and graphs, IR-driven fusion, large models across GPUs (M10–M11).',
     ],
   },
@@ -171,8 +180,20 @@ export const en: LandingStrings = {
     ],
     note: 'Unmodified outputs of galva run and galva debug. Measured cost of watch: CPU +22%, CUDA +9.5% — published with its method in benches/watch-cost.sh.',
   },
+  brain: {
+    kicker: '05 — Brain-inspired',
+    title: 'Neurons that spike. Gradients that flow anyway.',
+    body: 'Physical units are checked before the first timestep. Populations live on grids, connectivity falls off with distance, synapses learn by STDP — and when it is time to train, backprop flows through the neuron equations you wrote, differentiated exactly. Below: a real raster recorded by the interpreter, replayed.',
+    points: [
+      { title: 'Biology in real units', body: 'tau in ms, voltages in mV, distances in µm — a unit error is a compile error, not a silent NaN.' },
+      { title: 'Geometry-aware connectivity', body: 'at grid positions neurons; dist shapes chance, weight and delay pair by pair.' },
+      { title: 'Train what you declared', body: 'Surrogate-gradient BPTT differentiates your own each step/when equations — any declared neuron is trainable, no framework kernels.' },
+    ],
+    note: 'The raster above is unmodified interpreter output — 468 recorded spikes from a deterministic seeded microcircuit (40 excitatory, 12 inhibitory). Replay of the real recording, not an illustration.',
+    legend: { excitatory: 'excitatory · 40 neurons', inhibitory: 'inhibitory · 12 neurons', time: 'time (ms)' },
+  },
   domains: {
-    kicker: '05 — One grammar',
+    kicker: '06 — One grammar',
     title: 'Every kind of intelligence, the same few ideas.',
     body: 'Text, vision, audio, robots, spiking neurons. Galva is designed so one small grammar covers them all. Here is honestly where each stands.',
     items: [
@@ -185,13 +206,13 @@ export const en: LandingStrings = {
       { title: 'Robotics & RL', state: 'planned' },
       { title: 'Graphs', state: 'planned' },
       { title: 'Fine-tuning', state: 'planned' },
-      { title: 'Spiking neurons', state: 'planned' },
+      { title: 'Spiking neurons', state: 'done' },
       { title: 'Deployment', state: 'planned' },
       { title: 'Multi-GPU', state: 'planned' },
     ],
   },
   studio: {
-    kicker: '06 — In design',
+    kicker: '07 — In design',
     badge: 'design — no software yet',
     title: 'Galva Studio. The IDE this language deserves.',
     body: 'Most editors treat deep learning as text with plugins. Galva Studio is designed around what it actually is: a training run you can scrub, shapes you can see, evidence you can click. It is a design today — nothing on this page is a product. The language server that powers it is milestone M8.',
@@ -210,7 +231,7 @@ export const en: LandingStrings = {
     },
   },
   roadmap: {
-    kicker: '07 — Roadmap',
+    kicker: '08 — Roadmap',
     title: 'Nothing here is exaggerated.',
     body: 'A feature is available, being built, or planned. Nothing else is claimed.',
     labels: { done: 'Available', building: 'Being built', planned: 'Planned' },
@@ -224,8 +245,8 @@ export const en: LandingStrings = {
       { id: 'M6', title: 'CUDA', state: 'done' },
       { id: 'M7', title: 'Learning debugger', state: 'done' },
       { id: 'M8', title: 'Editor tooling', state: 'planned' },
-      { id: 'M9', title: 'Brain-inspired', state: 'planned' },
-      { id: 'M10', title: 'Modalities', state: 'planned' },
+      { id: 'M9', title: 'Brain-inspired', state: 'done' },
+      { id: 'M10', title: 'Modalities', state: 'building' },
       { id: 'M11', title: 'Large models', state: 'planned' },
     ],
   },
@@ -274,7 +295,7 @@ export const fr: LandingStrings = {
     { value: '310×', label: 'plus rapide en récursion, binaire natif contre interpréteur' },
     { value: '95,88\u00a0%', label: 'de précision MNIST en test, modèle écrit en Galva' },
     { value: '0 o', label: 'de différence entre la sortie native et celle de l’interpréteur' },
-    { value: '414', label: 'tests automatisés, exécutés verts avant chaque push' },
+    { value: '443', label: 'tests automatisés, exécutés verts avant chaque push' },
   ],
   proofNote:
     'fib(32) sur la machine de développement\u00a0: 4,67\u00a0s interprété, 0,015\u00a0s en natif — un micro-benchmark scalaire. Les charges tensorielles sont benchmarkées aussi\u00a0: CUDA entraîne 2× plus vite que l’oracle CPU sur le benchmark de référence. Méthodes dans benches/.',
@@ -298,11 +319,12 @@ export const fr: LandingStrings = {
       'Un programme, deux moteurs — interprété, ou compilé à l’avance en binaire natif identique à l’octet près à l’oracle. Vérifié sur Linux\u00a0; macOS et Windows ne sont pas revendiqués tant qu’ils ne sont pas testés.',
       'Un vrai entraînement sur GPU — un petit GPT s’entraîne de bout en bout sur CUDA, dans les tolérances numériques documentées de l’oracle CPU, 2× plus vite sur le benchmark de référence (benches/device-times.sh).',
       'Un débogueur d’apprentissage qui existe — le premier NaN est localisé avec le pas, la couche et la ligne de source, sur CPU comme sur GPU.',
+      'Un cortex à impulsions que l’on entraîne — neurones en vraies unités, connectivité géométrique, STDP et entraînement par gradients de substitution à travers vos propres équations (M9, dans l’interpréteur).',
     ],
     nextT: 'En construction',
     next: [
       'Galva Studio — l’IDE dédié au deep learning, en conception aujourd’hui (ci-dessous). Le serveur de langage qui l’alimente est le milestone M8.',
-      'Le calcul inspiré du cerveau — neurones à impulsions et plasticité\u00a0; leurs unités sont déjà vérifiées à la compilation (M9).',
+      'Modalités et déploiement — axes vision, audio et vidéo, environnements RL, cible WASM/WebGPU et service (M10, en cours).',
       'Plus grande échelle — convolutions et graphes CUDA, fusion guidée par IR, grands modèles sur plusieurs GPU (M10–M11).',
     ],
   },
@@ -338,8 +360,20 @@ export const fr: LandingStrings = {
     ],
     note: 'Sorties non retouchées de galva run et galva debug. Coût mesuré de watch\u00a0: CPU +22\u00a0%, CUDA +9,5\u00a0% — publié avec sa méthode dans benches/watch-cost.sh.',
   },
+  brain: {
+    kicker: '05 — Inspiré du cerveau',
+    title: 'Des neurones qui tirent. Des gradients qui coulent quand même.',
+    body: 'Les unités physiques sont vérifiées avant le premier pas de temps. Les populations vivent sur des grilles, la connectivité décroît avec la distance, les synapses apprennent par STDP — et au moment d’entraîner, la rétropropagation traverse les équations du neurone que vous avez écrites, différenciées exactement. Ci-dessous : un vrai raster enregistré par l’interpréteur, rejoué.',
+    points: [
+      { title: 'La biologie en vraies unités', body: 'tau en ms, voltages en mV, distances en µm — une erreur d’unité est une erreur de compilation, pas un NaN silencieux.' },
+      { title: 'Connectivité géométrique', body: 'at grid positionne les neurones ; dist façonne chance, poids et délai paire par paire.' },
+      { title: 'Entraînez ce que vous déclarez', body: 'Le BPTT à gradients de substitution différencie vos propres équations each step/when — tout neurone déclaré est entraînable, sans kernels de framework.' },
+    ],
+    note: 'Le raster ci-dessus est la sortie non retouchée de l’interpréteur — 468 impulsions enregistrées d’un microcircuit déterministe seedé (40 excitatoires, 12 inhibitoires). Rejeu de l’enregistrement réel, pas une illustration.',
+    legend: { excitatory: 'excitatoire · 40 neurones', inhibitory: 'inhibitoire · 12 neurones', time: 'temps (ms)' },
+  },
   domains: {
-    kicker: '05 — Une seule grammaire',
+    kicker: '06 — Une seule grammaire',
     title: 'Toutes les formes d’intelligence, les mêmes idées.',
     body: 'Texte, vision, audio, robots, neurones à impulsions\u00a0: Galva est conçu pour qu’une petite grammaire couvre tout. Voici honnêtement où en est chacun.',
     items: [
@@ -352,13 +386,13 @@ export const fr: LandingStrings = {
       { title: 'Robotique et RL', state: 'planned' },
       { title: 'Graphes', state: 'planned' },
       { title: 'Fine-tuning', state: 'planned' },
-      { title: 'Neurones à impulsions', state: 'planned' },
+      { title: 'Neurones à impulsions', state: 'done' },
       { title: 'Déploiement', state: 'planned' },
       { title: 'Multi-GPU', state: 'planned' },
     ],
   },
   studio: {
-    kicker: '06 — En conception',
+    kicker: '07 — En conception',
     badge: 'conception — aucun logiciel encore',
     title: 'Galva Studio. L’IDE que ce langage mérite.',
     body: 'La plupart des éditeurs traitent le deep learning comme du texte avec des plugins. Galva Studio est conçu autour de ce qu’il est vraiment\u00a0: un entraînement que l’on parcourt, des formes que l’on voit, des preuves que l’on clique. C’est une conception aujourd’hui — rien sur cette page n’est un produit. Le serveur de langage qui l’alimente est le milestone M8.',
@@ -377,7 +411,7 @@ export const fr: LandingStrings = {
     },
   },
   roadmap: {
-    kicker: '07 — Feuille de route',
+    kicker: '08 — Feuille de route',
     title: 'Rien n’est exagéré ici.',
     body: 'Une fonctionnalité est disponible, en construction ou prévue. Rien d’autre n’est affirmé.',
     labels: { done: 'Disponible', building: 'En construction', planned: 'Prévu' },
@@ -391,8 +425,8 @@ export const fr: LandingStrings = {
       { id: 'M6', title: 'CUDA', state: 'done' },
       { id: 'M7', title: 'Débogueur d’apprentissage', state: 'done' },
       { id: 'M8', title: 'Outillage éditeur', state: 'planned' },
-      { id: 'M9', title: 'Inspiré du cerveau', state: 'planned' },
-      { id: 'M10', title: 'Modalités', state: 'planned' },
+      { id: 'M9', title: 'Inspiré du cerveau', state: 'done' },
+      { id: 'M10', title: 'Modalités', state: 'building' },
       { id: 'M11', title: 'Grands modèles', state: 'planned' },
     ],
   },
