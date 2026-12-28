@@ -564,3 +564,71 @@ train(brain, examples, output: \"answer\", duration: 60ms, step: 0.1ms, epochs: 
         Err(err) => panic!("training must run: {err}"),
     }
 }
+
+#[test]
+fn simulate_accepts_a_time_varying_drive() {
+    // SPEC §12.3: a tensor drive's `time` axis is consumed one element per
+    // step. A half-sine wave drives the neuron — spikes must fire inside
+    // the driven window and nowhere outside it. Verified against the
+    // physics: 200mV input needs ~15ms of integration from rest — never
+    // reached while the sine is still weak at the edges.
+    let vals = "0.000mV, 3.157mV, 6.314mV, 9.469mV, 12.621mV, 15.770mV, 18.916mV, 22.057mV, 25.192mV, 28.321mV, 31.443mV, 34.557mV, 37.662mV, 40.758mV, 43.844mV, 46.919mV, 49.983mV, 53.033mV, 56.071mV, 59.095mV, 62.104mV, 65.097mV, 68.074mV, 71.034mV, 73.977mV, 76.901mV, 79.806mV, 82.691mV, 85.556mV, 88.399mV, 91.220mV, 94.018mV, 96.793mV, 99.544mV, 102.270mV, 104.970mV, 107.645mV, 110.292mV, 112.912mV, 115.504mV, 118.067mV, 120.601mV, 123.105mV, 125.578mV, 128.019mV, 130.429mV, 132.806mV, 135.150mV, 137.461mV, 139.737mV, 141.978mV, 144.184mV, 146.354mV, 148.488mV, 150.585mV, 152.644mV, 154.665mV, 156.647mV, 158.590mV, 160.494mV, 162.358mV, 164.182mV, 165.964mV, 167.705mV, 169.405mV, 171.062mV, 172.676mV, 174.248mV, 175.776mV, 177.260mV, 178.700mV, 180.096mV, 181.446mV, 182.752mV, 184.012mV, 185.226mV, 186.394mV, 187.515mV, 188.590mV, 189.617mV, 190.598mV, 191.531mV, 192.416mV, 193.253mV, 194.042mV, 194.783mV, 195.475mV, 196.118mV, 196.713mV, 197.259mV, 197.755mV, 198.202mV, 198.600mV, 198.948mV, 199.247mV, 199.496mV, 199.695mV, 199.844mV, 199.944mV, 199.994mV, 199.994mV, 199.944mV, 199.844mV, 199.695mV, 199.496mV, 199.247mV, 198.948mV, 198.600mV, 198.202mV, 197.755mV, 197.259mV, 196.713mV, 196.119mV, 195.475mV, 194.783mV, 194.042mV, 193.253mV, 192.416mV, 191.531mV, 190.598mV, 189.617mV, 188.590mV, 187.515mV, 186.394mV, 185.226mV, 184.012mV, 182.752mV, 181.447mV, 180.096mV, 178.700mV, 177.260mV, 175.776mV, 174.248mV, 172.677mV, 171.062mV, 169.405mV, 167.706mV, 165.964mV, 164.182mV, 162.359mV, 160.495mV, 158.591mV, 156.647mV, 154.665mV, 152.644mV, 150.585mV, 148.488mV, 146.355mV, 144.185mV, 141.979mV, 139.737mV, 137.461mV, 135.151mV, 132.807mV, 130.429mV, 128.020mV, 125.578mV, 123.105mV, 120.601mV, 118.068mV, 115.505mV, 112.913mV, 110.293mV, 107.645mV, 104.971mV, 102.270mV, 99.544mV, 96.794mV, 94.019mV, 91.220mV, 88.399mV, 85.556mV, 82.692mV, 79.807mV, 76.902mV, 73.977mV, 71.035mV, 68.075mV, 65.097mV, 62.104mV, 59.095mV, 56.072mV, 53.034mV, 49.983mV, 46.920mV, 43.845mV, 40.759mV, 37.663mV, 34.557mV, 31.443mV, 28.321mV, 25.192mV, 22.057mV, 18.916mV, 15.771mV, 12.622mV, 9.469mV, 6.314mV, 3.158mV, 0.001mV";
+    let program = format!(
+        "{LIF}
+brain = network(ears: LIF * 1)
+t = tensor([{}], axes: [time: 200])
+rec = brain.simulate(20ms, step: 0.1ms, input: {{ears: t}}, record: [spikes])
+print(len(rec.spikes))
+print(rec.spikes[0].time / 1ms)
+print(rec.spikes[len(rec.spikes)-1].time / 1ms)
+",
+        vals
+    );
+    match run_file(&program) {
+        Ok(out) => {
+            let count: usize = out[0].trim().parse().unwrap();
+            let first: f64 = out[1].trim().parse().unwrap();
+            let last: f64 = out[2].trim().parse().unwrap();
+            assert!(count >= 3, "a driven neuron fires repeatedly: {count}");
+            assert!(
+                first > 2.0,
+                "silent while the wave is weak: first at {first}ms"
+            );
+            assert!(
+                last < 18.0,
+                "silent again as the wave falls: last at {last}ms"
+            );
+        }
+        Err(err) => panic!("the simulation must run: {err}"),
+    }
+
+    // Errors in plain words: no `time` axis, wrong channel count, too short.
+    for (body, needle) in [
+        (
+            "brain.simulate(10ms, step: 0.1ms, input: {ears: tensor([1,2], axes: [n: 2])})",
+            "needs a `time` axis",
+        ),
+        (
+            "brain.simulate(10ms, step: 0.1ms, input: {ears: t3})",
+            "one channel or one per neuron",
+        ),
+        (
+            "brain.simulate(100ms, step: 0.1ms, input: {ears: t})",
+            "holds 200 steps of signal",
+        ),
+    ] {
+        let p = format!(
+            "{LIF}
+brain = network(ears: LIF * 1)
+t = tensor([{}], axes: [time: 200])
+t3 = tensor([1, 2, 3, 4, 5, 6], axes: [time: 2, ch: 3])
+{}
+",
+            vals, body
+        );
+        match run_file(&p) {
+            Ok(_) => panic!("the bad drive must error"),
+            Err(err) => assert!(err.contains(needle), "expected `{needle}`, got: {err}"),
+        }
+    }
+}

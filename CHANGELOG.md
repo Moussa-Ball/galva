@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+### Added — M10.2: time-varying drives — every modality can spike
+
+- **`simulate`'s `input:` accepts tensors with a `time` axis** — one element
+  consumed per simulation step, the non-time axes mapped onto the neurons
+  row-major (population size, or 1 to broadcast). Shorter `time` axes and
+  mismatched channel counts are errors in plain words. Constants keep their
+  meaning unchanged. This is the bridge from every modality to spiking
+  computation: `audio("voice.wav")` → `spectrogram` → `input: {ears: spec}`
+  drives neurons with real recorded signal, step-aligned by choosing `step:`
+  on the data's rate. Verified against the physics: a half-sine drive fires
+  inside the driven window and nowhere else; a 128-bin spectrogram of a real
+  WAV drives 128 neurons. Encoding stays userland — the language never picks
+  your neuroscience. `train`'s per-example `input:` takes constants only;
+  stated honestly in SPEC §12.3.
+
 ### Added — M10.1: modality axes — audio and spectrograms
 
 - **`audio(path)`** reads WAV files (PCM 8/16/24/32-bit, IEEE-float, mono or

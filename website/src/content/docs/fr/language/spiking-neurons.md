@@ -156,7 +156,18 @@ La démonstration que la suite et le programme de cette page défendent : XOR �
 
 `simulate` fait avancer le temps par pas de `step:`. Au sein d’un pas, dans l’ordre : l’entrée est sommée, chaque bloc de dynamique s’exécute, chaque `when` est évalué, les enregistreurs échantillonnent. Une impulsion émise dans un pas n’affecte jamais ce même pas. L’horloge est la sémantique qu’utilisent tous les frameworks impulsionnels de la littérature — et elle est neutre vis-à-vis du matériel : le même programme compilera un jour vers des cibles neuromorphiques événementielles, parce que les événements sont dans le modèle, pas dans la machine.
 
-L’entrée externe arrive par `input:` — un enregistrement associant les noms de populations à la drive constante injectée dans chaque neurone de cette population à chaque pas. Un réseau sans drive ne fait rien : les neurones restent au repos et aucune impulsion ne part jamais.
+L’entrée externe arrive par `input:` — un enregistrement associant les noms de populations à des drives. Un nombre est une drive constante injectée dans chaque neurone à chaque pas ; un tenseur portant un axe `time` est une drive *variable dans le temps* — un élément consommé par pas de simulation, ses autres axes mappés sur les neurones en row-major (leur produit doit égaler la taille de la population, ou 1 pour diffuser un canal à tous). Un axe `time` plus court que la simulation est une erreur qui nomme le manque ; un réseau sans drive ne fait rien : les neurones restent au repos et aucune impulsion ne part jamais.
+
+C’est le pont de chaque modalité vers les impulsions : `audio()` produit `[time, channels]`, `spectrogram` produit `[time, …, freq]` — choisissez `step:` sur la fréquence de la donnée et donnez le tenseur directement. L’encodage lui-même (taux, latence, delta) reste le vôtre à écrire :
+
+<!-- galva: fragment -->
+```galva
+spec = spectrogram(snd, window: 256, hop: 128)   // [time, channels, freq]
+rec = brain.simulate(63 * 0.128ms, step: 0.128ms,
+  input: {ears: spec * 30mV}, record: [spikes])
+```
+
+Le `input:` par exemple de `train` n’accepte que des constantes — les drives variables en entraînement sont du travail à venir, dit ici plutôt que silencieusement ignoré.
 
 `simulate` retourne les enregistrements demandés. `record: [spikes]` rassemble chaque impulsion comme `{time, population, index}` dans `rec.spikes`, dans l’ordre d’émission — un raster que vous pouvez afficher, compter et analyser :
 

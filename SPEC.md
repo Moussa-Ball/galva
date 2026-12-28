@@ -694,13 +694,30 @@ brain.connect(excitatory, inhibitory,
 
 A network with no drive does nothing — neurons sit at rest and no spike ever leaves.
 External input enters through `simulate`'s `input:` argument, a record mapping population
-names to the constant drive injected into every neuron of that population at every step.
-The drive adds into the dynamics' `input` binding, in whatever quantity the neuron's
-equation expects — the language carries the number, the units are the user's model.
+names to drives. A drive is either a number — the constant injected into every neuron of
+that population at every step — or a tensor carrying a `time` axis, injected step by step:
+**the `time` axis counts simulation steps**, so one element is consumed per step and the
+axis must be at least as long as the run (extra frames past the duration are unused; a
+shorter `time` axis is a runtime error naming the shortage). The non-`time` axes map onto
+the population's neurons in row-major order: their sizes must multiply to the population
+size, or to 1 to broadcast one channel to every neuron — anything else is an error in
+plain words. The drive adds into the dynamics' `input` binding, in whatever quantity the
+neuron's equation expects — the language carries the number, the units are the user's model.
 
 ```galva
 rec = brain.simulate(1s, step: 0.1ms, input: {excitatory: 20mV}, record: [spikes])
+
+// A time-varying drive — audio: the simulation step is chosen to match the data.
+snd = audio("voice.wav")                  // [time, channels] at 8kHz — one step per sample
+rec = brain.simulate(1024ms, step: 0.125ms,
+  input: {ears: snd}, record: [spikes])
 ```
+
+Encoding stays userland by design: rate coding, latency coding and delta coding are
+what you write, not what the runtime assumes — a spectrogram scaled by a gain is rate
+coding, and the language never picks your neuroscience for you. `train`'s per-example
+`input:` takes constants only; time-varying drives in training are future work, stated
+here rather than silently dropped.
 
 `simulate` runs the clock and returns the recordings asked for. `record:` is a list of
 recorders; the `spikes` recorder — a builtin value of the language, since a recorder is

@@ -2806,20 +2806,57 @@ impl Interpreter {
                 "the duration and the timestep must be positive",
             ));
         }
-        // Injected drive per population, in whatever quantity the model expects.
-        let mut injection: Vec<(String, f64)> = Vec::new();
+        // Injected drive per population: a constant, or a tensor whose `time`
+        // axis is consumed one element per simulation step (SPEC §12.3).
+        enum Drive {
+            Constant(f64),
+            Waveform {
+                tensor: Rc<galva_tensor::Tensor>,
+                t_index: usize,
+                per_neuron: usize,
+            },
+        }
+        let mut injection: Vec<(String, Drive)> = Vec::new();
         if let Some(Value::Object(entries)) = named("input") {
             for (pop, value) in entries.borrow().iter() {
-                let Some(v) = as_float(value) else {
-                    return Err(RuntimeError::new(
-                        span,
-                        format!(
-                            "the input for `{pop}` must be a number, found {}",
-                            value.type_name()
-                        ),
-                    ));
-                };
-                injection.push((pop.clone(), v));
+                match value {
+                    Value::Tensor(t) => {
+                        let Some(t_index) = t.axis_index("time") else {
+                            return Err(RuntimeError::new(
+                                span,
+                                format!(
+                                    "a tensor drive for `{pop}` needs a `time` axis — one element is consumed per simulation step"
+                                ),
+                            ));
+                        };
+                        let per_neuron: usize = t
+                            .axes
+                            .iter()
+                            .filter(|a| a.name != "time")
+                            .map(|a| a.size)
+                            .product();
+                        injection.push((
+                            pop.clone(),
+                            Drive::Waveform {
+                                tensor: t.clone(),
+                                t_index,
+                                per_neuron,
+                            },
+                        ));
+                    }
+                    _ => {
+                        let Some(v) = as_float(value) else {
+                            return Err(RuntimeError::new(
+                                span,
+                                format!(
+                                    "the input for `{pop}` must be a number or a tensor with a `time` axis, found {}",
+                                    value.type_name()
+                                ),
+                            ));
+                        };
+                        injection.push((pop.clone(), Drive::Constant(v)));
+                    }
+                }
             }
         }
         // Recorders are builtin values of the language — a recorder is part
@@ -2886,9 +2923,46 @@ impl Interpreter {
             populations.push((pname.clone(), def, neurons));
         }
 
+        // Validate the waveform drives against the real populations before
+        // the clock starts: sizes, neuron counts, run length — every check
+        // upfront, every failure in plain words.
+        let steps = (duration / step).round() as u64;
+        for (pop, drive) in &injection {
+            let Drive::Waveform {
+                tensor,
+                t_index: _,
+                per_neuron,
+            } = drive
+            else {
+                continue;
+            };
+            let Some((_, _, neurons)) = populations.iter().find(|(n, _, _)| n == pop) else {
+                return Err(RuntimeError::new(
+                    span,
+                    format!("the input names population `{pop}` — the network has none"),
+                ));
+            };
+            if *per_neuron != 1 && *per_neuron != neurons.len() {
+                return Err(RuntimeError::new(
+                    span,
+                    format!(
+                        "the drive for `{pop}` carries {per_neuron} value(s) per step — the population has {} neurons; it must be one channel or one per neuron",
+                        neurons.len()
+                    ),
+                ));
+            }
+            let available = tensor.axis("time").map(|a| a.size).unwrap_or(0) as u64;
+            if available < steps {
+                return Err(RuntimeError::new(
+                    span,
+                    format!(
+                        "the drive for `{pop}` holds {available} steps of signal — the simulation needs {steps}"
+                    ),
+                ));
+            }
+        }
         // The clock. ADR 0022's ordering per step: input, dynamics, events,
         // recording — a spike never affects its own step.
-        let steps = (duration / step).round() as u64;
         let spikes: Rc<RefCell<Vec<(f64, String, usize)>>> = Rc::new(RefCell::new(Vec::new()));
         // Adjacency, built once: `[population][neuron]` → outgoing synapses.
         let adjacency: Rc<Adjacency> = {
@@ -2928,12 +3002,53 @@ impl Interpreter {
             let mut inputs: Vec<Vec<f64>> = populations
                 .iter()
                 .map(|(pname, _, neurons)| {
-                    let drive = injection
-                        .iter()
-                        .find(|(n, _)| n == pname)
-                        .map(|(_, v)| *v)
-                        .unwrap_or(0.0);
-                    vec![drive; neurons.len()]
+                    let mut drive = vec![0.0; neurons.len()];
+                    for (dname, d) in &injection {
+                        if dname != pname {
+                            continue;
+                        }
+                        match d {
+                            Drive::Constant(v) => {
+                                for x in drive.iter_mut() {
+                                    *x += *v;
+                                }
+                            }
+                            Drive::Waveform {
+                                tensor,
+                                t_index,
+                                per_neuron,
+                            } => {
+                                // Frame `i` of the `time` axis, laid out
+                                // row-major over the non-time axes.
+                                let t_stride = tensor.strides()[*t_index];
+                                let rest: Vec<usize> =
+                                    (0..tensor.rank()).filter(|&a| a != *t_index).collect();
+                                let data = tensor
+                                    .host_copy()
+                                    .unwrap_or_else(|_| unreachable!("a host copy always exists"));
+                                if *per_neuron == 1 {
+                                    let v = data[i as usize * t_stride] as f64;
+                                    for x in drive.iter_mut() {
+                                        *x += v;
+                                    }
+                                } else {
+                                    for (n, slot) in drive.iter_mut().enumerate() {
+                                        // n decodes into the non-time axes
+                                        // in row-major order.
+                                        let mut rem = n;
+                                        let mut off = i as usize * t_stride;
+                                        for &a in rest.iter().rev() {
+                                            let s = tensor.axes[a].size;
+                                            off += (rem % s) * tensor.strides()[a];
+                                            rem /= s;
+                                        }
+                                        *slot += data[off] as f64;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    drive
                 })
                 .collect();
             for &(tp, tn, w) in &deliveries.borrow()[i as usize] {

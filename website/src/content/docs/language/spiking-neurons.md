@@ -156,7 +156,18 @@ The demonstration the suite and this page's own program stand behind: XOR — fo
 
 `simulate` advances time in steps of `step:`. Within one step, in order: input is summed, every dynamics block runs, every `when` is evaluated, recorders sample. A spike emitted in a step never affects that same step. The clock is the semantics every spiking framework in the literature uses — and it is hardware-neutral: the same program will one day compile to event-driven neuromorphic targets, because the events are in the model, not in the machine.
 
-External input enters through `input:` — a record mapping population names to the constant drive injected into every neuron of that population at every step. A network with no drive does nothing: neurons sit at rest and no spike ever leaves.
+External input enters through `input:` — a record mapping population names to drives. A number is a constant drive injected into every neuron at every step; a tensor carrying a `time` axis is a *time-varying* drive — one element consumed per simulation step, its other axes mapped onto the neurons row-major (multiply to the population size, or 1 to broadcast). A `time` axis shorter than the run is an error naming the shortage; a network with no drive does nothing: neurons sit at rest and no spike ever leaves.
+
+That is the bridge from every modality to spikes: `audio()` yields `[time, channels]`, `spectrogram` yields `[time, …, freq]` — pick `step:` to match the data's rate and feed the tensor straight in. The encoding itself (rate, latency, delta) stays yours to write:
+
+<!-- galva: fragment -->
+```galva
+spec = spectrogram(snd, window: 256, hop: 128)   // [time, channels, freq]
+rec = brain.simulate(63 * 0.128ms, step: 0.128ms,
+  input: {ears: spec * 30mV}, record: [spikes])
+```
+
+`train`'s per-example `input:` accepts constants only — time-varying drives in training are future work, stated here rather than silently dropped.
 
 `simulate` returns the recordings you asked for. `record: [spikes]` gathers every spike as `{time, population, index}` into `rec.spikes`, in firing order — a raster you can print, count and reason about:
 
