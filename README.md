@@ -1,10 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="website/src/assets/mark-light.svg">
-  <source media="(prefers-color-scheme: light)" srcset="website/src/assets/mark-instrument.svg">
-  <img alt="Galva" src="website/src/assets/mark-light.svg" width="72">
-</picture>
+<img alt="Galva" src="website/src/assets/mark-light.svg" width="72">
 
 # Galva
 
