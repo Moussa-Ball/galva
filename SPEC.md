@@ -716,8 +716,7 @@ rec = brain.simulate(1024ms, step: 0.125ms,
 Encoding stays userland by design: rate coding, latency coding and delta coding are
 what you write, not what the runtime assumes — a spectrogram scaled by a gain is rate
 coding, and the language never picks your neuroscience for you. `train`'s per-example
-`input:` takes constants only; time-varying drives in training are future work, stated
-here rather than silently dropped.
+`input:` accepts the same constant-or-temporal drives — see §12.5.
 
 `simulate` runs the clock and returns the recordings asked for. `record:` is a list of
 recorders; the `spikes` recorder — a builtin value of the language, since a recorder is
@@ -744,9 +743,12 @@ turn yields the exact per-step Jacobian of whatever equation was written. Any ne
 user can declare is trainable; the framework imposes no model.
 
 - `examples` is a list of `{input: {pop: drive}, class: k}` — the same `input` shape
-  `simulate` takes, constant drive per population per example, plus the index of the
-  output neuron that should win. Encoding richer than a constant drive is the user's
-  model, expressed in the dynamics, never a builtin.
+  `simulate` takes, per example: a constant drive per population, or a tensor carrying
+  a `time` axis consumed one frame per step (the same axes, sizes and errors as §12.3) —
+  plus the index of the output neuron that should win. The drive is data, not a
+  parameter: no gradient flows through it; each frame enters the step's trace as a
+  constant. Encoding richer than the drive itself is the user's model, expressed in
+  the dynamics, never a builtin.
 - `output:` names the readout population. Its neurons are non-spiking integrators in
   the literature's sense — a `neuron` with no `when` block never spikes, its voltage
   simply accumulates; that is the expressible thing already.

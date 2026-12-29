@@ -632,3 +632,66 @@ t3 = tensor([1, 2, 3, 4, 5, 6], axes: [time: 2, ch: 3])
         }
     }
 }
+
+#[test]
+fn train_learns_from_a_time_varying_drive() {
+    // SPEC §12.5 + ADR 0025: the same temporal drive simulate accepts is a
+    // training example. Two classes of 2-channel waveforms — a 2-bin
+    // "spectrogram" where class decides which channel carries the pulse,
+    // the rate-coding pipeline written by the user, not assumed by the
+    // runtime. After training, each example's evaluation loss must beat
+    // ln(2) — the proof the gradient flowed through real injected signal.
+    let frames = |channel: usize| -> String {
+        (0..600)
+            .map(|t| {
+                let pulse = if (50..350).contains(&t) {
+                    "4000mV"
+                } else {
+                    "0mV"
+                };
+                if channel == 0 {
+                    format!("{pulse}, 0mV")
+                } else {
+                    format!("0mV, {pulse}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let program = format!(
+        "{LIF}
+neuron Readout() {{
+  v = 0
+  each step dt {{
+    v += input * dt
+  }}
+}}
+brain = network(ears: LIF * 2, answer: Readout * 2)
+brain.connect(ears, answer, weight: 50mV * (0.5 + rand), seed: 1)
+sig_a = tensor([{}], axes: [time: 600, freq: 2])
+sig_b = tensor([{}], axes: [time: 600, freq: 2])
+examples = [
+  {{input: {{ears: sig_a}}, class: 0}},
+  {{input: {{ears: sig_b}}, class: 1}},
+]
+train(brain, examples, output: \"answer\", duration: 60ms, step: 0.1ms, epochs: 30, lr: 200)
+loss_a = train(brain, [{{input: {{ears: sig_a}}, class: 0}}], output: \"answer\", duration: 60ms, step: 0.1ms, epochs: 1, lr: 0)
+loss_b = train(brain, [{{input: {{ears: sig_b}}, class: 1}}], output: \"answer\", duration: 60ms, step: 0.1ms, epochs: 1, lr: 0)
+print(loss_a.loss)
+print(loss_b.loss)
+",
+        frames(0),
+        frames(1)
+    );
+    match run_file(&program) {
+        Ok(out) => {
+            let a: f64 = out[0].trim().parse().unwrap();
+            let b: f64 = out[1].trim().parse().unwrap();
+            assert!(
+                a < 0.693 && b < 0.693,
+                "both classes must beat ln(2) after training: {a}, {b}"
+            );
+        }
+        Err(err) => panic!("temporal training must run: {err}"),
+    }
+}

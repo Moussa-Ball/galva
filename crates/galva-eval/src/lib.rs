@@ -389,6 +389,61 @@ impl RuntimeError {
     }
 }
 
+/// Injected drive per population: a constant, or a tensor whose `time`
+/// axis is consumed one element per simulation step (SPEC §12.3). Shared
+/// by `simulate` and `train` — the two paths cannot drift apart.
+enum Drive {
+    Constant(f64),
+    Waveform {
+        tensor: Rc<galva_tensor::Tensor>,
+        t_index: usize,
+        per_neuron: usize,
+    },
+}
+
+impl Drive {
+    /// Adds frame `i` of the drive into `out` — the constant broadcast, or
+    /// the `time` frame laid out row-major over the non-time axes.
+    fn apply(&self, i: usize, out: &mut [f64]) {
+        match self {
+            Drive::Constant(v) => {
+                for x in out.iter_mut() {
+                    *x += *v;
+                }
+            }
+            Drive::Waveform {
+                tensor,
+                t_index,
+                per_neuron,
+            } => {
+                let t_stride = tensor.strides()[*t_index];
+                let rest: Vec<usize> = (0..tensor.rank()).filter(|&a| a != *t_index).collect();
+                let data = tensor
+                    .host_copy()
+                    .unwrap_or_else(|_| unreachable!("a host copy always exists"));
+                if *per_neuron == 1 {
+                    let v = data[i * t_stride] as f64;
+                    for x in out.iter_mut() {
+                        *x += v;
+                    }
+                } else {
+                    for (n, slot) in out.iter_mut().enumerate() {
+                        // n decodes into the non-time axes in row-major order.
+                        let mut rem = n;
+                        let mut off = i * t_stride;
+                        for &a in rest.iter().rev() {
+                            let s = tensor.axes[a].size;
+                            off += (rem % s) * tensor.strides()[a];
+                            rem /= s;
+                        }
+                        *slot += data[off] as f64;
+                    }
+                }
+            }
+        }
+    }
+}
+
 enum Flow {
     Normal(Value),
     Break,
@@ -2806,16 +2861,6 @@ impl Interpreter {
                 "the duration and the timestep must be positive",
             ));
         }
-        // Injected drive per population: a constant, or a tensor whose `time`
-        // axis is consumed one element per simulation step (SPEC §12.3).
-        enum Drive {
-            Constant(f64),
-            Waveform {
-                tensor: Rc<galva_tensor::Tensor>,
-                t_index: usize,
-                per_neuron: usize,
-            },
-        }
         let mut injection: Vec<(String, Drive)> = Vec::new();
         if let Some(Value::Object(entries)) = named("input") {
             for (pop, value) in entries.borrow().iter() {
@@ -3007,46 +3052,7 @@ impl Interpreter {
                         if dname != pname {
                             continue;
                         }
-                        match d {
-                            Drive::Constant(v) => {
-                                for x in drive.iter_mut() {
-                                    *x += *v;
-                                }
-                            }
-                            Drive::Waveform {
-                                tensor,
-                                t_index,
-                                per_neuron,
-                            } => {
-                                // Frame `i` of the `time` axis, laid out
-                                // row-major over the non-time axes.
-                                let t_stride = tensor.strides()[*t_index];
-                                let rest: Vec<usize> =
-                                    (0..tensor.rank()).filter(|&a| a != *t_index).collect();
-                                let data = tensor
-                                    .host_copy()
-                                    .unwrap_or_else(|_| unreachable!("a host copy always exists"));
-                                if *per_neuron == 1 {
-                                    let v = data[i as usize * t_stride] as f64;
-                                    for x in drive.iter_mut() {
-                                        *x += v;
-                                    }
-                                } else {
-                                    for (n, slot) in drive.iter_mut().enumerate() {
-                                        // n decodes into the non-time axes
-                                        // in row-major order.
-                                        let mut rem = n;
-                                        let mut off = i as usize * t_stride;
-                                        for &a in rest.iter().rev() {
-                                            let s = tensor.axes[a].size;
-                                            off += (rem % s) * tensor.strides()[a];
-                                            rem /= s;
-                                        }
-                                        *slot += data[off] as f64;
-                                    }
-                                }
-                            }
-                        }
+                        d.apply(i as usize, &mut drive);
                     }
                     drive
                 })
@@ -4579,7 +4585,7 @@ impl Interpreter {
         let Value::List(items) = examples_v else {
             return Err(RuntimeError::new(span, "train's examples must be a list"));
         };
-        let mut examples: Vec<(Vec<(String, f64)>, usize)> = Vec::new();
+        let mut examples: Vec<(Vec<(String, Drive)>, usize)> = Vec::new();
         for item in items.borrow().iter() {
             let Value::Object(fields) = item else {
                 return Err(RuntimeError::new(
@@ -4598,10 +4604,42 @@ impl Interpreter {
                 Some((_, Value::Object(drives))) => drives
                     .borrow()
                     .iter()
-                    .map(|(k, v)| {
-                        as_float(v)
-                            .map(|f| (k.clone(), f))
-                            .ok_or_else(|| RuntimeError::new(span, "example drives are numbers"))
+                    .map(|(k, v)| match v {
+                        Value::Tensor(t) => {
+                            let Some(t_index) = t.axis_index("time") else {
+                                return Err(RuntimeError::new(
+                                    span,
+                                    format!(
+                                        "a tensor drive for `{k}` needs a `time` axis — one element is consumed per simulation step"
+                                    ),
+                                ));
+                            };
+                            let per_neuron: usize = t
+                                .axes
+                                .iter()
+                                .filter(|a| a.name != "time")
+                                .map(|a| a.size)
+                                .product();
+                            Ok((
+                                k.clone(),
+                                Drive::Waveform {
+                                    tensor: t.clone(),
+                                    t_index,
+                                    per_neuron,
+                                },
+                            ))
+                        }
+                        _ => as_float(v).map(|f| (k.clone(), Drive::Constant(f))).ok_or_else(
+                            || {
+                                RuntimeError::new(
+                                    span,
+                                    format!(
+                                        "example drives are numbers or tensors with a `time` axis, found {}",
+                                        v.type_name()
+                                    ),
+                                )
+                            },
+                        ),
                     })
                     .collect::<Result<Vec<_>, _>>()?,
                 _ => {
@@ -4639,6 +4677,50 @@ impl Interpreter {
             (names, idx)
         };
         let steps = (duration / step).round() as usize;
+        // Validate every waveform drive upfront — same rules as simulate:
+        // the population exists, one channel or one per neuron, enough
+        // signal for the whole run. Every failure in plain words, before
+        // the first epoch.
+        for (drives, _) in &examples {
+            for (pop, drive) in drives {
+                let Drive::Waveform {
+                    tensor, per_neuron, ..
+                } = drive
+                else {
+                    continue;
+                };
+                let borrowed = net.borrow();
+                let Some((_, pop_val)) = borrowed
+                    .populations
+                    .iter()
+                    .find(|(n, _)| n == pop)
+                else {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!("the input names population `{pop}` — the network has none"),
+                    ));
+                };
+                let count = pop_val.borrow().count;
+                drop(borrowed);
+                if *per_neuron != 1 && *per_neuron != count {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "the drive for `{pop}` carries {per_neuron} value(s) per step — the population has {count} neurons; it must be one channel or one per neuron"
+                        ),
+                    ));
+                }
+                let available = tensor.axis("time").map(|a| a.size).unwrap_or(0);
+                if available < steps {
+                    return Err(RuntimeError::new(
+                        span,
+                        format!(
+                            "the drive for `{pop}` holds {available} steps of signal — the simulation needs {steps}"
+                        ),
+                    ));
+                }
+            }
+        }
         let mut final_loss = 0.0;
         for _epoch in 0..epochs {
             for (drives, class) in &examples {
@@ -4708,7 +4790,7 @@ impl Interpreter {
         net: &Rc<RefCell<Network>>,
         pop_names: &[String],
         output_index: usize,
-        drives: &[(String, f64)],
+        drives: &[(String, Drive)],
         class: usize,
         steps: usize,
         step: f64,
@@ -4900,12 +4982,11 @@ impl Interpreter {
                 .iter()
                 .enumerate()
                 .map(|(pidx, (_, _, neurons))| {
-                    let drive = drives
-                        .iter()
-                        .find(|(n, _)| n == &pop_names[pidx])
-                        .map(|(_, v)| *v)
-                        .unwrap_or(0.0);
-                    vec![drive; neurons.len()]
+                    let mut drive = vec![0.0; neurons.len()];
+                    if let Some((_, d)) = drives.iter().find(|(n, _)| n == &pop_names[pidx]) {
+                        d.apply(i, &mut drive);
+                    }
+                    drive
                 })
                 .collect();
             for &(tp, tn, w) in &deliveries[i] {
@@ -5259,7 +5340,7 @@ brain.connect(stim, answer, weight: 50mV, seed: 1)
     fn bptt_gradient_matches_finite_differences() {
         let (mut interp, net) = build(NET);
         let names = ["stim".to_string(), "answer".to_string()];
-        let drives = vec![("stim".to_string(), 0.02)];
+        let drives = vec![("stim".to_string(), Drive::Constant(0.02))];
         let sig = |x: f64| 1.0 / (1.0 + 10.0 * x.abs()).powi(2);
         let span = galva_diagnostics::Span::new(0, 0);
         let args = (

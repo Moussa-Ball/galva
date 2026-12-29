@@ -16,8 +16,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on the data's rate. Verified against the physics: a half-sine drive fires
   inside the driven window and nowhere else; a 128-bin spectrogram of a real
   WAV drives 128 neurons. Encoding stays userland — the language never picks
-  your neuroscience. `train`'s per-example `input:` takes constants only;
-  stated honestly in SPEC §12.3.
+  your neuroscience.
+- **`train`'s per-example `input:` accepts the same temporal drives**
+  (ADR 0025) — a constant, or a tensor carrying a `time` axis consumed one
+  frame per step, with the same axes, sizes and plain-word errors as
+  `simulate`. The drive is data, not a parameter: each frame enters the
+  step's trace as a constant, so the existing adjoint sweep is untouched —
+  the two paths share one drive implementation and cannot drift apart.
+  `audio` → `spectrogram` → `train` is now a complete supervised SNN
+  pipeline: the suite trains a 2-neuron driver population on two classes of
+  2-channel pulse waveforms and asserts both evaluation losses beat ln(2).
 
 ### Added — M10.1: modality axes — audio and spectrograms
 

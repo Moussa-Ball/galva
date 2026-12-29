@@ -167,7 +167,7 @@ rec = brain.simulate(63 * 0.128ms, step: 0.128ms,
   input: {ears: spec * 30mV}, record: [spikes])
 ```
 
-`train`'s per-example `input:` accepts constants only — time-varying drives in training are future work, stated here rather than silently dropped.
+`train`'s per-example `input:` accepts the same drives — a constant, or a tensor carrying a `time` axis consumed one frame per step with the same axes, sizes and errors. The drive is data, not a parameter: no gradient flows through it, each frame enters the step's trace as a constant. This closes the modality pipeline — `audio` → `spectrogram` → `train` teaches a network from real recorded signal: the suite drives two 2-channel pulse classes through a 2-neuron population and asserts both classes' evaluation loss beat ln(2).
 
 `simulate` returns the recordings you asked for. `record: [spikes]` gathers every spike as `{time, population, index}` into `rec.spikes`, in firing order — a raster you can print, count and reason about:
 

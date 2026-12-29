@@ -167,7 +167,7 @@ rec = brain.simulate(63 * 0.128ms, step: 0.128ms,
   input: {ears: spec * 30mV}, record: [spikes])
 ```
 
-Le `input:` par exemple de `train` n’accepte que des constantes — les drives variables en entraînement sont du travail à venir, dit ici plutôt que silencieusement ignoré.
+Le `input:` par exemple de `train` accepte les mêmes drives — une constante, ou un tenseur portant un axe `time` consommé une frame par pas, avec les mêmes axes, tailles et erreurs. La drive est de la donnée, pas un paramètre : aucun gradient ne la traverse, chaque frame entre dans la trace du pas comme une constante. Cela boucle le pipeline de modalité — `audio` → `spectrogram` → `train` apprend à un réseau à partir d'un signal réel enregistré : la suite pousse deux classes d'impulsions à 2 canaux dans une population de 2 neurones et vérifie que la loss d'évaluation des deux classes bat ln(2).
 
 `simulate` retourne les enregistrements demandés. `record: [spikes]` rassemble chaque impulsion comme `{time, population, index}` dans `rec.spikes`, dans l’ordre d’émission — un raster que vous pouvez afficher, compter et analyser :
 
