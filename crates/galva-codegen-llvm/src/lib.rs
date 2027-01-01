@@ -634,6 +634,7 @@ impl<'ctx> Compiler<'ctx> {
             "galva_rt_exp",
             "galva_rt_log",
             "galva_rt_sqrt",
+            "galva_rt_abs",
             "galva_rt_tanh",
             "galva_rt_relu",
             "galva_rt_sigmoid",
@@ -2714,7 +2715,7 @@ impl<'ctx> Compiler<'ctx> {
                     if !user_defined
                         && matches!(
                             name.as_str(),
-                            "sqrt" | "exp" | "log" | "tanh" | "relu" | "sigmoid" | "sin" | "cos"
+                            "sqrt" | "exp" | "log" | "tanh" | "relu" | "sigmoid" | "sin" | "cos" | "abs"
                         )
                     {
                         return self.math_unary(name, args);

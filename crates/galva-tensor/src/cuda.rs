@@ -575,6 +575,7 @@ fn unary_core(op: &Op) -> Option<String> {
         Op::Neg => "neg.f32 %f3, %f1;".to_string(),
         Op::Relu => "max.f32 %f3, %f1, 0f00000000;".to_string(),
         Op::Sqrt => "sqrt.rn.f32 %f3, %f1;".to_string(),
+        Op::Abs => "abs.f32 %f3, %f1;".to_string(),
         // exp(x) = 2^(x·log2 e) — one exact multiply, then the hardware unit.
         Op::Exp => "mul.rn.f32 %f4, %f1, 0f3FB8AA3B;\n    ex2.approx.f32 %f3, %f4;".to_string(),
         // ln(x) = log2(x)·ln 2.
@@ -1919,6 +1920,13 @@ fn unary_backward_core(op: &Op) -> Option<String> {
         Op::Exp => "mul.rn.f32 %f5, %f3, %f2;".to_string(),
         Op::Log => "div.rn.f32 %f5, %f3, %f1;".to_string(),
         Op::Sqrt => "mul.rn.f32 %f6, %f2, 0f40000000;\n    div.rn.f32 %f5, %f3, %f6;".to_string(),
+        // sign(x)·g — subgradient 0 at exactly 0, as on the host.
+        Op::Abs => concat!(
+            "setp.gt.f32 %p2, %f1, 0f00000000;\n    selp.f32 %f6, 0f3F800000, 0f00000000, %p2;\n    ",
+            "setp.lt.f32 %p2, %f1, 0f00000000;\n    selp.f32 %f6, 0fBF800000, %f6, %p2;\n    ",
+            "mul.rn.f32 %f5, %f3, %f6;"
+        )
+        .to_string(),
         Op::Tanh => concat!(
             "mul.rn.f32 %f6, %f2, %f2;\n    sub.rn.f32 %f6, 0f3F800000, %f6;\n    ",
             "mul.rn.f32 %f5, %f3, %f6;"

@@ -3426,6 +3426,11 @@ impl Interpreter {
             }
             "abs" => {
                 arity(1)?;
+                if let Value::Tensor(t) = &values[0] {
+                    let out =
+                        galva_tensor::ops::abs(t).map_err(|e| RuntimeError::new(span, e.0))?;
+                    return Ok(Value::Tensor(out));
+                }
                 match &values[0] {
                     Value::Int(i) => Ok(Value::Int(i.abs())),
                     Value::Float(f) => Ok(Value::Float(f.abs())),

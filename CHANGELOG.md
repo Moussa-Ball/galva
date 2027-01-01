@@ -17,6 +17,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inside the driven window and nowhere else; a 128-bin spectrogram of a real
   WAV drives 128 neurons. Encoding stays userland — the language never picks
   your neuroscience.
+- **`abs` on tensors** — elementwise, differentiable almost everywhere
+  (subgradient 0 at exactly 0, the standard choice — note `f32::signum(0.0)`
+  is 1.0, so the rule branches explicitly). The L1 loss of the codec
+  literature, `sum(abs(melSpectrogram(yhat) − melSpectrogram(y)))`, trains
+  end to end — verified converging in the interpreter, gradient checked
+  against finite differences on CPU and CUDA, byte-exact natively.
 - **`melSpectrogram` — the perceptual frequency axis, differentiable end
   to end** (ADR 0027). Power spectrum contracted into triangular mel filters
   (librosa/Slaney: `mel(f) = 2595·log10(1 + f/700)`), `rate:` required in Hz

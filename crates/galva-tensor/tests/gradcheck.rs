@@ -726,3 +726,19 @@ fn check_mel_spectrogram_backward() {
         "melSpectrogram chain",
     );
 }
+
+#[test]
+fn check_abs_backward() {
+    // Mixed signs are the whole point: away from zero the rule is sign(x);
+    // the standard subgradient at exactly zero is 0 — finite differences
+    // there measure 0.5·(f(x+ε)−f(x−ε))/ε = 0 for |x| symmetric around 0,
+    // which matches the rule exactly.
+    on_each_device(|| {
+        let x = Tensor::from_data(
+            axes(&[("t", 5)]),
+            vec![-1.3, 0.0, 0.7, -0.2, 1.9],
+        )
+        .unwrap();
+        check(&[x], |i| sum(&abs(&i[0]).unwrap(), &["t".to_string()]).unwrap(), "abs");
+    });
+}

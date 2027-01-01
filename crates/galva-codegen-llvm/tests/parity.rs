@@ -1322,3 +1322,14 @@ fn mel_spectrogram_compile() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn abs_tensor_compile() {
+    // abs on tensors rides the same unary path as sqrt in both engines —
+    // byte-exact by construction, proven here on mixed signs.
+    assert_output(
+        "abstensor",
+        "t = tensor([1.5, -2.5, 0.0, -4.0], axes: [time: 4])\nprint(abs(t))\n",
+        "tensor(time 4) [1.500, 2.500, 0.000, 4.000]\n",
+    );
+}

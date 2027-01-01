@@ -303,6 +303,12 @@ pub fn sqrt(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
     unary(x, Op::Sqrt, f32::sqrt)
 }
 
+/// Elementwise absolute value — differentiable almost everywhere
+/// (subgradient 0 at exactly 0, the standard choice).
+pub fn abs(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
+    unary(x, Op::Abs, f32::abs)
+}
+
 pub fn tanh(x: &Rc<Tensor>) -> Result<Rc<Tensor>> {
     unary(x, Op::Tanh, f32::tanh)
 }

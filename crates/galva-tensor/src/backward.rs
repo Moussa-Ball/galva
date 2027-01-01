@@ -333,6 +333,17 @@ fn backward_node(
                 },
             )?)])
         }
+        Op::Abs => {
+            // d |x| = sign(x) dx — fused: s = x.signum(); r = g * s.
+            Ok(vec![Some(fused_unary_backward(
+                &inputs[0],
+                output,
+                grad_out,
+                &Op::Abs,
+                // f32::signum(0.0) is 1.0, not the subgradient 0 — branch.
+                |x, _, g| g * if x == 0.0 { 0.0 } else { x.signum() },
+            )?)])
+        }
         Op::Tanh => {
             // d tanh = (1 - tanh²) dx — fused: sq = y * y; om = 1 - sq; r = g * om.
             Ok(vec![Some(fused_unary_backward(

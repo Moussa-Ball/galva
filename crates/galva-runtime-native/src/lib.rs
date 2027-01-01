@@ -784,6 +784,7 @@ macro_rules! unary {
 unary!(galva_rt_exp, exp);
 unary!(galva_rt_log, log);
 unary!(galva_rt_sqrt, sqrt);
+unary!(galva_rt_abs, abs);
 unary!(galva_rt_tanh, tanh);
 unary!(galva_rt_relu, relu);
 unary!(galva_rt_sigmoid, sigmoid);

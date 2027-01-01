@@ -192,6 +192,9 @@ Writing a type that does not exist is error E0114.
   `softmax(x, over: keys)`.
 - `dot(a, b, over: k)` multiplies and sums over the shared axis `k`. All other shared axes
   are batch axes; all others are kept.
+- `abs` applies to tensors elementwise, differentiably almost everywhere: the gradient is
+  `sign(x)` away from zero and 0 at exactly zero (the standard subgradient — note
+  `f32::signum(0.0)` is 1.0, so the rule branches explicitly, identically on CPU and CUDA).
 
 ### 6.3 Reshaping by name
 
