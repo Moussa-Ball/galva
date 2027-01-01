@@ -17,6 +17,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inside the driven window and nowhere else; a 128-bin spectrogram of a real
   WAV drives 128 neurons. Encoding stays userland — the language never picks
   your neuroscience.
+- **`melSpectrogram` — the perceptual frequency axis, differentiable end
+  to end** (ADR 0027). Power spectrum contracted into triangular mel filters
+  (librosa/Slaney: `mel(f) = 2595·log10(1 + f/700)`), `rate:` required in Hz
+  because mel is physical. The gradient flows through the filterbank
+  transpose, the power derivative and the inverse FFT back into the waveform —
+  the reconstruction loss of the entire codec literature trains in Galva.
+  Verified against finite differences, byte-exact natively, and physically:
+  a 440 Hz sine lands in the mel band spanning 369–620 Hz.
 - **Causal convolution, dilation and `upsample` — the codec spine**
   (ADR 0026). `padding: causal` pushes each sliding axis's whole span to the
   past — the output at `t` never depends on input after `t`, the streaming

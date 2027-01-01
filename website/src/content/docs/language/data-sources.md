@@ -38,6 +38,16 @@ spec  = spectrogram(snd, window: 256, hop: 128)
 
 `spectrogram(x, window: N, hop: H)` slides a Hann-tapered window along `time` — the same sliding semantics as a convolution — and yields the magnitudes of `N/2` frequency bins on a new `freq` axis. `window` must be a power of two (the radix-2 FFT needs it); `hop` defaults to `window/2`. Phase is dropped, explicitly. The same FFT runs in the interpreter and in compiled binaries — one algorithm in the shared engine, byte-exact by construction.
 
+**Mel spectrograms — differentiable end to end** (ADR 0027): `melSpectrogram(x, window: N, hop: H, bands: B, rate: R)` computes the *power* spectrum and contracts it into `B` triangular mel filters on a new `mel` axis — the librosa/Slaney standard, `mel(f) = 2595·log10(1 + f/700)`. `rate:` is required in Hz because mel is a physical scale. Unlike `spectrogram`, the gradient flows all the way back into the waveform — so the reconstruction loss of the audio literature trains directly:
+
+<!-- galva: fragment -->
+```galva
+loss = mean(abs(melSpectrogram(yhat, window: 256, bands: 40, rate: 8000)
+              - melSpectrogram(y, window: 256, bands: 40, rate: 8000)), over: mel)
+```
+
+Verified against finite differences in gradcheck, byte-exact natively, and physically: a 440 Hz sine at 8 kHz lands its energy in the mel band spanning 369–620 Hz.
+
 Cross-modality nonsense needs no special rule: `audio` output fed to a `height`/`width` kernel is the same compile error as any missing axis — the names are the contract.
 
 ## Batching and shuffling

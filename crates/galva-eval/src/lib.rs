@@ -845,6 +845,7 @@ impl Interpreter {
             "conv1d",
             "conv2d",
             "upsample",
+            "melSpectrogram",
             "audio",
             "spectrogram",
             "charTokens",
@@ -2031,6 +2032,7 @@ impl Interpreter {
                     | "conv2d"
                     | "upsample"
                     | "spectrogram"
+                    | "melSpectrogram"
             )
         {
             let mut evaluated = Vec::new();

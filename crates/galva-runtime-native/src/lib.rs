@@ -503,6 +503,15 @@ export!(galva_rt_upsample(x: *const Handle, over: *const c_char, factor: c_longl
     }
 });
 
+// melSpectrogram — ADR 0027: the differentiable perceptual frequency axis.
+export!(galva_rt_mel_spectrogram(x: *const Handle, window: f64, hop: f64, bands: f64, rate: f64) -> *mut Handle = {
+    let x = rt_tensor!(x);
+    match galva_tensor::ops::mel_spectrogram(x, window as usize, hop.max(1.0) as usize, bands as usize, rate) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
 // ---------------------------------------------------------------------------
 // autodiff and data — M5 slice 3
 // ---------------------------------------------------------------------------

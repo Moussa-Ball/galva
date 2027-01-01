@@ -177,6 +177,15 @@ pub enum Op {
         over: String,
         factor: usize,
     },
+    /// Sliding-window power spectrum contracted into triangular mel filters
+    /// (ADR 0027): differentiable end to end, the reconstruction loss surface
+    /// of the codec literature.
+    MelSpectrogram {
+        window: usize,
+        hop: usize,
+        bands: usize,
+        rate: f64,
+    },
     Scalar,
 }
 
@@ -843,6 +852,7 @@ impl Op {
                 | Op::Argmax { .. }
                 | Op::Narrow { .. }
                 | Op::Concat { .. }
+                | Op::Upsample { .. }
                 | Op::Scalar
         )
     }
@@ -885,6 +895,7 @@ impl Op {
             Op::Concat { .. } => "concat",
             Op::Conv { .. } => "conv",
             Op::Upsample { .. } => "upsample",
+            Op::MelSpectrogram { .. } => "melSpectrogram",
             Op::Scalar => "scalar",
         }
     }

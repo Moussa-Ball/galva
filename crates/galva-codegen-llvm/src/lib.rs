@@ -574,6 +574,20 @@ impl<'ctx> Compiler<'ctx> {
             None,
         );
         self.module.add_function(
+            "galva_rt_mel_spectrogram",
+            ptr.fn_type(
+                &[
+                    ptr.into(),
+                    f64t.into(),
+                    f64t.into(),
+                    f64t.into(),
+                    f64t.into(),
+                ],
+                false,
+            ),
+            None,
+        );
+        self.module.add_function(
             "galva_rt_backward",
             i64t.fn_type(&[ptr.into()], false),
             None,
@@ -2764,6 +2778,9 @@ impl<'ctx> Compiler<'ctx> {
                     }
                     if name == "spectrogram" && !user_defined {
                         return self.spectrogram_call(args);
+                    }
+                    if name == "melSpectrogram" && !user_defined {
+                        return self.mel_spectrogram_call(args);
                     }
                     if name == "accuracy" {
                         return self.accuracy_call(args);
@@ -8502,6 +8519,66 @@ impl<'ctx> Compiler<'ctx> {
         let out = self.rt_call_tensor(
             "galva_rt_spectrogram",
             &[x.into(), window.into(), hop.into()],
+        )?;
+        Ok(Val::Tensor(out))
+    }
+
+    /// `melSpectrogram` — SPEC §6.5.1, ADR 0027: the differentiable mel axis.
+    fn mel_spectrogram_call(
+        &mut self,
+        args: &[galva_syntax::ast::Arg],
+    ) -> Result<Val<'ctx>, CompileError> {
+        if args.is_empty() {
+            return err("`melSpectrogram` needs a tensor — `melSpectrogram(x, window: 256, bands: 40, rate: 8000)`");
+        }
+        let v = self.expr(&args[0].value)?;
+        let Val::Tensor(x) = v else {
+            self.drop_value(v)?;
+            return err("`melSpectrogram` needs a tensor first");
+        };
+        let mut num_arg =
+            |name: &str| -> Result<Option<inkwell::values::FloatValue<'ctx>>, CompileError> {
+                let Some(arg) = args
+                    .iter()
+                    .find(|a| a.name.as_ref().is_some_and(|n| n.name == name))
+                else {
+                    return Ok(None);
+                };
+                match self.expr(&arg.value)? {
+                    Val::Int(i) => Ok(Some(
+                        self.builder
+                            .build_signed_int_to_float(i, self.context.f64_type(), "i2f")
+                            .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+                    )),
+                    Val::Float(f) => Ok(Some(f)),
+                    other => {
+                        self.drop_value(other)?;
+                        err(format!("`melSpectrogram`'s `{name}` is a number"))
+                    }
+                }
+            };
+        let need = |v: Option<inkwell::values::FloatValue<'ctx>>, name: &str| {
+            v.ok_or_else(|| {
+                CompileError::bare(format!("`melSpectrogram` needs `{name}:`"))
+            })
+        };
+        let window = need(num_arg("window")?, "window")?;
+        let bands = need(num_arg("bands")?, "bands")?;
+        let rate = need(num_arg("rate")?, "rate")?;
+        let hop = match num_arg("hop")? {
+            Some(h) => h,
+            None => self
+                .builder
+                .build_float_div(
+                    window,
+                    window.get_type().const_float(2.0),
+                    "hop_default",
+                )
+                .map_err(|e| CompileError::bare(format!("builder error: {e}")))?,
+        };
+        let out = self.rt_call_tensor(
+            "galva_rt_mel_spectrogram",
+            &[x.into(), window.into(), hop.into(), bands.into(), rate.into()],
         )?;
         Ok(Val::Tensor(out))
     }

@@ -67,6 +67,7 @@ const BUILTINS: &[&str] = &[
     "backward",
     "conv1d",
     "upsample",
+    "melSpectrogram",
     "conv2d",
     "maxPool2d",
     "avgPool2d",
@@ -1763,7 +1764,9 @@ impl Checker {
             | "sqrt" => receiver
                 .or_else(|| positional.first().cloned())
                 .unwrap_or(Ty::Unknown),
-            "conv1d" | "conv2d" | "upsample" | "maxPool2d" | "avgPool2d" => Ty::Tensor(vec![]),
+            "conv1d" | "conv2d" | "upsample" | "melSpectrogram" | "maxPool2d" | "avgPool2d" => {
+                Ty::Tensor(vec![])
+            }
             "sum" | "mean" => {
                 let base = receiver.or_else(|| positional.first().cloned());
                 match base {

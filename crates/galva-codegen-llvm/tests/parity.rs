@@ -1285,3 +1285,40 @@ print(upsample(x, factor: 2, over: time))
         "tensor(out 1 × time 4) [1.000, 3.000, 6.000, 9.000]\ntensor(out 1 × time 8) [1.000, 0.000, 1.000, 0.000]\ntensor(time 8) [1.000, 1.000, 2.000, 2.000]\n",
     );
 }
+
+#[test]
+fn mel_spectrogram_compile() {
+    // SPEC §6.5.1 + ADR 0027 byte-exact: the same WAV, the same mel axes,
+    // the same dominant band — oracle and binary must emit identical bytes.
+    let dir = std::env::temp_dir().join(format!("galva-parity-mel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let n = 2048usize;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36u32 + 2 * n as u32).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&8000u32.to_le_bytes());
+    bytes.extend_from_slice(&16000u32.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(2u32 * n as u32).to_le_bytes());
+    for i in 0..n {
+        let s = (12000.0 * (2.0 * std::f64::consts::PI * 440.0 * i as f64 / 8000.0).sin()) as i16;
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    std::fs::write(dir.join("sine.wav"), &bytes).unwrap();
+    let source = format!(
+        "snd = audio(\"{}/sine.wav\")\nm = melSpectrogram(snd, window: 256, hop: 128, bands: 8, rate: 8000)\nprint(m.shape)\nprint(argmax(mean(m, over: time), over: mel))\n",
+        dir.display()
+    );
+    assert_output(
+        "melspectrogram",
+        &source,
+        "time 15 × channels 1 × mel 8\n1.0000\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

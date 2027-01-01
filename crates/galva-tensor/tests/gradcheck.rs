@@ -711,3 +711,18 @@ fn check_dilated_conv_and_upsample_backward() {
         );
     });
 }
+
+#[test]
+fn check_mel_spectrogram_backward() {
+    // CPU only — the backward is one host kernel today, and finite differences
+    // on a small window is the honest verification either way.
+    let x = randt(&[("time", 32usize)], 41);
+    check(
+        std::slice::from_ref(&x),
+        move |inputs| {
+            let y = mel_spectrogram(&inputs[0], 16, 8, 4, 8000.0).unwrap();
+            sum(&y, &["time".into(), "mel".into()]).unwrap()
+        },
+        "melSpectrogram chain",
+    );
+}

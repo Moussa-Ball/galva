@@ -1515,6 +1515,15 @@ pub fn spectrogram(x: &Rc<Tensor>, window: usize, hop: usize) -> Result<Rc<Tenso
 /// Iterative radix-2 Cooley–Tukey, in place. `re`/`im` hold a power-of-two
 /// complex signal; on return they hold its DFT (unnormalized, e^{-i} kernel).
 fn fft_in_place(re: &mut [f64], im: &mut [f64]) {
+    fft_in_place_impl(re, im)
+}
+
+/// The pub(crate) wrapper backward uses — one implementation, no copy.
+pub(crate) fn fft_in_place_pub(re: &mut [f64], im: &mut [f64]) {
+    fft_in_place_impl(re, im)
+}
+
+fn fft_in_place_impl(re: &mut [f64], im: &mut [f64]) {
     let n = re.len();
     // bit-reversal permutation
     let bits = n.trailing_zeros();
@@ -1544,6 +1553,144 @@ fn fft_in_place(re: &mut [f64], im: &mut [f64]) {
         }
         len *= 2;
     }
+}
+
+/// The triangular mel filterbank of SPEC §6.5.1 / ADR 0027 — librosa/Slaney:
+/// `mel(f) = 2595·log10(1 + f/700)`, `bands + 2` points equally spaced in mel
+/// between 0 and `rate/2`, triangles normalized by `2 / (f_{b+1} − f_{b−1})`
+/// in Hz. Returns row-major `[bands][freq]` where `freq = window/2` bins span
+/// `k·rate/window` for `k` in `0..window/2`.
+pub(crate) fn mel_filterbank(window: usize, bands: usize, rate: f64) -> Vec<f64> {
+    let freq = window / 2;
+    let mel_of = |f: f64| 2595.0 * (1.0 + f / 700.0).log10();
+    let hz_of = |m: f64| 700.0 * (10f64.powf(m / 2595.0) - 1.0);
+    let hi = mel_of(rate / 2.0);
+    let points: Vec<f64> = (0..bands + 2)
+        .map(|i| hz_of(hi * i as f64 / (bands + 1) as f64))
+        .collect();
+    let mut fb = vec![0.0f64; bands * freq];
+    for b in 0..bands {
+        let (lo, mid, hi) = (points[b], points[b + 1], points[b + 2]);
+        let norm = 2.0 / (hi - lo).max(1e-12);
+        for k in 0..freq {
+            let f = k as f64 * rate / window as f64;
+            let up = (f - lo) / (mid - lo).max(1e-12);
+            let down = (hi - f) / (hi - mid).max(1e-12);
+            fb[b * freq + k] = norm * up.min(down).max(0.0);
+        }
+    }
+    fb
+}
+
+/// `melSpectrogram(x, window, hop, bands, rate)` — SPEC §6.5.1, ADR 0027: the
+/// sliding-window power spectrum contracted into triangular mel filters.
+/// Differentiable end to end — the codec literature's reconstruction loss
+/// surface. `rate` is the sample rate in Hz: mel is a physical scale.
+pub fn mel_spectrogram(
+    x: &Rc<Tensor>,
+    window: usize,
+    hop: usize,
+    bands: usize,
+    rate: f64,
+) -> Result<Rc<Tensor>> {
+    let Some(t_idx) = x.axis_index("time") else {
+        return err("melSpectrogram needs a `time` axis — the samples must be named");
+    };
+    if window == 0 || !window.is_power_of_two() {
+        return err("melSpectrogram's `window` must be a power of two — the FFT needs it");
+    }
+    if hop == 0 {
+        return err("melSpectrogram's `hop` must be positive");
+    }
+    if bands == 0 {
+        return err("melSpectrogram's `bands` must be positive");
+    }
+    if rate <= 0.0 || rate.is_nan() {
+        return err("melSpectrogram needs `rate:` — the sample rate in Hz; mel is a physical scale");
+    }
+    let t_size = x.axes[t_idx].size;
+    if t_size < window {
+        return err(format!(
+            "melSpectrogram's `window` ({window}) is longer than `time` ({t_size})"
+        ));
+    }
+    let frames = (t_size - window) / hop + 1;
+    let freq = window / 2;
+    let fb = mel_filterbank(window, bands, rate);
+
+    let strides = x.strides();
+    let t_stride = strides[t_idx];
+    let data = x.host_copy()?;
+    let outer: Vec<usize> = (0..x.rank()).filter(|&a| a != t_idx).collect();
+    let outer_sizes: Vec<usize> = outer.iter().map(|&a| x.axes[a].size).collect();
+    let outer_total: usize = outer_sizes.iter().product();
+
+    let hann = hann_window(window);
+    let mut re = vec![0.0f64; window];
+    let mut im = vec![0.0f64; window];
+
+    let mut out = Vec::with_capacity(outer_total * frames * bands);
+    let mut coords = vec![0usize; outer.len()];
+    for _ in 0..outer_total {
+        let mut base = 0usize;
+        for (d, &c) in coords.iter().enumerate() {
+            base += c * strides[outer[d]];
+        }
+        for f in 0..frames {
+            for n in 0..window {
+                re[n] = data[base + (f * hop + n) * t_stride] as f64 * hann[n];
+                im[n] = 0.0;
+            }
+            fft_in_place(&mut re, &mut im);
+            for b in 0..bands {
+                let mut acc = 0.0f64;
+                for k in 0..freq {
+                    acc += fb[b * freq + k] * (re[k] * re[k] + im[k] * im[k]);
+                }
+                out.push(acc as f32);
+            }
+        }
+        for d in (0..outer.len()).rev() {
+            coords[d] += 1;
+            if coords[d] < outer_sizes[d] {
+                break;
+            }
+            coords[d] = 0;
+        }
+    }
+
+    let mut axes: Vec<Axis> = x
+        .axes
+        .iter()
+        .map(|a| {
+            if a.name == "time" {
+                Axis::new("time", frames)
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    axes.push(Axis::new("mel", bands));
+    produced(
+        Op::MelSpectrogram {
+            window,
+            hop,
+            bands,
+            rate,
+        },
+        vec![x.clone()],
+        axes,
+        out,
+    )
+}
+
+/// The Hann taper both spectrograms share.
+pub(crate) fn hann_window(window: usize) -> Vec<f64> {
+    (0..window)
+        .map(|n| {
+            0.5 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / (window - 1).max(1) as f64).cos()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1634,3 +1781,4 @@ mod matmul_parity_tests {
         );
     }
 }
+

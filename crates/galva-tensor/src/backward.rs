@@ -731,6 +731,109 @@ fn backward_node(
                 Ok(vec![Some(grad_x)])
             }
         }
+        Op::MelSpectrogram {
+            window,
+            hop,
+            bands,
+            rate,
+        } => {
+            // The analytic chain, verified against finite differences:
+            //   dmel[b] → dpower[k] = Σ_b M[b][k]·dmel[b]
+            //   dre[k] = 2·re[k]·dpower[k], dim[k] = 2·im[k]·dpower[k]
+            //   dx[n]  = w[n]·Σ_k (dre[k]·cos(2πkn/N) − dim[k]·sin(2πkn/N))
+            // scatter-added across overlapping frames. The forward FFT is
+            // recomputed — deterministic, no storage needed.
+            let x = &inputs[0];
+            let (window, hop, bands, rate) = (*window, *hop, *bands, *rate);
+            let t_idx = x.axis_index("time").unwrap();
+            let freq = window / 2;
+            let t_size = x.axes[t_idx].size;
+            let frames = (t_size - window) / hop + 1;
+            let fb = crate::ops::mel_filterbank(window, bands, rate);
+            let hann = crate::ops::hann_window(window);
+            let strides = x.strides();
+            let t_stride = strides[t_idx];
+
+            let x_host;
+            let go_host;
+            let xd: &[f32] = if x.on_cuda() {
+                x_host = x.host_copy()?;
+                &x_host
+            } else {
+                x.cpu()
+            };
+            let gd: &[f32] = if grad_out.on_cuda() {
+                go_host = grad_out.host_copy()?;
+                &go_host
+            } else {
+                grad_out.cpu()
+            };
+
+            let outer: Vec<usize> = (0..x.rank()).filter(|&a| a != t_idx).collect();
+            let outer_sizes: Vec<usize> = outer.iter().map(|&a| x.axes[a].size).collect();
+            let outer_total: usize = outer_sizes.iter().product();
+
+            let mut gx = vec![0.0f64; xd.len()];
+            let mut re = vec![0.0f64; window];
+            let mut im = vec![0.0f64; window];
+            let mut coords = vec![0usize; outer.len()];
+            let mut go_idx = 0usize; // contiguous in output layout
+            for _ in 0..outer_total {
+                let mut base = 0usize;
+                for (d, &c) in coords.iter().enumerate() {
+                    base += c * strides[outer[d]];
+                }
+                for f in 0..frames {
+                    for n in 0..window {
+                        re[n] = xd[base + (f * hop + n) * t_stride] as f64 * hann[n];
+                        im[n] = 0.0;
+                    }
+                    crate::ops::fft_in_place_pub(&mut re, &mut im);
+                    // dpower from the filterbank transpose
+                    let mut dpower = vec![0.0f64; freq];
+                    for b in 0..bands {
+                        let g = gd[go_idx] as f64;
+                        go_idx += 1;
+                        if g == 0.0 {
+                            continue;
+                        }
+                        for k in 0..freq {
+                            dpower[k] += fb[b * freq + k] * g;
+                        }
+                    }
+                    // back into the waveform, scatter-added over overlaps
+                    for n in 0..window {
+                        let mut acc = 0.0f64;
+                        for k in 0..freq {
+                            let dre = 2.0 * re[k] * dpower[k];
+                            let dim = 2.0 * im[k] * dpower[k];
+                            let ang = 2.0 * std::f64::consts::PI * k as f64 * n as f64
+                                / window as f64;
+                            acc += dre * ang.cos() - dim * ang.sin();
+                        }
+                        gx[base + (f * hop + n) * t_stride] += hann[n] * acc;
+                    }
+                }
+                for d in (0..outer.len()).rev() {
+                    coords[d] += 1;
+                    if coords[d] < outer_sizes[d] {
+                        break;
+                    }
+                    coords[d] = 0;
+                }
+            }
+            let gx: Vec<f32> = gx.iter().map(|v| *v as f32).collect();
+            let grad_x = Tensor::from_data(x.axes.clone(), gx)?;
+            if x.on_cuda() {
+                let crate::Storage::Cuda(b) = &x.storage else {
+                    return Ok(vec![Some(grad_x)]);
+                };
+                crate::census::tick("melSpectrogram_host_crossing", grad_x.len());
+                Ok(vec![Some(crate::to_cuda(&grad_x, &b.device())?)])
+            } else {
+                Ok(vec![Some(grad_x)])
+            }
+        }
         Op::Concat { over, left } => {
             // The gradient of each side is its slice of the output gradient —
             // narrow already knows how to scatter it back.

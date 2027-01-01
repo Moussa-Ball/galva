@@ -301,6 +301,23 @@ spec  = spectrogram(snd, window: 256, hop: 128)
   `floor((time − N) / H) + 1`; every other axis passes through as batch.
   `window` must be a power of two and is required; `hop` defaults to
   `window/2`. Magnitudes only — phase is dropped, explicitly.
+- `melSpectrogram(x, window: N, hop: H, bands: B, rate: R)` — the perceptual
+  frequency axis of the audio literature, differentiable end to end (ADR
+  0027). Same sliding windows, same Hann taper, same FFT as `spectrogram`,
+  but the output is the *power* spectrum (`re² + im²` — differentiable
+  everywhere, where magnitude is not at zero) contracted into `bands`
+  triangular mel filters on a new `mel` axis. The filters are the
+  librosa/Slaney standard, and the formula is the contract:
+  `mel(f) = 2595·log10(1 + f/700)`; `bands + 2` points equally spaced in mel
+  between 0 and `rate/2`; each triangle normalized by `2 / (f_{b+1} − f_{b−1})`
+  in Hz. `rate:` is required, in Hz — mel is a physical scale, meaningless
+  without a sample rate. The gradient flows through the transpose of the
+  filterbank, the power derivative and the inverse FFT back into the waveform,
+  so `mean(abs(melSpectrogram(yhat) − melSpectrogram(y)))` is a training loss —
+  verified against finite differences. `spectrogram` remains the magnitude
+  data-side op; the difference is named, not hidden. Users who want a
+  different perceptual scale write their own filterbank as a tensor and
+  contract over `freq` — the scale is userland, the machinery is general.
 - Because the contract is the axis names, cross-modality nonsense needs no
   special-casing: audio fed to a `height`/`width` kernel is the same compile
   error as any missing axis.

@@ -375,6 +375,52 @@ impl Interpreter {
                     .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
+            "melSpectrogram" => {
+                // melSpectrogram(x, window: N, hop: H, bands: B, rate: R) —
+                // SPEC §6.5.1, ADR 0027: differentiable end to end.
+                let Some((_, Value::Tensor(x))) = args.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`melSpectrogram` needs a tensor — `melSpectrogram(x, window: 256, bands: 40, rate: 8000)`",
+                    ));
+                };
+                let Some(window) = named_int(args, "window") else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`melSpectrogram` needs `window:` — a power-of-two count of samples",
+                    ));
+                };
+                let hop = named_int(args, "hop").unwrap_or(window / 2);
+                let Some(bands) = named_int(args, "bands") else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`melSpectrogram` needs `bands:` — how many mel filters",
+                    ));
+                };
+                let rate = args
+                    .iter()
+                    .find(|(n, _)| n.as_deref() == Some("rate"))
+                    .and_then(|(_, v)| match v {
+                        Value::Int(i) => Some(*i as f64),
+                        Value::Float(f) => Some(*f),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        RuntimeError::new(
+                            span,
+                            "`melSpectrogram` needs `rate:` — the sample rate in Hz; mel is a physical scale",
+                        )
+                    })?;
+                let out = t_ops::mel_spectrogram(
+                    x,
+                    window as usize,
+                    hop as usize,
+                    bands as usize,
+                    rate,
+                )
+                .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
             "upsample" => {
                 // upsample(x, factor: n, over: time) — ADR 0026.
                 let Some((_, Value::Tensor(x))) = args.first() else {

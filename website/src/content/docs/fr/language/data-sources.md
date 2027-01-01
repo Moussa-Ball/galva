@@ -38,6 +38,16 @@ spec  = spectrogram(snd, window: 256, hop: 128)
 
 `spectrogram(x, window: N, hop: H)` fait glisser une fenêtre à taper Hann le long de `time` — la même sémantique de glissement qu’une convolution — et produit les magnitudes de `N/2` bacs de fréquence sur un nouvel axe `freq`. `window` doit être une puissance de deux (la FFT radix-2 l’exige) ; `hop` vaut `window/2` par défaut. La phase est abandonnée, explicitement. La même FFT tourne dans l’interpréteur et dans les binaires compilés — un seul algorithme dans le moteur partagé, identique à l’octet près par construction.
 
+**Spectrogrammes mel — différentiables de bout en bout** (ADR 0027) : `melSpectrogram(x, window: N, hop: H, bands: B, rate: R)` calcule le spectre de *puissance* et le contracte en `B` filtres triangulaires mel sur un nouvel axe `mel` — le standard librosa/Slaney, `mel(f) = 2595·log10(1 + f/700)`. `rate:` est requis en Hz parce que mel est une échelle physique. Contrairement à `spectrogram`, le gradient remonte jusqu’à la waveform — la loss de reconstruction de la littérature audio s’entraîne directement :
+
+<!-- galva: fragment -->
+```galva
+loss = mean(abs(melSpectrogram(yhat, window: 256, bands: 40, rate: 8000)
+              - melSpectrogram(y, window: 256, bands: 40, rate: 8000)), over: mel)
+```
+
+Vérifié contre les différences finies, byte-exact en natif, et physiquement : un sinus 440 Hz à 8 kHz concentre son énergie dans la bande mel couvrant 369–620 Hz.
+
 Les mélanges de modalités absurdes n’ont besoin d’aucune règle spéciale : une sortie d’`audio` donnée à un kernel `height`/`width` est la même erreur de compilation que tout axe manquant — les noms sont le contrat.
 
 ## Batching et mélange
