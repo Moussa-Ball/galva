@@ -66,6 +66,14 @@ y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 
 Both `conv1d` and `conv2d` differentiate — `loss.backward()` flows through them, as `examples/learn-conv.gva` shows end to end. They compile natively byte-exact with the interpreter, gradients included — a gradient-descent loop learning a conv kernel produces byte-identical output in both engines.
 
+**Causal convolution and upsampling** — the spine of temporal architectures (ADR 0026): `padding: causal` pushes the window's whole span to the past, so the output at `t` never reads input after `t` — the streaming property; `dilation: n` spreads the taps `n` positions apart, widening the receptive field at no cost; and `upsample(x, factor: n, over: time)` repeats positions nearest-neighbour, the decoder half paired with a smoothing convolution. All differentiate, all byte-exact native — dilated causal convs and upsampling verified against finite differences.
+
+<!-- galva: fragment -->
+```galva
+enc = conv1d(x, w, over: chan, stride: 2, padding: causal, dilation: 3)
+dec = conv1d(upsample(enc, factor: 2, over: time), w2, over: chan, padding: causal)
+```
+
 ## Joining tensors with `concat`
 
 **Available** — `concat(x, y, over: tokens)` joins two tensors along a named axis. The inputs must carry the same axes in the same order; the concatenated axis may differ in size, and the output axis size is the sum. The gradient slices back along the same axis, so joins inside a model train:

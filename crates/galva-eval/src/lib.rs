@@ -844,6 +844,7 @@ impl Interpreter {
             "causalMask",
             "conv1d",
             "conv2d",
+            "upsample",
             "audio",
             "spectrogram",
             "charTokens",
@@ -2028,6 +2029,7 @@ impl Interpreter {
                     | "causalMask"
                     | "conv1d"
                     | "conv2d"
+                    | "upsample"
                     | "spectrogram"
             )
         {

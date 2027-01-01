@@ -66,6 +66,14 @@ y = conv2d(image, filt, over: chan, stride: 2, padding: same)
 
 `conv1d` comme `conv2d` sont différentiables — `loss.backward()` les traverse, comme `examples/learn-conv.gva` le montre de bout en bout. Ils compilent en natif, byte-exact avec l’interpréteur, gradients compris — une boucle de descente qui apprend un noyau de convolution produit une sortie identique au byte près dans les deux moteurs.
 
+**Convolution causale et upsampling** — la colonne vertébrale des architectures temporelles (ADR 0026) : `padding: causal` pousse toute l’envergure de la fenêtre vers le passé, donc la sortie à `t` ne lit jamais l’entrée après `t` — la propriété de streaming ; `dilation: n` écarte les taps de `n` positions, élargissant le champ réceptif sans coût ; et `upsample(x, factor: n, over: time)` répète les positions en plus-proche-voisin, la moitié décodeur associée à une convolution de lissage. Tout est différentiable, tout est byte-exact en natif — convolutions causales dilatées et upsampling vérifiés contre les différences finies.
+
+<!-- galva: fragment -->
+```galva
+enc = conv1d(x, w, over: chan, stride: 2, padding: causal, dilation: 3)
+dec = conv1d(upsample(enc, factor: 2, over: time), w2, over: chan, padding: causal)
+```
+
 ## Joindre des tenseurs avec `concat`
 
 **Disponible** — `concat(x, y, over: tokens)` joint deux tenseurs le long d’un axe nommé. Les entrées doivent porter les mêmes axes dans le même ordre ; l’axe concaténé peut différer en taille, et la taille de l’axe de sortie est la somme. Le gradient se redécoupe le long du même axe, donc les jointures à l’intérieur d’un modèle apprennent :

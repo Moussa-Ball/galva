@@ -17,6 +17,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inside the driven window and nowhere else; a 128-bin spectrogram of a real
   WAV drives 128 neurons. Encoding stays userland — the language never picks
   your neuroscience.
+- **Causal convolution, dilation and `upsample` — the codec spine**
+  (ADR 0026). `padding: causal` pushes each sliding axis's whole span to the
+  past — the output at `t` never depends on input after `t`, the streaming
+  property every real-time temporal architecture needs; `dilation: n` spreads
+  the kernel taps `n` positions apart; `upsample(x, factor: n, over: time)`
+  repeats positions nearest-neighbour, the decoder half paired with a
+  smoothing convolution. All differentiate (finite-difference-verified) and
+  compile byte-exact natively. This is the first codec-slice of the audio
+  study (`docs/research/audio-codecs.md`): general machinery any temporal
+  architecture is made of — Galva ships primitives, never data or weights.
 - **`train`'s per-example `input:` accepts the same temporal drives**
   (ADR 0025) — a constant, or a tensor carrying a `time` axis consumed one
   frame per step, with the same axes, sizes and plain-word errors as

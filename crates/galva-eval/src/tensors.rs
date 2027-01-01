@@ -310,6 +310,7 @@ impl Interpreter {
                 // the syntax: the word `valid` or `same`, or an integer count
                 // of zero positions added on both sides (SPEC §6.4).
                 let mut same = false;
+                let mut causal = false;
                 let mut count = 0usize;
                 for arg in arg_exprs {
                     if let Some(n) = &arg.name
@@ -330,11 +331,12 @@ impl Interpreter {
                         match Self::axis_name_of(&arg.value, arg.value.span)?.as_str() {
                             "valid" => {}
                             "same" => same = true,
+                            "causal" => causal = true,
                             other => {
                                 return Err(RuntimeError::new(
                                     arg.value.span,
                                     format!(
-                                        "`padding:` is `valid`, `same` or a count like `padding: 2` — `{other}` is none of those"
+                                        "`padding:` is `valid`, `same`, `causal` or a count like `padding: 2` — `{other}` is none of those"
                                     ),
                                 ));
                             }
@@ -344,6 +346,10 @@ impl Interpreter {
                 // `same` pads so each output length is ceil(n / stride): total
                 // padding (ceil(n/s) − 1)·s + k − n per axis, split with the
                 // extra cell after — asymmetric, as the spec's formula needs.
+                // `causal` pushes the whole window's span to the past —
+                // (k−1)·dilation before, zero after — so the output at t never
+                // depends on input after t (SPEC §6.4, ADR 0026).
+                let dilation = named_int(args, "dilation").unwrap_or(1) as usize;
                 let s = stride.max(1);
                 let mut pads: Vec<(usize, usize)> = Vec::new();
                 for axis in &w.axes {
@@ -351,7 +357,9 @@ impl Interpreter {
                         continue;
                     }
                     if let Some(xi) = x.axis_index(&axis.name) {
-                        if same {
+                        if causal {
+                            pads.push(((axis.size - 1) * dilation.max(1), 0));
+                        } else if same {
                             let n = x.axes[xi].size;
                             let k = axis.size;
                             let out_len = n.div_ceil(s);
@@ -363,8 +371,27 @@ impl Interpreter {
                         }
                     }
                 }
-                let out =
-                    t_ops::conv(x, w, &over, s, &pads).map_err(|e| RuntimeError::new(span, e.0))?;
+                let out = t_ops::conv(x, w, &over, s, dilation, &pads)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
+                Ok(Some(Value::Tensor(out)))
+            }
+            "upsample" => {
+                // upsample(x, factor: n, over: time) — ADR 0026.
+                let Some((_, Value::Tensor(x))) = args.first() else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`upsample` needs a tensor — `upsample(x, factor: 4, over: time)`",
+                    ));
+                };
+                let Some(factor) = named_int(args, "factor") else {
+                    return Err(RuntimeError::new(
+                        span,
+                        "`upsample` needs `factor:` — how many times each position repeats",
+                    ));
+                };
+                let over = over_axis(arg_exprs, span)?;
+                let out = t_ops::upsample(x, &over, factor as usize)
+                    .map_err(|e| RuntimeError::new(span, e.0))?;
                 Ok(Some(Value::Tensor(out)))
             }
             "spectrogram" => {

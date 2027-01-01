@@ -561,9 +561,16 @@ impl<'ctx> Compiler<'ctx> {
                     i64t.into(),
                     i64t.into(),
                     i64t.into(),
+                    i64t.into(),
+                    i64t.into(),
                 ],
                 false,
             ),
+            None,
+        );
+        self.module.add_function(
+            "galva_rt_upsample",
+            ptr.fn_type(&[ptr.into(), i8_ptr.into(), i64t.into()], false),
             None,
         );
         self.module.add_function(
@@ -2302,6 +2309,7 @@ impl<'ctx> Compiler<'ctx> {
                         | "causalMask"
                         | "conv1d"
                         | "conv2d"
+                        | "upsample"
                         | "trainTokenizer"
                         | "text"
                 ) {
@@ -2711,6 +2719,7 @@ impl<'ctx> Compiler<'ctx> {
                                 | "causalMask"
                                 | "conv1d"
                                 | "conv2d"
+                                | "upsample"
                                 | "concat"
                         )
                     {
@@ -9324,7 +9333,9 @@ impl<'ctx> Compiler<'ctx> {
                 // `same`, or a literal count of zero positions on both sides.
                 let mut tensors = Vec::new();
                 let mut stride: u64 = 1;
+                let mut dilation: u64 = 1;
                 let mut same = false;
+                let mut causal = false;
                 let mut count: u64 = 0;
                 for arg in positional {
                     match arg.name.as_ref().map(|i| i.name.as_str()) {
@@ -9336,6 +9347,16 @@ impl<'ctx> Compiler<'ctx> {
                             stride = text.parse::<u64>().map_err(|_| {
                                 CompileError::bare(
                                     "`stride:` is a positive whole number".to_string(),
+                                )
+                            })?;
+                        }
+                        Some("dilation") => {
+                            let galva_syntax::ast::ExprKind::Int(text) = &arg.value.kind else {
+                                return err("`dilation:` is a positive whole-number literal");
+                            };
+                            dilation = text.parse::<u64>().map_err(|_| {
+                                CompileError::bare(
+                                    "`dilation:` is a positive whole number".to_string(),
                                 )
                             })?;
                         }
@@ -9351,9 +9372,10 @@ impl<'ctx> Compiler<'ctx> {
                                 match Self::axis_name_of(&arg.value)?.as_str() {
                                     "valid" => {}
                                     "same" => same = true,
+                                    "causal" => causal = true,
                                     other => {
                                         return err(format!(
-                                            "`padding:` is `valid`, `same` or a count like `padding: 2` — `{other}` is none of those"
+                                            "`padding:` is `valid`, `same`, `causal` or a count like `padding: 2` — `{other}` is none of those"
                                         ));
                                     }
                                 }
@@ -9371,7 +9393,9 @@ impl<'ctx> Compiler<'ctx> {
                 let w = tensor_arg(self, tensors[1])?;
                 let ov = over_ptr(self)?;
                 let s = self.i64().const_int(stride, false);
+                let dl = self.i64().const_int(dilation, false);
                 let sm = self.i64().const_int(same as u64, false);
+                let cz = self.i64().const_int(causal as u64, false);
                 let ct = self.i64().const_int(count, false);
                 let result = self.rt_call_tensor(
                     "galva_rt_conv",
@@ -9380,12 +9404,52 @@ impl<'ctx> Compiler<'ctx> {
                         w.into(),
                         ov.into(),
                         s.into(),
+                        dl.into(),
                         sm.into(),
+                        cz.into(),
                         ct.into(),
                     ],
                 );
                 self.emit_drop(x)?;
                 self.emit_drop(w)?;
+                result.map(Val::Tensor)
+            }
+            "upsample" => {
+                // upsample(x, factor: n, over: time) — ADR 0026: nearest-
+                // neighbour repetition along the named axis.
+                let mut tensor_expr = None;
+                let mut factor: u64 = 0;
+                for arg in positional {
+                    match arg.name.as_ref().map(|i| i.name.as_str()) {
+                        None => tensor_expr = Some(arg),
+                        Some("factor") => {
+                            let galva_syntax::ast::ExprKind::Int(text) = &arg.value.kind else {
+                                return err("`factor:` is a positive whole-number literal");
+                            };
+                            factor = text.parse::<u64>().map_err(|_| {
+                                CompileError::bare(
+                                    "`factor:` is a positive whole number".to_string(),
+                                )
+                            })?;
+                        }
+                        Some("over") => {}
+                        Some(other) => {
+                            return err(format!("`upsample` does not take `{other}:`"));
+                        }
+                    }
+                }
+                let Some(tensor_expr) = tensor_expr else {
+                    return err("`upsample` needs a tensor — `upsample(x, factor: 4, over: time)`".to_string());
+                };
+                if factor == 0 {
+                    return err("`upsample` needs `factor:` — how many times each position repeats".to_string());
+                }
+                let x = tensor_arg(self, tensor_expr)?;
+                let ov = over_ptr(self)?;
+                let f = self.i64().const_int(factor, false);
+                let result =
+                    self.rt_call_tensor("galva_rt_upsample", &[x.into(), ov.into(), f.into()]);
+                self.emit_drop(x)?;
                 result.map(Val::Tensor)
             }
             "concat" => {

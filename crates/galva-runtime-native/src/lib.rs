@@ -452,7 +452,7 @@ export!(galva_rt_mean(x: *const Handle, spec: *const c_char) -> *mut Handle = {
 // ceil(n / stride): total padding (ceil(n/s) − 1)·s + k − n per axis, split
 // with the extra cell after — asymmetric, as the spec's formula needs. The
 // oracle computes these pads identically; a count pads both sides instead.
-export!(galva_rt_conv(x: *const Handle, w: *const Handle, over: *const c_char, stride: c_longlong, same: c_longlong, count: c_longlong) -> *mut Handle = {
+export!(galva_rt_conv(x: *const Handle, w: *const Handle, over: *const c_char, stride: c_longlong, dilation: c_longlong, same: c_longlong, causal: c_longlong, count: c_longlong) -> *mut Handle = {
     let x = rt_tensor!(x);
     let w = rt_tensor!(w);
     let over = rt_cstr!(over)
@@ -460,13 +460,18 @@ export!(galva_rt_conv(x: *const Handle, w: *const Handle, over: *const c_char, s
         .unwrap_or_else(|_| fatal("conv axis name is not valid utf-8"))
         .to_string();
     let s = (stride.max(1)) as usize;
+    let d = (dilation.max(1)) as usize;
     let mut pads: Vec<(usize, usize)> = Vec::new();
     for axis in &w.axes {
         if axis.name == over {
             continue;
         }
         if let Some(xi) = x.axis_index(&axis.name) {
-            if same != 0 {
+            if causal != 0 {
+                // The whole window's span to the past, nothing after —
+                // the streaming property (SPEC §6.4, ADR 0026).
+                pads.push(((axis.size - 1) * d, 0));
+            } else if same != 0 {
                 let n = x.axes[xi].size;
                 let k = axis.size;
                 let out_len = n.div_ceil(s);
@@ -478,7 +483,21 @@ export!(galva_rt_conv(x: *const Handle, w: *const Handle, over: *const c_char, s
             }
         }
     }
-    match galva_tensor::ops::conv(x, w, &over, s, &pads) {
+    match galva_tensor::ops::conv(x, w, &over, s, d, &pads) {
+        Ok(t) => wrap(t),
+        Err(e) => fatal(&e.to_string()),
+    }
+});
+
+// upsample — ADR 0026: nearest-neighbour repetition along the named axis,
+// the decoder half of the codec spine.
+export!(galva_rt_upsample(x: *const Handle, over: *const c_char, factor: c_longlong) -> *mut Handle = {
+    let x = rt_tensor!(x);
+    let over = rt_cstr!(over)
+        .to_str()
+        .unwrap_or_else(|_| fatal("upsample axis name is not valid utf-8"))
+        .to_string();
+    match galva_tensor::ops::upsample(x, &over, factor.max(1) as usize) {
         Ok(t) => wrap(t),
         Err(e) => fatal(&e.to_string()),
     }

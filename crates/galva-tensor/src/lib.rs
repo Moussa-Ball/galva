@@ -168,7 +168,14 @@ pub enum Op {
     Conv {
         over: String,
         stride: usize,
+        dilation: usize,
         pads: Vec<(usize, usize)>,
+    },
+    /// Nearest-neighbour repetition along one axis (ADR 0026): every position
+    /// of `over` repeated `factor` times — the decoder half of the codec spine.
+    Upsample {
+        over: String,
+        factor: usize,
     },
     Scalar,
 }
@@ -877,6 +884,7 @@ impl Op {
             Op::Narrow { .. } => "narrow",
             Op::Concat { .. } => "concat",
             Op::Conv { .. } => "conv",
+            Op::Upsample { .. } => "upsample",
             Op::Scalar => "scalar",
         }
     }

@@ -1265,3 +1265,23 @@ fn units_compile_to_scaled_floats() {
         "0.025\n-0.065\n0.25\n1000\n6\n",
     );
 }
+
+#[test]
+fn causal_conv_and_upsample_compile() {
+    // ADR 0026 byte-exact: causal padding reads only the past, dilation
+    // spreads the taps, upsample replicates — oracle and binary must agree.
+    assert_output(
+        "causalupsample",
+        "xc = tensor([1, 2, 3, 4], axes: [chan: 1, time: 4])
+w = tensor([1, 1, 1], axes: [out: 1, chan: 1, time: 3])
+y = conv1d(xc, w, over: chan, padding: causal)
+print(y)
+x2 = tensor([1, 0, 0, 0, 0, 0, 0, 0], axes: [chan: 1, time: 8])
+yd = conv1d(x2, w, over: chan, padding: causal, dilation: 2)
+print(yd)
+x = tensor([1, 2, 3, 4], axes: [time: 4])
+print(upsample(x, factor: 2, over: time))
+",
+        "tensor(out 1 × time 4) [1.000, 3.000, 6.000, 9.000]\ntensor(out 1 × time 8) [1.000, 0.000, 1.000, 0.000]\ntensor(time 8) [1.000, 1.000, 2.000, 2.000]\n",
+    );
+}

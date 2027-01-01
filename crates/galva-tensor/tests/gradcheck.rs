@@ -630,7 +630,7 @@ fn check_conv_backward() {
                 &[x.clone(), w.clone()],
                 move |inputs| {
                     let pads = vec![(pad, pad); 2];
-                    let y = conv(&inputs[0], &inputs[1], "chan", stride, &pads).unwrap();
+                    let y = conv(&inputs[0], &inputs[1], "chan", stride, 1, &pads).unwrap();
                     let mut all: Vec<String> = vec!["batch".into(), "out".into(), "chan".into()];
                     all.extend(spatial.iter().cloned());
                     let kept: Vec<String> = y
@@ -679,6 +679,35 @@ fn check_concat_backward() {
                 sum(&c, &["tokens".into(), "dim".into()]).unwrap()
             },
             "concat over dim",
+        );
+    });
+}
+
+#[test]
+fn check_dilated_conv_and_upsample_backward() {
+    on_each_device(|| {
+        // Dilation spreads the taps — verified against finite differences
+        // like every differentiable op.
+        let x = randt(&[("chan", 2usize), ("time", 8)], 31);
+        let w = randt(&[("out", 2usize), ("chan", 2), ("time", 3)], 32);
+        check(
+            &[x.clone(), w.clone()],
+            move |inputs| {
+                let y = conv(&inputs[0], &inputs[1], "chan", 1, 2, &[(4, 0)]).unwrap();
+                sum(&y, &["out".into(), "time".into()]).unwrap()
+            },
+            "conv1d dilated causal",
+        );
+
+        // Upsample's gradient gathers the copies — same verification.
+        let u = randt(&[("time", 4usize), ("chan", 2)], 33);
+        check(
+            std::slice::from_ref(&u),
+            move |inputs| {
+                let y = upsample(&inputs[0], "time", 3).unwrap();
+                sum(&y, &["time".into(), "chan".into()]).unwrap()
+            },
+            "upsample x3",
         );
     });
 }

@@ -520,7 +520,7 @@ fn backward_node(
             let leaf = Tensor::from_data(input.axes.clone(), data)?;
             Ok(vec![Some(leaf)])
         }
-        Op::Conv { over, stride, pads } => {
+        Op::Conv { over, stride, dilation, pads } => {
             // Mirror of the forward motion: grad_x scatters the output gradient
             // back through every window position that read it; grad_w correlates
             // the output gradient with the input. Same axis classification as
@@ -553,7 +553,8 @@ fn backward_node(
                 .enumerate()
                 .map(|(i, (wi, xi))| {
                     let (before, after) = pad_of(i);
-                    (x.axes[*xi].size + before + after - w.axes[*wi].size) / stride + 1
+                    let span = (w.axes[*wi].size - 1) * dilation + 1;
+                    (x.axes[*xi].size + before + after - span) / stride + 1
                 })
                 .collect();
             // grad_out layout: [batch..., out, spatial...] in input batch order.
@@ -635,7 +636,7 @@ fn backward_node(
                                 for i in (0..slide.len()).rev() {
                                     let ki = krem % win_sizes[i];
                                     krem /= win_sizes[i];
-                                    let pos = spos[i] * stride + ki;
+                                    let pos = spos[i] * stride + ki * dilation;
                                     let (before, _) = pad_of(i);
                                     if pos < before || pos >= before + x.axes[slide[i].1].size {
                                         inside = false;
@@ -673,6 +674,61 @@ fn backward_node(
                 Ok(vec![Some(grad_x), Some(grad_w)])
             } else {
                 Ok(vec![Some(grad_x), Some(grad_w)])
+            }
+        }
+        Op::Upsample { over, factor } => {
+            // Replication backward: every input position gathers the output
+            // gradients of the `factor` copies it made — the exact transpose.
+            let x = &inputs[0];
+            let xi = x.axis_index(over).unwrap();
+            let in_strides = crate::strides_of(&x.axes);
+            let go_strides = crate::strides_of(&grad_out.axes);
+            let cross = x.on_cuda() || grad_out.on_cuda();
+            let go_host;
+            let gd: &[f32] = if cross {
+                go_host = grad_out.host_copy()?;
+                &go_host
+            } else {
+                grad_out.cpu()
+            };
+            let mut gx = vec![0.0f32; x.len()];
+            for (in_idx, slot) in gx.iter_mut().enumerate() {
+                // Decompose the input position; the output copies live at
+                // pos*factor + r along `over` in the output layout.
+                let mut rem = in_idx;
+                let mut go_off = 0usize;
+                let mut over_pos = 0usize;
+                for a in (0..x.axes.len()).rev() {
+                    let sz = x.axes[a].size;
+                    let pos = rem % sz;
+                    rem /= sz;
+                    if a == xi {
+                        over_pos = pos;
+                    }
+                    let out_pos = if a == xi { pos * factor } else { pos };
+                    go_off += out_pos * go_strides[a];
+                }
+                let mut acc = 0.0f32;
+                for r in 0..*factor {
+                    acc += gd[go_off + r * go_strides[xi]];
+                }
+                *slot = acc;
+                let _ = in_strides;
+                let _ = over_pos;
+            }
+            let grad_x = Tensor::from_data(x.axes.clone(), gx)?;
+            if cross {
+                let device = if let crate::Storage::Cuda(b) = &x.storage {
+                    b.device()
+                } else if let crate::Storage::Cuda(b) = &grad_out.storage {
+                    b.device()
+                } else {
+                    return Ok(vec![Some(grad_x)]);
+                };
+                crate::census::tick("upsample_host_crossing", grad_x.len());
+                Ok(vec![Some(crate::to_cuda(&grad_x, &device)?)])
+            } else {
+                Ok(vec![Some(grad_x)])
             }
         }
         Op::Concat { over, left } => {

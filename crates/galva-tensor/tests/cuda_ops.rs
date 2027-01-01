@@ -935,7 +935,7 @@ fn conv_cuda_case(
     let x = shaped(xshape, 307);
     let w = shaped(wshape, 311);
 
-    let cpu_out = ops::conv(&x, &w, "chan", stride, pads).expect("cpu conv");
+    let cpu_out = ops::conv(&x, &w, "chan", stride, 1, pads).expect("cpu conv");
     let cpu_loss = reduce_all(&cpu_out);
     galva_tensor::backward(&cpu_loss).expect("cpu conv backward");
     let cpu_gx = Tensor::from_data(
@@ -961,7 +961,7 @@ fn conv_cuda_case(
 
     let gx_in = cuda_t(&x, &dev);
     let gw_in = cuda_t(&w, &dev);
-    let gpu_out = ops::conv(&gx_in, &gw_in, "chan", stride, pads).expect("cuda conv");
+    let gpu_out = ops::conv(&gx_in, &gw_in, "chan", stride, 1, pads).expect("cuda conv");
     assert!(
         gpu_out.on_cuda(),
         "{label}: forward output must stay on CUDA"
@@ -1012,7 +1012,7 @@ fn conv_mixed_devices_are_refused_in_both_orders() {
     let gx = cuda_t(&x, &dev);
     let gw = cuda_t(&w, &dev);
     for (a, b, order) in [(&gx, &w, "cuda input"), (&x, &gw, "cuda kernel")] {
-        let err = ops::conv(a, b, "chan", 1, &[]).expect_err("mixed devices must fail");
+        let err = ops::conv(a, b, "chan", 1, 1, &[]).expect_err("mixed devices must fail");
         assert!(
             err.0.contains("never transfer silently"),
             "{order}: the refusal explains itself: {}",

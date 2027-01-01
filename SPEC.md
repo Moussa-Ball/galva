@@ -241,8 +241,18 @@ y = conv2d(x, w, over: chan, padding: same)
 - `maxPool2d(x, window: 2)` / `avgPool2d` slide the same way without a kernel: positions
   are reduced, channels untouched; stride defaults to the window. No gradient flows
   through pooling indices — the argmax is a choice, like in comparisons.
-- `conv1d` is the one-dimensional twin. Dilation, per-axis stride and groups are future
-  work, explicitly — they are errors today, not silent no-ops.
+- `conv1d` is the one-dimensional twin. `dilation: n` spreads the window taps `n` input
+  positions apart — the effective span is `(window − 1) × dilation + 1` with the same
+  number of taps — and `padding: causal` pushes each sliding axis's whole span to the
+  past (`(window − 1) × dilation` before, zero after): the output at `t` never depends
+  on input after `t`, which is the streaming property every real-time temporal
+  architecture needs (ADR 0026). Causal output length is exactly `ceil(input / stride)`.
+  Per-axis stride/dilation and groups are future work, explicitly — errors, not no-ops.
+- `upsample(x, factor: n, over: time)` repeats every position of the named axis `n`
+  times, nearest-neighbour — the decoder half of temporal architectures, paired with a
+  smoothing convolution (ADR 0026). Its gradient gathers the copies. Transposed
+  convolution is the alternative decoder primitive and remains future work, stated
+  honestly rather than half-implemented.
 
 ### 6.5 Data sources: text and images
 

@@ -1075,6 +1075,7 @@ pub fn conv(
     w: &Rc<Tensor>,
     over: &str,
     stride: usize,
+    dilation: usize,
     pads: &[(usize, usize)],
 ) -> Result<Rc<Tensor>> {
     // `pads` pairs (before, after) in the order the sliding axes appear in the
@@ -1082,6 +1083,9 @@ pub fn conv(
     // kernels and mixed window shapes (ADR 0010).
     if stride == 0 {
         return err("convolution stride cannot be zero");
+    }
+    if dilation == 0 {
+        return err("convolution dilation cannot be zero");
     }
     let xc = x
         .axis_index(over)
@@ -1108,11 +1112,12 @@ pub fn conv(
             Some(xi) => {
                 let slide_i = slide.len();
                 let (before, after) = pads.get(slide_i).copied().unwrap_or((0, 0));
-                if axis.size > x.axes[xi].size + before + after {
+                let span = (axis.size - 1) * dilation + 1;
+                if span > x.axes[xi].size + before + after {
                     return err(format!(
-                        "the kernel window `{}` is {} wide but the input axis is only {} (+ {} padding)",
+                        "the kernel window `{}` spans {} positions but the input axis is only {} (+ {} padding)",
                         axis.name,
-                        axis.size,
+                        span,
                         x.axes[xi].size,
                         before + after
                     ));
@@ -1158,7 +1163,8 @@ pub fn conv(
         .enumerate()
         .map(|(i, (wi, xi))| {
             let (before, after) = pad_of(i);
-            (x.axes[*xi].size + before + after - w.axes[*wi].size) / stride + 1
+            let span = (w.axes[*wi].size - 1) * dilation + 1;
+            (x.axes[*xi].size + before + after - span) / stride + 1
         })
         .collect();
 
@@ -1244,7 +1250,7 @@ pub fn conv(
                         for i in (0..slide.len()).rev() {
                             let ki = krem % win_sizes[i];
                             krem /= win_sizes[i];
-                            let pos = spos[i] * stride + ki;
+                            let pos = spos[i] * stride + ki * dilation;
                             let (before, _) = pad_of(i);
                             if pos < before || pos >= before + x.axes[slide[i].1].size {
                                 inside = false;
@@ -1266,6 +1272,7 @@ pub fn conv(
     let op = Op::Conv {
         over: over.to_string(),
         stride,
+        dilation,
         pads: pads.to_vec(),
     };
     let inputs = vec![x.clone(), w.clone()];
@@ -1287,6 +1294,70 @@ pub fn conv(
         // the conv itself, so a vision run reports exactly what residency cost.
         crate::census::tick("conv_host_crossing", data.len());
         crate::produced_cuda(op, inputs, out_axes, buf, crate::CudaScan::Scan)
+    } else {
+        produced(op, inputs, out_axes, data)
+    }
+}
+
+/// `upsample(x, over, factor)` — nearest-neighbour repetition along the
+/// named axis: every position repeated `factor` times, output `size × factor`.
+/// The decoder half of the codec spine (ADR 0026) — paired with a smoothing
+/// convolution it is the anti-aliasing-friendly decoder primitive.
+pub fn upsample(x: &Rc<Tensor>, over: &str, factor: usize) -> Result<Rc<Tensor>> {
+    if factor == 0 {
+        return err("upsample factor cannot be zero");
+    }
+    let xi = x
+        .axis_index(over)
+        .ok_or_else(|| TensorError(format!("the tensor has no `{over}` axis to upsample")))?;
+    let mut out_axes = x.axes.clone();
+    let n = x.axes[xi].size;
+    out_axes[xi] = Axis::new(x.axes[xi].name.clone(), n * factor);
+    let strides = strides_of(&x.axes);
+    // Device-resident input comes down as an exact copy — replication is data
+    // movement — and the output returns to the operand's device, residency
+    // preserved, the crossing counted in the census like the convolution's.
+    let cross = x.on_cuda();
+    let x_host;
+    let xd: &[f32] = if cross {
+        x_host = x.host_copy()?;
+        &x_host
+    } else {
+        x.cpu()
+    };
+    let mut data = vec![0.0f32; xd.len() * factor];
+    // Every output position reads the input at position/factor along `over`.
+    for (out_idx, slot) in data.iter_mut().enumerate() {
+        let mut rem = out_idx;
+        let mut x_off = 0usize;
+        for a in (0..x.axes.len()).rev() {
+            let os = out_axes[a].size;
+            let pos = rem % os;
+            rem /= os;
+            let in_pos = if a == xi { pos / factor } else { pos };
+            x_off += in_pos * strides[a];
+        }
+        *slot = xd[x_off];
+    }
+    let op = Op::Upsample {
+        over: over.to_string(),
+        factor,
+    };
+    let inputs = vec![x.clone()];
+    if cross {
+        let crate::Storage::Cuda(buf) = &x.storage else {
+            return err("upsample crossing without a device operand — engine bug".to_string());
+        };
+        let device = buf.device();
+        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let out_buf = crate::cuda::alloc_f32(&device, data.len())?;
+        if !bytes.is_empty() {
+            out_buf.copy_from_host(&bytes).map_err(|e| {
+                TensorError(format!("returning the upsample to the GPU failed — {e}"))
+            })?;
+        }
+        crate::census::tick("upsample_host_crossing", data.len());
+        crate::produced_cuda(op, inputs, out_axes, out_buf, crate::CudaScan::Scan)
     } else {
         produced(op, inputs, out_axes, data)
     }
